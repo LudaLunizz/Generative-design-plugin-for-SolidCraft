@@ -428,7 +428,7 @@ impl GpuMg {
             raws.push(Raw {
                 params: buf(
                     "lp",
-                    bytemuck::bytes_of(&LevelParams { nx: level.nx as u32, ny: level.ny as u32, ndof: ndof as u32, scaled: scaled as u32, npart, omega: settings.omega as f32, pad0: 0, pad1: 0 }),
+                    bytemuck::bytes_of(&LevelParams { nx: level.nx as u32, ny: level.ny as u32, ndof: ndof as u32, scaled: scaled as u32, npart, omega: h.omega(l) as f32, pad0: 0, pad1: 0 }),
                     wgpu::BufferUsages::UNIFORM,
                 ),
                 cparams: buf("cp", bytemuck::bytes_of(&CoarseParams { nx: level.nx as u32, ny: level.ny as u32, ndof: ndof as u32, pad: 0 }), wgpu::BufferUsages::UNIFORM),
