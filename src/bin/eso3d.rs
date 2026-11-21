@@ -13,6 +13,9 @@
 //!                                          hangs for years: its stress counts / K (long-term strength = K x short-term)
 //!                                          and its tip sag x 1/M (long-term modulus = M x short-term). Both from the
 //!                                          filament's creep data; there are no defaults (no open data was found)
+//!   knot=0                                 tidy the bars: junctions closer than knot mm (not on the plate or the pad) merge
+//!                                          into one node at their middle, bars inside it go, bars that become parallel join
+//!                                          (volumes added); 0 = off
 //!   buckle_k=1                             bars in compression are checked for Euler buckling (round bar, thinnest diameter,
 //!                                          effective length buckle_k x length; 1 = pinned ends, on the safe side) and grow
 //!                                          when below sf; the constant (creep) case uses the long-term modulus
@@ -552,6 +555,88 @@ impl Bar {
             std::f64::consts::PI * l * (self.r[i] * self.r[i] + self.r[i] * self.r[i + 1] + self.r[i + 1] * self.r[i + 1]) / 3.0
         }).sum()
     }
+}
+
+/// Tidies the knots: bar ends between the plate (x < x_lo) and the pad (x > x_hi) that lie closer than `knot`
+/// (chained) become one node at the middle of their distinct positions; each bar's line is dragged along,
+/// fading to nothing at its other end. Bars with both ends in one node go; bars between the same two nodes (or
+/// the same node and the same fixed end) become one with their volumes added. Radii follow from volume and the
+/// new length. Returns the bars and (nodes merged, bars dropped, bars joined).
+fn tidy(list: Vec<Bar>, knot: f64, x_lo: f64, x_hi: f64) -> (Vec<Bar>, [usize; 3]) {
+    // ends: 2 per bar; union-find over the free ones
+    let end = |b: &Bar, e: usize| if e == 0 { b.pts[0] } else { b.pts[b.pts.len() - 1] };
+    let ends: Vec<[f64; 3]> = list.iter().flat_map(|b| [end(b, 0), end(b, 1)]).collect();
+    let free: Vec<bool> = ends.iter().map(|p| p[0] > x_lo && p[0] < x_hi).collect();
+    let mut root: Vec<usize> = (0..ends.len()).collect();
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    let dist = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)).sqrt();
+    for i in 0..ends.len() {
+        for j in i + 1..ends.len() {
+            // the same junction (distance ~0) always joins; free ends also within `knot`
+            let d = dist(ends[i], ends[j]);
+            if d < 1e-6 || (free[i] && free[j] && d < knot) {
+                let (a, b) = (find(&mut root, i), find(&mut root, j));
+                root[a] = b;
+            }
+        }
+    }
+    let group: Vec<usize> = (0..ends.len()).map(|i| find(&mut root, i)).collect();
+    // node position: middle of the distinct end positions of each group (free groups only)
+    let mut spots: std::collections::HashMap<usize, Vec<[f64; 3]>> = std::collections::HashMap::new();
+    for (i, p) in ends.iter().enumerate() {
+        let e = spots.entry(group[i]).or_default();
+        if !e.iter().any(|q| dist(*q, *p) < 1e-6) {
+            e.push(*p);
+        }
+    }
+    let merged = spots.values().filter(|v| v.len() > 1).count();
+    let pos = |g: usize| spots.get(&g).map_or([0.0; 3], |v| {
+        let n = v.len() as f64;
+        [0, 1, 2].map(|k| v.iter().map(|p| p[k]).sum::<f64>() / n)
+    });
+    let mut out: Vec<(Bar, [usize; 2])> = Vec::new();
+    let (mut dropped, mut joined) = (0, 0);
+    for (k, mut b) in list.into_iter().enumerate() {
+        let (ga, gb) = (group[2 * k], group[2 * k + 1]);
+        if ga == gb {
+            dropped += 1;
+            continue;
+        }
+        // drag the line: each point moves by the end's shift times its share of the length from the other end
+        let n = b.pts.len();
+        let mut s = vec![0.0; n];
+        for i in 1..n {
+            s[i] = s[i - 1] + dist(b.pts[i], b.pts[i - 1]);
+        }
+        let l = s[n - 1].max(1e-9);
+        let (da, db) = (sub(if free[2 * k] { pos(ga) } else { b.pts[0] }, b.pts[0]), sub(if free[2 * k + 1] { pos(gb) } else { b.pts[n - 1] }, b.pts[n - 1]));
+        for (i, p) in b.pts.iter_mut().enumerate() {
+            let (wa, wb) = (1.0 - s[i] / l, s[i] / l);
+            *p = [p[0] + wa * da[0] + wb * db[0], p[1] + wa * da[1] + wb * db[1], p[2] + wa * da[2] + wb * db[2]];
+        }
+        let key = if ga < gb { [ga, gb] } else { [gb, ga] };
+        if let Some((twin, _)) = out.iter_mut().find(|(_, kk)| *kk == key) {
+            // keep the longer-lived line (the bigger bar), add the volume
+            if b.vol > twin.vol {
+                std::mem::swap(&mut twin.pts, &mut b.pts);
+            }
+            twin.vol += b.vol;
+            joined += 1;
+            continue;
+        }
+        out.push((b, key));
+    }
+    let bars = out.into_iter().map(|(mut b, _)| {
+        b.r = vec![(b.vol / (std::f64::consts::PI * b.length().max(1e-9))).sqrt(); b.pts.len()];
+        b
+    }).collect();
+    (bars, [merged, dropped, joined])
 }
 
 /// Buckling of each bar: (axial force N, negative = compression; Euler load N; safety factor), worst case.
@@ -1379,7 +1464,6 @@ fn run() -> Result<(), String> {
         let (mut list, lost) = bars(&grid, &solid, &keep);
         let arms = (0..grid.cells()).filter(|c| solid[*c] && !keep[*c]).count() as f64 * h.powi(3);
         eprintln!("{} pillars from {:.1} cm3 of arms ({:.2} cm3 belongs to none)", list.len(), arms / 1000.0, lost / 1000.0);
-        let r0: Vec<f64> = list.iter().map(|b| b.r.first().copied().unwrap_or(0.0)).collect();
         let taper = o.get("taper").is_some_and(|v| v != "0");
         let (blend, res, rounds) = (num("blend", 3.0)?, num("bar_res", 0.75)?, num("rounds", 4.0)? as usize);
         if !(0.2..=h).contains(&res) || !(0.0..=20.0).contains(&blend) {
@@ -1387,6 +1471,14 @@ fn run() -> Result<(), String> {
         }
         // the kept pad starts here; plate and pad are not bars, their peaks are where the load and supports go in
         let pad_from = (0..grid.cells()).filter(|c| keep[*c] && grid.cell_centre(*c)[0] > 0.5 * reach).map(|c| grid.cell_centre(c)[0] - 0.5 * h).fold(reach, f64::min);
+        let knot = num("knot", 0.0)?;
+        if knot > 0.0 {
+            let before = list.len();
+            let (tidied, [merged, dropped, joined]) = tidy(std::mem::take(&mut list), knot, xb + h, pad_from - h);
+            list = tidied;
+            eprintln!("knot={knot}: {merged} knots merged, {dropped} bars inside them dropped, {joined} parallel bars joined: {before} -> {} bars", list.len());
+        }
+        let r0: Vec<f64> = list.iter().map(|b| b.r.first().copied().unwrap_or(0.0)).collect();
         let two_way = o.get("size").is_some_and(|v| v != "0");
         let r_min = 0.5 * num("min_member", 5.0)?;
         let frame = o.get("plate").map_or("box", String::as_str);
@@ -1706,6 +1798,28 @@ mod tests {
         assert!(overhang_mm(&bar(vec![[0.0; 3], [10.0, 0.0, 11.0]]), 2) == 0.0, "steeper than 45 degrees prints");
         assert_eq!(across_strength("petg-printed"), Some(30.0));
         assert_eq!(across_strength("steel-s235jr"), None);
+    }
+
+    #[test]
+    fn tidy_merges_the_knot_and_keeps_the_roots() {
+        let bar = |a: [f64; 3], b: [f64; 3], vol: f64| Bar { pts: vec![a, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0], b], r: vec![1.0; 3], vol };
+        // run 11's knot: roots on the plate (x = 4) and three junctions 9-18 mm apart, one arm to the pad (x = 144)
+        let (j1, j2, j3) = ([26.0, 11.0, 41.0], [32.0, 20.0, 36.0], [41.0, 19.0, 34.0]);
+        let list = vec![bar([4.0, 9.0, 44.0], j1, 990.0), bar([4.0, 29.0, 44.0], j2, 1470.0), bar(j1, j2, 300.0), bar(j1, j3, 1230.0), bar(j2, j3, 330.0), bar(j3, [144.0, 4.0, 11.0], 7430.0)];
+        let (out, [merged, dropped, joined]) = tidy(list, 15.0, 9.0, 139.0);
+        assert_eq!((out.len(), merged, dropped, joined), (3, 1, 3, 0));
+        let mid = [33.0, 50.0 / 3.0, 37.0];
+        for b in &out {
+            let (a, z) = (b.pts[0], b.pts[b.pts.len() - 1]);
+            assert!(a[0] == 4.0 || z[0] == 144.0, "roots and the pad end stay: {a:?} {z:?}");
+            assert!([a, z].iter().any(|p| (0..3).all(|k| (p[k] - mid[k]).abs() < 1e-9)), "every bar meets the new node: {a:?} {z:?}");
+            assert!((std::f64::consts::PI * b.r[0] * b.r[0] * b.length() - b.vol).abs() < 1e-6 * b.vol, "radius from volume");
+        }
+        // knot = 0 changes nothing; two bars between the same two nodes join with their volumes
+        assert_eq!(tidy(vec![bar([4.0, 0.0, 0.0], j1, 1.0), bar(j1, [144.0, 0.0, 0.0], 1.0)], 0.0, 9.0, 139.0).1, [0, 0, 0]);
+        let (two, [_, _, j]) = tidy(vec![bar([4.0, 0.0, 0.0], j1, 100.0), bar([4.0, 0.0, 0.0], [26.0, 12.0, 41.0], 50.0)], 5.0, 9.0, 139.0);
+        assert_eq!((two.len(), j), (1, 1));
+        assert!((two[0].vol - 150.0).abs() < 1e-9);
     }
 
     #[test]
