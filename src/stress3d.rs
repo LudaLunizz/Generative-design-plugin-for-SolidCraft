@@ -398,6 +398,8 @@ pub struct CaseResult {
     pub max_vm_away_at: P3,
     pub max_disp: f64,
     pub max_disp_at: P3,
+    /// Node movements in mm, x y z per node in `Grid::node_index` order (0 where no material).
+    pub u: Vec<f64>,
     pub cg_iterations: usize,
     pub converged: bool,
     /// Contact nodes the surface pushes on at the end, and the solves it took to settle (1 = no contact).
@@ -888,6 +890,7 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
             max_vm_away_at: grid.cell_centre(away_c),
             max_disp,
             max_disp_at: grid.node_pos(max_n),
+            u,
             cg_iterations: it,
             converged: ok,
             contact_nodes,
@@ -1349,7 +1352,7 @@ mod tests {
         let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.3, fixed: &fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 4, cell_scale: None, multigrid: true, contact: None };
         let a = analyse(&setup, &[Case { name: "pull".into(), force: [100.0, 0.0, 0.0], moment: [0.0; 3] }], |_| {}).unwrap();
         let mut across = a.cases.into_iter().next().unwrap();
-        let mut along = CaseResult { vm: across.vm.clone(), near: across.near.clone(), stress: across.stress.clone(), name: "along".into(), ..across };
+        let mut along = CaseResult { vm: across.vm.clone(), near: across.near.clone(), stress: across.stress.clone(), u: across.u.clone(), name: "along".into(), ..across };
         let ratio = 47.0 / 30.0;
         across.with_layers(&grid, 0, ratio);
         along.with_layers(&grid, 1, ratio);
