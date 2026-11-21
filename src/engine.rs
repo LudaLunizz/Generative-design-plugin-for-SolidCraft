@@ -428,6 +428,7 @@ impl BenchParams {
             tip_rows: 0,
             coarse_budget: 0,
             pad_rows: 0,
+            custom: Default::default(),
         };
         p.check().map_err(|reason| Failure::input("params", reason))?;
         Ok(p)
@@ -760,6 +761,9 @@ pub struct PlateParams {
     /// Fillet radius where members meet, mm (0 = none).
     pub round_mm: f64,
     pub name: String,
+    /// For load_case "custom": `fixed=bottom,left; load=x:y:fx:fy,...; keep=x0:y0:x1:y1,...;
+    /// hole=x:y:d:ring,...` in mm (from the plate's lower-left corner) and N.
+    pub setup: String,
 }
 
 /// How big a plate run may get: the plugin's limits (fuel and 30 s inside SolidCraft) or larger
@@ -794,6 +798,7 @@ impl Default for PlateParams {
             filter_radius: 2.0,
             round_mm: 0.0,
             name: "Optimised plate".into(),
+            setup: String::new(),
         }
     }
 }
@@ -804,6 +809,82 @@ fn in_range<E>(field: &str, v: f64, lo: f64, hi: f64) -> Result<f64, Failure<E>>
     } else {
         Err(Failure::input(field, format!("expected {lo} to {hi}")))
     }
+}
+
+const MAX_SETUP_ITEMS: usize = 64;
+
+/// Reads the `setup` text of a custom plate onto the grid (`nx` x `ny` cells of `cell` mm). The
+/// second value is the sum of the force sizes, N.
+fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate::topo2d::Custom, f64), Failure<E>> {
+    let bad = |why: String| Failure::input("setup", why);
+    let (w, h) = (nx as f64 * cell, ny as f64 * cell);
+    let mut c = crate::topo2d::Custom::default();
+    let mut total = 0.0;
+    let node = |i: usize, j: usize| i * (ny + 1) + j;
+    let numbers = |item: &str| -> Result<[f64; 4], Failure<E>> {
+        let v: Vec<f64> = item.split(':').map(|t| t.trim().parse::<f64>().unwrap_or(f64::NAN)).collect();
+        match <[f64; 4]>::try_from(v) {
+            Ok(v) if v.iter().all(|x| x.is_finite()) => Ok(v),
+            _ => Err(bad(format!("{item:?}: expected 4 numbers joined by ':'"))),
+        }
+    };
+    let inside = |x: f64, y: f64, what: &str| -> Result<(), Failure<E>> {
+        if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) { Ok(()) } else { Err(bad(format!("{what} at {x}:{y} is outside the {w:.2} x {h:.2} mm plate"))) }
+    };
+    // Cells whose centre passes `test`.
+    let cells = |test: &dyn Fn(f64, f64) -> bool| -> Vec<usize> {
+        (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).filter(|&(i, j)| test((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell)).map(|(i, j)| i * ny + j).collect()
+    };
+    for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let Some((key, list)) = part.split_once('=') else { return Err(bad(format!("{part:?}: expected key=values"))) };
+        let items: Vec<&str> = list.split(',').map(str::trim).filter(|i| !i.is_empty()).collect();
+        if items.len() > MAX_SETUP_ITEMS {
+            return Err(bad(format!("{key}: at most {MAX_SETUP_ITEMS} items")));
+        }
+        for item in items {
+            match key.trim() {
+                "fixed" => {
+                    let edge: Vec<usize> = match item {
+                        "bottom" => (0..=nx).map(|i| node(i, 0)).collect(),
+                        "top" => (0..=nx).map(|i| node(i, ny)).collect(),
+                        "left" => (0..=ny).map(|j| node(0, j)).collect(),
+                        "right" => (0..=ny).map(|j| node(nx, j)).collect(),
+                        _ => return Err(bad(format!("fixed: {item:?} is not bottom, top, left or right"))),
+                    };
+                    c.fixed_nodes.extend(edge);
+                }
+                "load" => {
+                    let [x, y, fx, fy] = numbers(item)?;
+                    inside(x, y, "a load")?;
+                    let (i, j) = (((x / cell).round() as usize).min(nx), ((y / cell).round() as usize).min(ny));
+                    c.loads.push((node(i, j), fx, fy));
+                    total += fx.hypot(fy);
+                }
+                "keep" => {
+                    let [ax, ay, bx, by] = numbers(item)?;
+                    inside(ax, ay, "a keep corner")?;
+                    inside(bx, by, "a keep corner")?;
+                    let (x0, x1, y0, y1) = (ax.min(bx), ax.max(bx), ay.min(by), ay.max(by));
+                    c.keep.extend(cells(&|x, y| (x0..=x1).contains(&x) && (y0..=y1).contains(&y)));
+                }
+                "hole" => {
+                    let [hx, hy, d, ring_w] = numbers(item)?;
+                    inside(hx, hy, "a hole")?;
+                    if d <= 0.0 || ring_w < 0.0 {
+                        return Err(bad(format!("hole {item:?}: the diameter must be above 0 and the ring at least 0")));
+                    }
+                    let (r, ring) = (d / 2.0, d / 2.0 + ring_w);
+                    c.void.extend(cells(&|x, y| (x - hx).hypot(y - hy) < r));
+                    c.keep.extend(cells(&|x, y| (r..ring).contains(&(x - hx).hypot(y - hy))));
+                }
+                other => return Err(bad(format!("{other:?}: expected fixed, load, keep or hole"))),
+            }
+        }
+    }
+    if c.fixed_nodes.is_empty() || c.loads.is_empty() || total <= 0.0 {
+        return Err(bad("a custom plate needs at least one fixed edge and one load above 0 N".into()));
+    }
+    Ok((c, total))
 }
 
 /// The grid for a plate: square cells across the width (at most `cells` of them, fewer so that
@@ -849,8 +930,12 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let load = match p.load_case.as_str() {
         "cantilever" => LoadCase::Cantilever,
         "mbb" => LoadCase::Mbb,
-        _ => return Err(Failure::input("load_case", "expected cantilever or mbb")),
+        "custom" => LoadCase::Custom,
+        _ => return Err(Failure::input("load_case", "expected cantilever, mbb or custom")),
     };
+    if load != LoadCase::Custom && !p.setup.trim().is_empty() {
+        return Err(Failure::input("setup", "only read with load_case custom"));
+    }
     let material = library.find(p.material.trim()).ok_or_else(|| {
         let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
         Failure::input("material", format!("not in the library; use one of: {}", ids.join(", ")))
@@ -877,6 +962,16 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         ));
     }
     let height_used = ny as f64 * cell;
+    let (custom, custom_force) = if load == LoadCase::Custom { plate_setup(&p.setup, nx, ny, cell)? } else { (Default::default(), 0.0) };
+    // Cells the cleanup keeps everything joined to: the fixed edge (left, or the custom held nodes).
+    let seeds: Vec<usize> = if load == LoadCase::Custom {
+        custom.fixed_nodes.iter().flat_map(|&n| {
+            let (i, j) = (n / (ny + 1), n % (ny + 1));
+            [(i, j), (i.wrapping_sub(1), j), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j.wrapping_sub(1))]
+        }).filter(|&(i, j)| i < nx && j < ny).map(|(i, j)| i * ny + j).collect()
+    } else {
+        (0..ny).collect()
+    };
 
     // Everything is checked before the first edit.
     if body_names(host)?.iter().any(|b| b == &name) {
@@ -902,6 +997,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         tip_rows: 0,
         coarse_budget: 0,
         pad_rows: 0,
+        custom,
     };
     problem.check().map_err(|reason| Failure::input("params", reason))?;
 
@@ -917,7 +1013,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     // Density -> solid cells connected to the fixed edge -> outlines.
     host.progress(0.72, "Tracing the outline");
     let mut mask = Mask::from_density(&out.density, nx, ny, 0.5).ok_or_else(|| Failure::Internal("density grid has the wrong size".into()))?;
-    let dropped = mask.keep_connected_to_left();
+    let dropped = mask.keep_connected_to(&seeds);
+    let kept_lost = problem.custom.keep.iter().filter(|&&c| !mask.get((c / ny) as i64, (c % ny) as i64)).count();
     if mask.count() == 0 {
         return Err(Failure::input("params", "the optimiser left no material at the fixed edge; raise volume_share or iterations"));
     }
@@ -952,7 +1049,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     }
     let solved = analyse(&problem, &modulus, None);
     let e_mpa = e_gpa * 1000.0;
-    let deflection_mm = solved.compliance * force / (e_mpa * thickness);
+    // Custom loads are in N already: compliance / total force is the work-weighted movement.
+    let deflection_mm = if load == LoadCase::Custom { solved.compliance / (e_mpa * thickness * custom_force) } else { solved.compliance * force / (e_mpa * thickness) };
 
     if host.cancelled() {
         return Err(Failure::Cancelled);
@@ -1014,11 +1112,15 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if (share_found - share).abs() > 0.05 {
         warnings.push(format!("The result holds {:.0} % of the cells, the target was {:.0} %.", share_found * 100.0, share * 100.0));
     }
+    if kept_lost > 0 {
+        warnings.push(format!("{kept_lost} cells of the keep areas or hole rings were not joined to a held edge and were dropped: put a load on them or join them with a keep area."));
+    }
     if dropped > 0 {
         warnings.push(format!("Dropped {dropped} cells that were not connected to the fixed edge."));
     }
     let load_note = match p.load_case.as_str() {
         "mbb" => "MBB half beam: the left edge is a symmetry plane (cannot move sideways), the bottom-right corner rolls, the force acts down at the top-left corner",
+        "custom" => "Custom: the setup's edges are held, its loads act on the nearest grid nodes, its keep areas and hole rings stay solid and its holes stay empty",
         _ => "Cantilever: the left edge is fixed, the force acts down at the middle of the right edge",
     };
     host.log(Level::Info, &format!("{name}: {} outlines, {mass_g:.1} g, {deflection_mm:.3} mm deflection (estimate)", loops.len()));
@@ -1028,7 +1130,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         "material_created": created_material,
         "plate": { "width_mm": round(width, 4), "height_mm": round(height_used, 4), "thickness_mm": round(thickness, 4), "cell_mm": round(cell, 4), "cells_x": nx, "cells_y": ny },
         "load_case": load_note,
-        "force_n": force,
+        "force_n": if load == LoadCase::Custom { custom_force } else { force },
         "design": {
             "volume_share_target": share,
             "volume_share_found": round(share_found, 4),
@@ -1768,6 +1870,19 @@ mod tests {
     }
 
     #[test]
+    fn optimise_plate_custom_keeps_the_hole_and_reports_its_loads() {
+        let mut host = Fake::default();
+        let mut p = small_plate();
+        p["load_case"] = json!("custom");
+        p["setup"] = json!("fixed=bottom; load=30:60:0:-1, 90:60:0:-1, 60:40:0:-1; keep=0:55:120:60; hole=60:30:10:5");
+        let out = run(&mut host, "optimise-plate", p).unwrap();
+        assert!(out["load_case"].as_str().unwrap().starts_with("Custom"));
+        assert_eq!(out["force_n"], 3.0);
+        assert!(out["design"]["holes"].as_u64().unwrap() >= 1, "the hole stays open: {}", out["design"]);
+        assert!(out["estimate"]["load_point_deflection_mm"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
     fn optimise_plate_refuses_bad_input_before_any_edit() {
         let bad = [
             json!({"width_mm": 0}),
@@ -1786,6 +1901,14 @@ mod tests {
             json!({"name": "a\nb"}),
             json!({"name": "x".repeat(65)}),
             json!({"load_case": "diagonal"}),
+            json!({"load_case": "custom"}),
+            json!({"setup": "fixed=left; load=1:1:0:-1"}),
+            json!({"load_case": "custom", "setup": "fixed=left"}),
+            json!({"load_case": "custom", "setup": "fixed=side; load=1:1:0:-1"}),
+            json!({"load_case": "custom", "setup": "fixed=left; load=500:1:0:-1"}),
+            json!({"load_case": "custom", "setup": "fixed=left; load=1:1:x:-1"}),
+            json!({"load_case": "custom", "setup": "fixed=left; load=1:1:0:-1; hole=5:5:0:1"}),
+            json!({"load_case": "custom", "setup": "fixed=left; load=1:1:0:-1; bolt=5:5"}),
             json!({"material": "unobtainium"}),
             json!({"height_mm": 1.0, "width_mm": 10000.0, "cells": 20}),
             json!({"width_mm": 1.0, "height_mm": 10000.0}),

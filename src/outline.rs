@@ -98,15 +98,24 @@ impl Mask {
     /// Keeps only the cells joined (edge to edge) to a solid cell of the left column, the fixed
     /// edge. Returns how many cells were dropped.
     pub fn keep_connected_to_left(&mut self) -> usize {
+        let left: Vec<usize> = (0..self.ny).collect();
+        self.keep_connected_to(&left)
+    }
+
+    /// Keeps only the cells joined (edge to edge) to one of the solid `seeds` (cell indices).
+    /// Returns how many cells were dropped.
+    pub fn keep_connected_to(&mut self, seeds: &[usize]) -> usize {
         let before = self.count();
         let mut keep = vec![false; self.solid.len()];
         let mut queue = VecDeque::new();
-        for j in 0..self.ny {
-            if self.get(0, j as i64)
-                && let Some(k) = keep.get_mut(j)
+        for &c in seeds {
+            let (i, j) = (c / self.ny, c % self.ny);
+            if self.get(i as i64, j as i64)
+                && let Some(k) = keep.get_mut(c)
+                && !*k
             {
                 *k = true;
-                queue.push_back((0usize, j));
+                queue.push_back((i, j));
             }
         }
         while let Some((i, j)) = queue.pop_front() {

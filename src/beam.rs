@@ -99,6 +99,7 @@ impl BeamSpec {
             tip_rows: self.tip_rows(),
             coarse_budget: COARSE_BUDGET,
             pad_rows: self.min_member_cells().max(2),
+            custom: Default::default(),
         };
         p.check()?;
         Ok(p)
