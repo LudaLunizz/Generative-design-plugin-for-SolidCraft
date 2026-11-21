@@ -70,6 +70,71 @@
       "title": "Aluminum Association typical physical values for 5083 (typical, not guaranteed)",
       "kind": "public_reference",
       "reference": "Atlas Steels Aluminium Alloy 5083 data sheet (rev. 24 Jun 2021), citing Aluminium Association Standards and Data 2009 Metric SI: density 2660, E 71 GPa, expansion 23.8e-6/K (20-100 C), conductivity 117 W/mK; density, expansion and conductivity cross-checked on Compraco's 5083-O table, which also gives specific heat 899 J/kgK"
+    },
+    "astm-f3318": {
+      "title": "ASTM F3318-18 table 2 minimums for AlSi10Mg made by powder bed fusion (X, Y and Z alike)",
+      "kind": "public_reference",
+      "reference": "ASTM F3318-18, AlSi10Mg by laser powder bed fusion; table quoted by the EPOC CRAFTER AlSi10Mg data sheet and Total Materia 3304285 (standard paywalled). The standard says these minimums are acceptance values without statistical significance for design"
+    },
+    "nikon-alsi10mg": {
+      "title": "Nikon SLM Solutions AlSi10Mg material data sheet 2026-01 (SLM 280, machined specimens)",
+      "kind": "public_reference",
+      "reference": "Nikon SLM Solutions, MDS AlSi10Mg 2026-01.1 EN: density 2670 kg/m3; as-built Z yield 270 / 255 (mean / 95-95 minimum), tensile 475 / 445 MPa"
+    },
+    "astm-f2924": {
+      "title": "ASTM F2924 Grade 5 minimums for Ti-6Al-4V made by powder bed fusion",
+      "kind": "public_reference",
+      "reference": "ASTM F2924-14(2021); quoted by Total Materia 3300111 and Materials 14 (2021) 658 table 4 (standard paywalled): yield 825, tensile 895 MPa, elongation 10 %"
+    },
+    "astm-f3184": {
+      "title": "ASTM F3184 table 3 minimums for 316L made by powder bed fusion, conditions A, B and C",
+      "kind": "public_reference",
+      "reference": "ASTM F3184-16(2023) table 3, conforms to A479 (standard paywalled; read from an open copy, the 205 / 515 MPa pair independently confirmed). Condition E (no post-processing) has no requirement"
+    },
+    "astm-f3055": {
+      "title": "ASTM F3055 class D minimums for Inconel 718 made by powder bed fusion (HIP, solution and age)",
+      "kind": "public_reference",
+      "reference": "ASTM F3055-14a(2021); quoted by Total Materia 3300118 (standard paywalled): yield 920, tensile 1240 MPa, elongation 12 %. Not the wrought AMS 5662 bar value (1034 MPa yield)"
+    },
+    "astm-a564": {
+      "title": "ASTM A564 type 630 / AMS 5643 minimums for 17-4 PH bar per heat treatment",
+      "kind": "public_reference",
+      "reference": "ASTM A564/A564M type 630 and AMS 5643 bar; quoted by Austral Wright and aircraftmaterials.com (standards paywalled): H900 1170 / 1310 MPa, H1025 1000 / 1070 MPa. Sheet and plate (A693, AMS 5604) differ"
+    },
+    "astm-b26": {
+      "title": "ASTM B26 minimums for A356.0-T6 sand castings (separately cast test bars)",
+      "kind": "public_reference",
+      "reference": "ASTM B26/B26M via the Aluminum Association \"Standards for Aluminum Sand and Permanent Mold Castings\" (2021), mechanical property limits table: yield 165, tensile 235 MPa, elongation 3.5 %"
+    },
+    "iso-683-2": {
+      "title": "ISO 683-2:2018 (replaces EN 10083-3) +QT minimums for 42CrMo4, diameter 16-40 mm",
+      "kind": "public_reference",
+      "reference": "ISO 683-2:2018 quenched and tempered table, quoted by the Lucefin 42CrMo4 technical card (standard paywalled): yield 750, tensile 1000-1200 MPa, elongation 11 % for 16-40 mm"
+    },
+    "handbook-typical": {
+      "title": "Typical room-temperature physical values from producer and handbook data (not re-checked against the source in this round)",
+      "kind": "public_reference",
+      "reference": "AlSi10Mg E and Poisson ratio: typical cast AlSi10Mg values; Inconel 718: Special Metals data sheet; 17-4 PH: AK Steel / ATI data sheets; A356: ASM Handbook Vol. 2; AM grades use the wrought alloy values (metal AM stiffness is within about 10-15 % of wrought). Re-check before relying on them"
+    },
+    "bambu-pc": {
+      "title": "Bambu Lab PC technical data sheet V2.0: printed specimens, 100% infill",
+      "kind": "public_reference",
+      "reference": "Bambu Lab PC TDS V2.0: density 1200 kg/m3; X-Y modulus 2110 MPa, tensile 62 MPa; Z modulus 1450 MPa, tensile 56 MPa"
+    },
+    "hp-pa12": {
+      "title": "HP 3D High Reusability PA 12 data sheet: Multi Jet Fusion specimens, ASTM D638 type V",
+      "kind": "public_reference",
+      "reference": "HP 3D HR PA 12 technical data sheet (2018 copy): density 1010 kg/m3 (ASTM D792); X-Y modulus 1700 / Z 1800 MPa, tensile 48 MPa both ways"
+    },
+    "bambu-petg-cf": {
+      "title": "Bambu Lab PETG-CF technical data sheet V2.0: printed specimens, 100% infill",
+      "kind": "public_reference",
+      "reference": "Bambu Lab PETG-CF TDS V2.0: density 1250 kg/m3; X-Y modulus 2460 MPa, tensile 59 MPa; Z modulus 1340 MPa, tensile 38 MPa"
+    },
+    "bambu-pla-cf": {
+      "title": "Bambu Lab PLA-CF technical data sheet: printed specimens, 100% infill",
+      "kind": "public_reference",
+      "reference": "Bambu Lab PLA-CF TDS (file V3, sheet says V2.0): density 1220 kg/m3; X-Y modulus 2790 MPa, tensile 38 MPa; Z modulus 2160 MPa, tensile 26 MPa"
     }
   },
   "materials": [
@@ -281,6 +346,170 @@
         {"source_id": "eos-pa2200", "data": {"kind": "density", "kg_m3": 930.0}, "conditions": {"temperature_k": 293.15, "state": "SLS printed"}},
         {"source_id": "eos-pa2200", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 1.65e9, "poisson_ratio": 0.39}}, "conditions": {"temperature_k": 293.15, "state": "SLS printed"}},
         {"source_id": "eos-pa2200", "data": {"kind": "tensile_strength", "pa": 48e6}, "conditions": {"temperature_k": 293.15, "state": "SLS printed"}}
+      ]
+    },
+    {
+      "id": "alsi10mg-lpbf-t6",
+      "name": "AlSi10Mg (LPBF printed, T6)",
+      "color": "#a9adb2",
+      "family": "metal",
+      "designation": "Aluminium alloy AlSi10Mg, laser powder bed fusion, T6 heat treated",
+      "notes": "Yield 207 and tensile 345 MPa are ASTM F3318 table 2 SPECIFICATION MINIMUMS for T6, the same in X, Y and Z. Other conditions in that table: stress relieved SR1 (about 285 C) 138 / 241, SR2 (about 190 C) 207 / 345, HIP+T6 207 / 276, as-built 220 / 413 MPa. The standard says these minimums carry no statistical significance for design; real parts are stronger (Nikon as-built Z 270 yield) but rougher surfaces halve fatigue strength. Density is the Nikon value; E and Poisson ratio are typical (not re-checked).",
+      "properties": [
+        {"source_id": "nikon-alsi10mg", "data": {"kind": "density", "kg_m3": 2670.0}, "conditions": {"temperature_k": 293.15, "state": "LPBF, T6"}},
+        {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 70e9, "poisson_ratio": 0.33}}, "conditions": {"temperature_k": 293.15, "state": "LPBF, T6"}},
+        {"source_id": "astm-f3318", "data": {"kind": "yield_strength", "pa": 207e6}, "conditions": {"temperature_k": 293.15, "state": "LPBF, T6"}},
+        {"source_id": "astm-f3318", "data": {"kind": "tensile_strength", "pa": 345e6}, "conditions": {"temperature_k": 293.15, "state": "LPBF, T6"}}
+      ]
+    },
+    {
+      "id": "ti6al4v-pbf",
+      "name": "Ti-6Al-4V (powder bed printed)",
+      "color": "#8f9198",
+      "family": "metal",
+      "designation": "Titanium alloy Ti-6Al-4V Grade 5, powder bed fusion (laser or electron beam), heat treated or HIP",
+      "notes": "Yield 825 and tensile 895 MPa are ASTM F2924 Grade 5 SPECIFICATION MINIMUMS (classes C and D, elongation 10 %). The ELI grade (ASTM F3001) guarantees 795 / 860 (class B) or 760 / 825 (class F). One paper quotes F2924 as 950 / 12 %, every other source 825 / 10 %. Fatigue depends on surface and HIP: about 250 MPa as-built, 500 polished, 550-600 HIP at 1e7 cycles. Physical values are the wrought ASM typical values.",
+      "properties": [
+        {"source_id": "asm-typical", "data": {"kind": "density", "kg_m3": 4430.0}, "conditions": {"temperature_k": 293.15, "state": "PBF, heat treated"}},
+        {"source_id": "asm-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 113.8e9, "poisson_ratio": 0.342}}, "conditions": {"temperature_k": 293.15, "state": "PBF, heat treated"}},
+        {"source_id": "astm-f2924", "data": {"kind": "yield_strength", "pa": 825e6}, "conditions": {"temperature_k": 293.15, "state": "PBF, heat treated"}},
+        {"source_id": "astm-f2924", "data": {"kind": "tensile_strength", "pa": 895e6}, "conditions": {"temperature_k": 293.15, "state": "PBF, heat treated"}}
+      ]
+    },
+    {
+      "id": "stainless-316l-pbf",
+      "name": "Stainless steel 316L (powder bed printed)",
+      "color": "#b6bac0",
+      "family": "metal",
+      "designation": "Austenitic stainless steel 316L, powder bed fusion, stress relieved, annealed or HIP",
+      "notes": "Yield 205 and tensile 515 MPa are ASTM F3184 table 3 SPECIFICATION MINIMUMS for conditions A, B and C (stress relieved, solution annealed, HIP); condition E (no post-processing) has no requirement. These are the wrought A479 minimums; printed 316L is usually much stronger. Machining raises fatigue strength by about 87 % over as-built. Physical values are the wrought ASM typical values.",
+      "properties": [
+        {"source_id": "asm-typical", "data": {"kind": "density", "kg_m3": 8000.0}, "conditions": {"temperature_k": 293.15, "state": "PBF, annealed or HIP"}},
+        {"source_id": "asm-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 193e9, "poisson_ratio": 0.3}}, "conditions": {"temperature_k": 293.15, "state": "PBF, annealed or HIP"}},
+        {"source_id": "astm-f3184", "data": {"kind": "yield_strength", "pa": 205e6}, "conditions": {"temperature_k": 293.15, "state": "PBF, annealed or HIP"}},
+        {"source_id": "astm-f3184", "data": {"kind": "tensile_strength", "pa": 515e6}, "conditions": {"temperature_k": 293.15, "state": "PBF, annealed or HIP"}}
+      ]
+    },
+    {
+      "id": "inconel-718-pbf",
+      "name": "Inconel 718 (powder bed printed)",
+      "color": "#9c9a92",
+      "family": "metal",
+      "designation": "Nickel alloy 718 (UNS N07718), powder bed fusion, HIP + solution + age",
+      "notes": "Yield 920 and tensile 1240 MPa are ASTM F3055 class D SPECIFICATION MINIMUMS (HIP, solution and age; elongation 12 %). The often quoted 1034 MPa yield is the wrought AMS 5662 bar value; do not mix them. Non-heat-treated parts are far weaker (Nikon Z minimum yield 630, tensile 955 MPa). Physical values are typical producer values (Special Metals), not re-checked in this round.",
+      "properties": [
+        {"source_id": "handbook-typical", "data": {"kind": "density", "kg_m3": 8190.0}, "conditions": {"temperature_k": 293.15, "state": "PBF, HIP + aged"}},
+        {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 200e9, "poisson_ratio": 0.29}}, "conditions": {"temperature_k": 293.15, "state": "PBF, HIP + aged"}},
+        {"source_id": "astm-f3055", "data": {"kind": "yield_strength", "pa": 920e6}, "conditions": {"temperature_k": 293.15, "state": "PBF, HIP + aged"}},
+        {"source_id": "astm-f3055", "data": {"kind": "tensile_strength", "pa": 1240e6}, "conditions": {"temperature_k": 293.15, "state": "PBF, HIP + aged"}}
+      ]
+    },
+    {
+      "id": "stainless-17-4ph-h900",
+      "name": "Stainless steel 17-4 PH (H900)",
+      "color": "#a7abb1",
+      "family": "metal",
+      "designation": "Precipitation hardening stainless steel 17-4 PH (type 630, 1.4542), bar, condition H900",
+      "notes": "Yield 1170 and tensile 1310 MPa are ASTM A564 type 630 / AMS 5643 bar SPECIFICATION MINIMUMS for H900 (elongation 10 %). Sheet and plate (A693, AMS 5604) differ. No AM specification exists for 17-4 PH; EOS printed and H900-treated parts reach about 1235 / 1335 MPa. H900 is the strongest and least tough condition with more fatigue scatter; H1025 is often preferred for fatigue. Physical values are typical producer values, not re-checked in this round.",
+      "properties": [
+        {"source_id": "handbook-typical", "data": {"kind": "density", "kg_m3": 7780.0}, "conditions": {"temperature_k": 293.15, "state": "H900"}},
+        {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 196e9, "poisson_ratio": 0.27}}, "conditions": {"temperature_k": 293.15, "state": "H900"}},
+        {"source_id": "astm-a564", "data": {"kind": "yield_strength", "pa": 1170e6}, "conditions": {"temperature_k": 293.15, "state": "H900"}},
+        {"source_id": "astm-a564", "data": {"kind": "tensile_strength", "pa": 1310e6}, "conditions": {"temperature_k": 293.15, "state": "H900"}}
+      ]
+    },
+    {
+      "id": "stainless-17-4ph-h1025",
+      "name": "Stainless steel 17-4 PH (H1025)",
+      "color": "#a2a6ac",
+      "family": "metal",
+      "designation": "Precipitation hardening stainless steel 17-4 PH (type 630, 1.4542), bar, condition H1025",
+      "notes": "Yield 1000 and tensile 1070 MPa are ASTM A564 type 630 / AMS 5643 bar SPECIFICATION MINIMUMS for H1025 (elongation 12 %). Sheet, plate and wire differ (A693/AMS 5604 list only 5 % elongation). Tougher than H900, with less fatigue scatter. Physical values are typical producer values, not re-checked in this round.",
+      "properties": [
+        {"source_id": "handbook-typical", "data": {"kind": "density", "kg_m3": 7780.0}, "conditions": {"temperature_k": 293.15, "state": "H1025"}},
+        {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 196e9, "poisson_ratio": 0.27}}, "conditions": {"temperature_k": 293.15, "state": "H1025"}},
+        {"source_id": "astm-a564", "data": {"kind": "yield_strength", "pa": 1000e6}, "conditions": {"temperature_k": 293.15, "state": "H1025"}},
+        {"source_id": "astm-a564", "data": {"kind": "tensile_strength", "pa": 1070e6}, "conditions": {"temperature_k": 293.15, "state": "H1025"}}
+      ]
+    },
+    {
+      "id": "aluminium-a356-t6",
+      "name": "Aluminium A356-T6 (sand cast)",
+      "color": "#bcc0c5",
+      "family": "metal",
+      "designation": "Cast aluminium alloy A356.0 (AlSi7Mg0.3, close to EN AC-42100), sand cast, T6",
+      "notes": "Yield 165 and tensile 235 MPa are ASTM B26 SPECIFICATION MINIMUMS for sand cast A356.0-T6 (elongation 3.5 %), measured on separately cast test bars; specimens cut from a casting need only 75 % of that strength. Permanent mould A356.0-T61 (ASTM B108) guarantees 180 / 255; EN 1706 EN AC-42100 T6 gives 190 / 230 sand and 210 / 290 permanent mould. Physical values are typical (ASM), not re-checked in this round.",
+      "properties": [
+        {"source_id": "handbook-typical", "data": {"kind": "density", "kg_m3": 2680.0}, "conditions": {"temperature_k": 293.15, "state": "sand cast, T6"}},
+        {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 72.4e9, "poisson_ratio": 0.33}}, "conditions": {"temperature_k": 293.15, "state": "sand cast, T6"}},
+        {"source_id": "astm-b26", "data": {"kind": "yield_strength", "pa": 165e6}, "conditions": {"temperature_k": 293.15, "state": "sand cast, T6"}},
+        {"source_id": "astm-b26", "data": {"kind": "tensile_strength", "pa": 235e6}, "conditions": {"temperature_k": 293.15, "state": "sand cast, T6"}}
+      ]
+    },
+    {
+      "id": "steel-42crmo4-qt",
+      "name": "Steel 42CrMo4 / 4140 (+QT)",
+      "color": "#6f7379",
+      "family": "metal",
+      "designation": "Alloy steel 42CrMo4 (1.7225, close to AISI 4140), quenched and tempered, diameter 16-40 mm",
+      "notes": "Yield 750 and tensile 1000 MPa are ISO 683-2 (replaces EN 10083-3) +QT SPECIFICATION MINIMUMS for 16-40 mm (tensile range 1000-1200, elongation 11 %). Smaller bar up to 16 mm guarantees 900 / 1100, 40-100 mm 650 / 900, 100-160 mm 550 / 800. US alternative ASTM A193 B7 bolting: 724 / 862 MPa up to 2.5 in. E, Poisson ratio and density are the Eurocode steel values.",
+      "properties": [
+        {"source_id": "eurocode-steel", "data": {"kind": "density", "kg_m3": 7850.0}, "conditions": {"temperature_k": 293.15, "state": "+QT, 16-40 mm"}},
+        {"source_id": "eurocode-steel", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 210e9, "poisson_ratio": 0.3}}, "conditions": {"temperature_k": 293.15, "state": "+QT, 16-40 mm"}},
+        {"source_id": "iso-683-2", "data": {"kind": "yield_strength", "pa": 750e6}, "conditions": {"temperature_k": 293.15, "state": "+QT, 16-40 mm"}},
+        {"source_id": "iso-683-2", "data": {"kind": "tensile_strength", "pa": 1000e6}, "conditions": {"temperature_k": 293.15, "state": "+QT, 16-40 mm"}}
+      ]
+    },
+    {
+      "id": "pc-printed",
+      "name": "PC (3D printed, Bambu Lab)",
+      "color": "#e3e7ea",
+      "family": "polymer",
+      "designation": "Polycarbonate, FDM printed, loaded along the layers",
+      "notes": "Bambu Lab PC datasheet V2.0 values (printed specimens, 100% infill). In-plane (X-Y): modulus 2.11 GPa, tensile 62 MPa, elongation 3.8 %. Across the layers (Z): modulus 1.45 GPa, tensile 56 MPa. Another vendor lists 55 MPa X-Y. The sheet gives no yield, Poisson ratio or expansion; the Poisson ratio here is a generic estimate. One brand; print settings and moisture change these numbers.",
+      "properties": [
+        {"source_id": "bambu-pc", "data": {"kind": "density", "kg_m3": 1200.0}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
+        {"source_id": "bambu-pc", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2.11e9, "poisson_ratio": 0.37}}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
+        {"source_id": "bambu-pc", "data": {"kind": "tensile_strength", "pa": 62e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}}
+      ]
+    },
+    {
+      "id": "pa12-mjf",
+      "name": "Nylon PA12 (MJF printed, HP)",
+      "color": "#55585c",
+      "family": "polymer",
+      "designation": "Polyamide 12, HP Multi Jet Fusion (3D High Reusability PA 12)",
+      "notes": "HP 3D HR PA 12 datasheet values (ASTM D638 type V specimens). X-Y: modulus 1.7 GPa, tensile 48 MPa, elongation 20 %. Z: modulus 1.8 GPa, tensile 48 MPa, elongation 15 %, so nearly isotropic in strength. The sheet gives no yield or Poisson ratio; the Poisson ratio here is a generic estimate. Nylon takes up water and gets softer.",
+      "properties": [
+        {"source_id": "hp-pa12", "data": {"kind": "density", "kg_m3": 1010.0}, "conditions": {"temperature_k": 293.15, "state": "MJF printed"}},
+        {"source_id": "hp-pa12", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 1.7e9, "poisson_ratio": 0.4}}, "conditions": {"temperature_k": 293.15, "state": "MJF printed"}},
+        {"source_id": "hp-pa12", "data": {"kind": "tensile_strength", "pa": 48e6}, "conditions": {"temperature_k": 293.15, "state": "MJF printed"}}
+      ]
+    },
+    {
+      "id": "petg-cf-printed",
+      "name": "PETG-CF (3D printed, Bambu Lab)",
+      "color": "#33353a",
+      "family": "polymer",
+      "designation": "Carbon-fibre filled PETG, FDM printed, loaded along the layers",
+      "notes": "Bambu Lab PETG-CF datasheet V2.0 values (printed specimens, 100% infill). In-plane (X-Y): modulus 2.46 GPa, tensile 59 MPa. Across the layers (Z): modulus 1.34 GPa, tensile 38 MPa (about 64 %). A V3.0 sheet exists; its tensile rows were not checked. The Poisson ratio is a generic estimate, not from the datasheet.",
+      "properties": [
+        {"source_id": "bambu-petg-cf", "data": {"kind": "density", "kg_m3": 1250.0}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
+        {"source_id": "bambu-petg-cf", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2.46e9, "poisson_ratio": 0.38}}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
+        {"source_id": "bambu-petg-cf", "data": {"kind": "tensile_strength", "pa": 59e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}}
+      ]
+    },
+    {
+      "id": "pla-cf-printed",
+      "name": "PLA-CF (3D printed, Bambu Lab)",
+      "color": "#2f3033",
+      "family": "polymer",
+      "designation": "Carbon-fibre filled PLA, FDM printed, loaded along the layers",
+      "notes": "Bambu Lab PLA-CF datasheet values (printed specimens, 100% infill). In-plane (X-Y): modulus 2.79 GPa, tensile 38 MPa. Across the layers (Z): modulus 2.16 GPa, tensile 26 MPa. Stiffer but not stronger than plain PLA (Prusament 51 MPa). The Poisson ratio is a generic estimate. Softens around 55-60 C like PLA.",
+      "properties": [
+        {"source_id": "bambu-pla-cf", "data": {"kind": "density", "kg_m3": 1220.0}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
+        {"source_id": "bambu-pla-cf", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2.79e9, "poisson_ratio": 0.36}}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
+        {"source_id": "bambu-pla-cf", "data": {"kind": "tensile_strength", "pa": 38e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}}
       ]
     }
   ]
