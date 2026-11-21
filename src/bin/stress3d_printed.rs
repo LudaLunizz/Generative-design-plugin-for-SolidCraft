@@ -18,7 +18,7 @@
 #![allow(clippy::indexing_slicing)] // command-line tool: every index below follows a length check
 
 use generative_design_engine::library::Library;
-use generative_design_engine::stress3d::{Case, LayerStrengths, Region, Setup, analyse_with, png, projection, read_stl, transversely_isotropic_d, tsai_wu_ratio, voxelize};
+use generative_design_engine::stress3d::{Case, LayerStrengths, across_layers, Region, Setup, analyse_with, png, projection, read_stl, transversely_isotropic_d, tsai_wu_ratio, voxelize};
 use serde_json::json;
 use std::time::Instant;
 
@@ -269,7 +269,7 @@ fn run() -> Result<(), String> {
             }
             let f = if kind[cell] == 1 { 1.0 / cell_scale[cell] } else { 1.0 }; // wall material's own stress = cell average / stiffness factor
             let vm = c.vm[cell] * f;
-            let ix = (st[2].max(0.0).powi(2) + st[4].powi(2) + st[5].powi(2)).sqrt() * f; // across-layer demand: tension along z plus the two shears on the layers
+            let ix = across_layers(st, 2) * f; // across-layer demand: tension along z plus the two shears on the layers (shear strength z/sqrt(3))
             if kind[cell] == 1 {
                 if vm > wall_vm {
                     wall_vm = vm;

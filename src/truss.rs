@@ -264,13 +264,16 @@ fn solve(nodes: &[[f64; 3]], held: &[bool], bars: &[(usize, usize, f64)], e: f64
 }
 
 /// How much worse a bar's stress counts because of the print layers: its stress across the layers
-/// (tension across them, shear on them) times in-layer / across-layer strength, if that is larger.
+/// (tension across them, shear on them), as in [`crate::stress3d::across_layers`], times in-layer /
+/// across-layer strength, if that is larger. A bar stress s at angle cos = ta to the stack axis puts
+/// s·ta² across the layers and s·ta·sqrt(1 - ta²) of shear on them; shear counts sqrt(3) times.
 fn layer_factor(s: &Spec, dir: [f64; 3], pulled: bool) -> f64 {
     match s.layers {
         Some((axis, ratio)) => {
-            let ta = dir[axis].abs();
-            let across = if pulled { ta } else { ta * (1.0 - ta * ta).max(0.0).sqrt() };
-            (ratio * across).max(1.0)
+            let ta = dir[axis].abs().min(1.0);
+            let normal = if pulled { ta * ta } else { 0.0 };
+            let shear = ta * (1.0 - ta * ta).max(0.0).sqrt();
+            (ratio * (normal * normal + 3.0 * shear * shear).sqrt()).max(1.0)
         }
         None => 1.0,
     }
@@ -531,6 +534,11 @@ mod tests {
         let printed = Spec { layers: Some((0, 47.0 / 30.0)), ..spec() };
         assert!((needed_area(&printed, [1.0, 0.0, 0.0], 10.0, 100.0) / needed_area(&s, [1.0, 0.0, 0.0], 10.0, 100.0) - 47.0 / 30.0).abs() < 1e-12);
         assert!((needed_area(&printed, [0.0, 1.0, 0.0], 10.0, 100.0) - needed_area(&s, [0.0, 1.0, 0.0], 10.0, 100.0)).abs() < 1e-12, "along the layers: plain");
+        // at 45° to the layers (ratio 2): pulled = sqrt(0.5² + 3·0.5²) = 1, pushed = sqrt(3)·0.5: layer shear at z/sqrt(3)
+        let r = Spec { layers: Some((0, 2.0)), ..spec() };
+        let h = 0.5f64.sqrt();
+        assert!((layer_factor(&r, [h, h, 0.0], true) - 2.0).abs() < 1e-12);
+        assert!((layer_factor(&r, [h, h, 0.0], false) - 3f64.sqrt()).abs() < 1e-12);
     }
 
     #[test]
