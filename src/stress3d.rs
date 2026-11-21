@@ -415,8 +415,10 @@ pub fn von_mises(st: &[f64; 6]) -> f64 {
     (0.5 * ((sx - sy).powi(2) + (sy - sz).powi(2) + (sz - sx).powi(2)) + 3.0 * (txy * txy + tyz * tyz + tzx * tzx)).sqrt()
 }
 
-/// What pulls a printed part's layers apart when they stack along `axis` (0 x, 1 y, 2 z): the tension across
-/// the layers and the two shears on the layer plane, combined (as in stress3d_printed). Pressure counts nothing.
+/// What pulls a printed part's layers apart when they stack along `axis` (0 x, 1 y, 2 z), as an equivalent
+/// tension across the layers: the tension across them and the two shears on the layer plane, with the layer
+/// shear strength taken as z/sqrt(3) like [`LayerStrengths::from_tension`] (so shear counts sqrt(3) times).
+/// Pressure counts nothing.
 pub fn across_layers(st: &[f64; 6], axis: usize) -> f64 {
     let [sx, sy, sz, txy, tyz, tzx] = *st;
     let (n, a, b) = match axis {
@@ -424,7 +426,7 @@ pub fn across_layers(st: &[f64; 6], axis: usize) -> f64 {
         1 => (sy, txy, tyz),
         _ => (sz, tyz, tzx),
     };
-    (n.max(0.0).powi(2) + a * a + b * b).sqrt()
+    (n.max(0.0).powi(2) + 3.0 * (a * a + b * b)).sqrt()
 }
 
 /// The stress a printed cell is judged by, against the in-layer strength: von Mises, or the across-layer demand
@@ -1344,7 +1346,13 @@ mod tests {
     #[test]
     fn layers_across_the_pull_count_by_the_ratio() {
         assert!((across_layers(&[2.0, -5.0, 0.0, 0.0, 0.0, 0.0], 0) - 2.0).abs() < 1e-12 && across_layers(&[-2.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0) == 0.0, "pressure counts nothing");
-        assert!((across_layers(&[0.0, 0.0, 0.0, 3.0, 0.0, 4.0], 0) - 5.0).abs() < 1e-12 && across_layers(&[0.0, 0.0, 0.0, 3.0, 0.0, 4.0], 1) == 3.0);
+        let r3 = 3f64.sqrt();
+        assert!((across_layers(&[0.0, 0.0, 0.0, 3.0, 0.0, 4.0], 0) - 5.0 * r3).abs() < 1e-12 && (across_layers(&[0.0, 0.0, 0.0, 3.0, 0.0, 4.0], 1) - 3.0 * r3).abs() < 1e-12);
+        // Pure layer shear fails at z/sqrt(3), the same point as Tsai-Wu with LayerStrengths::from_tension.
+        let (x, z) = (50.0, 25.0);
+        let tau = z / r3;
+        assert!((across_layers(&[0.0, 0.0, 0.0, 0.0, tau, 0.0], 2) - z).abs() < 1e-9);
+        assert!((tsai_wu_ratio(&[0.0, 0.0, 0.0, 0.0, tau, 0.0], 2, &LayerStrengths::from_tension(x, z)) - 1.0).abs() < 1e-9);
         let (p, t) = box_stl([0.0, 0.0, 0.0], [40.0, 10.0, 10.0]);
         let (grid, solid) = voxelize(&p, &t, 1.0).unwrap();
         let fixed = Region::Side { axis: 0, max: false, depth: 0.01 };
