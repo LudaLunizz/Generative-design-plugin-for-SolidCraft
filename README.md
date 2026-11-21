@@ -8,14 +8,14 @@
 > Questions and bugs about this plugin belong in this repository, not with the SolidCraft team.
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
-capability `commands@0.1`). Version 0.6: an engineering **material library** that becomes
+capability `commands@0.1`). Version 0.7: an engineering **material library** (26 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, and a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude. Next to the plugin there are five command-line tools (3D stress check,
 printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimiser; see below).
 
-Version 0.6.1 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh` and `solidcraft-cli plugin
-check`: no problems); 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
+Version 0.7.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check); 0.6.1 also with `solidcraft-cli plugin
+check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
 0.3.x also ran on 0.43.0.
 
 > **A design aid, not a certified analysis.** The numbers can be wrong. A qualified person must
@@ -107,6 +107,18 @@ report says how much stress a material may take, not how much the part gets.
 | `asa-printed` | ASA (3D printed, Bambu Lab) | Bambu Lab ASA data sheet V3.0 (annealed specimens) |
 | `paht-cf-printed` | PAHT-CF (3D printed, Bambu Lab) | Bambu Lab PAHT-CF data sheet V3.0 (annealed specimens, dry) |
 | `pa12-sls` | Nylon PA12 (SLS printed, generic) | EOS PA 2200 data sheet (laser sintered) |
+| `alsi10mg-lpbf-t6` | AlSi10Mg (LPBF printed, T6) | ASTM F3318 T6 minimums (yield 207, tensile 345 MPa), Nikon density |
+| `ti6al4v-pbf` | Ti-6Al-4V (powder bed printed) | ASTM F2924 Grade 5 minimums (825 / 895 MPa), wrought physical values |
+| `stainless-316l-pbf` | Stainless steel 316L (powder bed printed) | ASTM F3184 conditions A-C minimums (205 / 515 MPa) |
+| `inconel-718-pbf` | Inconel 718 (powder bed printed) | ASTM F3055 class D minimums (920 / 1240 MPa, HIP + aged) |
+| `stainless-17-4ph-h900` | Stainless steel 17-4 PH (H900) | ASTM A564 / AMS 5643 bar minimums (1170 / 1310 MPa) |
+| `stainless-17-4ph-h1025` | Stainless steel 17-4 PH (H1025) | ASTM A564 / AMS 5643 bar minimums (1000 / 1070 MPa) |
+| `aluminium-a356-t6` | Aluminium A356-T6 (sand cast) | ASTM B26 minimums (165 / 235 MPa, separately cast bars) |
+| `steel-42crmo4-qt` | Steel 42CrMo4 / 4140 (+QT) | ISO 683-2 +QT minimums for 16-40 mm (750 / 1000 MPa), Eurocode E/nu/density |
+| `pc-printed` | PC (3D printed, Bambu Lab) | Bambu Lab PC data sheet V2.0 |
+| `pa12-mjf` | Nylon PA12 (MJF printed, HP) | HP 3D HR PA 12 data sheet |
+| `petg-cf-printed` | PETG-CF (3D printed, Bambu Lab) | Bambu Lab PETG-CF data sheet V2.0 |
+| `pla-cf-printed` | PLA-CF (3D printed, Bambu Lab) | Bambu Lab PLA-CF data sheet |
 
 Every property names its source in the card; SolidCraft shows them as "source review required".
 **Checked on 19 Nov 2026 (0.4.0):** the metal values against public data sheets (ASM data via
@@ -136,6 +148,20 @@ out of it (7075 thermal expansion 23.6, not 23.4). Things to know:
 - PAHT-CF and ASA are Bambu Lab's V3.0 sheets (annealed specimens). Across the layers they give
   PAHT-CF 47 MPa (half of in-plane 92) and ASA 31 MPa. PAHT-CF is the dry value: the sheet has
   no conditioned figures, and nylon that has taken up moisture is weaker.
+
+**Added on 21 Nov 2026 (0.7.0):** the materials that commercial generative design tools ship most
+(Fusion, nTop, Ansys) and the library lacked. Things to know:
+
+- The printed metals use the ASTM additive manufacturing standards' **acceptance minimums**
+  (F3318, F2924, F3184, F3055). ASTM F3318 itself says its minimums carry no statistical
+  significance for design; real parts are usually stronger, but as-built surfaces roughly halve
+  fatigue strength. No MMPDS design allowables for printed metals are published yet.
+- The standards are paywalled: every minimum was read from an open copy that quotes the table
+  (named in each source). E, Poisson ratio and density of the printed metals, Inconel 718, 17-4 PH
+  and A356 are typical handbook values that were not re-checked in this round (source
+  `handbook-typical`).
+- Inconel 718: 920 MPa is the printed (F3055) minimum; 1034 MPa is the wrought bar value.
+- The printed plastics hold the in-plane values; the notes give the across-layer (Z) values.
 
 To add or change a material: edit `materials/library.json`, run `./build.sh` (it regenerates
 `plugin.json`, runs every check and packages the zip), then `tests/cli-test.sh`.
