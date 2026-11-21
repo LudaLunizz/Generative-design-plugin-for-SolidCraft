@@ -1,0 +1,15 @@
+run11 (21 Nov 2026): refine list item 5, real loads. run10's settings, but the down and side loads act
+together, the side load both ways (two cases), every force x 1.5 as a margin for knocks: 75 N down with
++22.5 N or -22.5 N sideways (run10: 50 N down and 15 N side as separate cases).
+  eso3d from=run5 out=run11 bars=1 size=1 plate=frame hold=contact rounds=10 holes=-6.5:41,-6.5:-41 hole=5.5 sink=10.4 loads=real knock=1.5
+
+Result (round 10, the lightest that passes SF 4):
+  58.3 cm3 = 74.1 g PETG   (run10: 30.0 cm3 / 38.1 g under the lighter loads)
+  down+side: SF 5.1, tip 1.72 mm; wall pushes on 466 nodes
+  down-side: SF 4.3, tip 3.62 mm; wall pushes on 550 nodes
+  plate SF 11.0, strips 27.8 mm
+Screws: the top screw now pulls 173 N (run10 106 N), still well under the 650 N recommended for the plug.
+Caveats: bar 1, the short root next to the top screw, ended at 15.5 mm with SF 8.5. A bar's peak still
+counted the clamping spike at the screw (the overall SF leaves those cells out), so this run is heavier
+than it needs to be; fixed for run 12b (PR #59). Weak print layers and buckling are not checked.
+Code: issue #56, PR #57 (Generative-design-plugin-for-SolidCraft).

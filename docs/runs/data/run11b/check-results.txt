@@ -1,0 +1,16 @@
+run11b (21 Nov 2026): refine list item 8, buckling. run11 with the bar-peak fix, and every bar that is
+pushed is checked for Euler buckling (round bar, thinnest diameter, ends free to turn: the safe side) and
+grows when below SF 4. Print layers are not counted.
+  eso3d from=run5 out=run11b bars=1 size=1 plate=frame hold=contact rounds=10 holes=-6.5:41,-6.5:-41 hole=5.5 sink=10.4 loads=real knock=1.5
+
+Result (round 10, the last allowed and the first that passes SF 4):
+  63.3 cm3 = 80.4 g PETG   (run11: 58.3 cm3 / 74.1 g without the buckling check)
+  down+side: SF 4.9, tip 1.23 mm; wall pushes on 514 nodes
+  down-side: SF 4.3, tip 3.99 mm; wall pushes on 694 nodes
+  plate SF 4.5, strips 22.8 mm
+Buckling sets the two long arms: bar 0 (124 mm) 8.8 mm, pushed 70 N, buckles at 282 N; bar 2 (139 mm)
+10.7 mm, pushed 124 N, buckles at 495 N; both SF 4.0. In run11 bar 0 was 5.3 mm (would buckle near 40 N).
+Sizing went back and forth in rounds 2 to 9 (1 or 2 bars just below SF 4) before round 10 passed.
+Caveats: weak print layers are not counted; printed with the plate on the bed this design reaches only
+SF 2.7 (upright 4.3, but then every bar needs support). Not printed or tested yet.
+Code: issue #64, PR #65.
