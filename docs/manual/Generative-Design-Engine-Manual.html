@@ -18,9 +18,9 @@ p { margin: 5pt 0; }
 ol, ul { margin: 3pt 0 6pt; padding-left: 16pt; }
 </style></head><body>
 <h1>Generative Design Engine: user manual</h1>
-<div class="sub">SolidCraft plugin, version 0.7.0 (tested on SolidCraft 0.45.0). Written 21 Nov 2026, material library updated the same day for 0.7.0. This manual covers day-to-day use. The README in the repository has the measurements, the sources and the reasons behind the design.<br>Repository: github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft</div>
+<div class="sub">SolidCraft plugin, version 0.8.0 (tested on SolidCraft 0.45.0). Written 21 Nov 2026, updated the same day for 0.7.0 (material library), 0.7.2 (Tsai-Wu, across-layer stiffness) and 0.8.0 (bar bracket). This manual covers day-to-day use. The README in the repository has the measurements, the sources and the reasons behind the design.<br>Repository: github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft</div>
 
-<div class="box"><b>In short:</b> the plugin adds six commands to SolidCraft. With them you put real engineering materials on your bodies, read mass and strength per body, check how much stress a flat part gets under a load, and let the computer design a light plate for you. Next to the plugin there are five command-line tools that do the heavy work (3D parts, finer plates, beams) outside SolidCraft's time limits.</div>
+<div class="box"><b>In short:</b> the plugin adds seven commands to SolidCraft. With them you put real engineering materials on your bodies, read mass and strength per body, check how much stress a flat part gets under a load, and let the computer design a light plate for you. Next to the plugin there are five command-line tools that do the heavy work (3D parts, finer plates, beams) outside SolidCraft's time limits.</div>
 
 <p><b>Two things to know first</b></p>
 <ul>
@@ -58,7 +58,7 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <p>On Linux the plugin folder is <code>~/.local/share/solidcraft/plugins/gen-design-engine</code> (also since SolidCraft 0.44, where the app ID changed).</p>
 
 <h2>3. Where to find it in SolidCraft</h2>
-<p>Checked in SolidCraft 0.45.0. All six commands are buttons in the <b>Plugins</b> group at the right end of the <b>Model</b> tab, each labelled with its command name: <code>apply-material</code>, <code>material-report</code>, <code>materials</code>, <code>stress-check</code>, <code>optimise-plate</code>, <code>solver-benchmark</code>. Hover over a button for "Generative Design Engine · <i>name</i>". Clicking the word <b>Plugins</b> under the group opens the Plugins menu with the same list.</p>
+<p>Checked in SolidCraft 0.45.0. All seven commands are buttons in the <b>Plugins</b> group at the right end of the <b>Model</b> tab, each labelled with its command name: <code>apply-material</code>, <code>material-report</code>, <code>materials</code>, <code>stress-check</code>, <code>optimise-plate</code>, <code>solver-benchmark</code>. Hover over a button for "Generative Design Engine · <i>name</i>". Clicking the word <b>Plugins</b> under the group opens the Plugins menu with the same list.</p>
 <p>Version 0.6.0 and older asked for places on the Manage and Inspect tabs; SolidCraft then labelled the Model-tab buttons "Manage" and "Inspect" instead of their names. Since 0.6.1 the plugin asks for no tab, so the buttons show their names and the commands appear only on the Model tab.</p>
 <ul>
 <li>Each command opens a form drawn from the plugin's field list. Most fields have a default; some have a short help text (hover over it). Fixed faces and Load faces in the stress check have no default and must be filled in.</li>
@@ -142,6 +142,10 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <p>A sketch of closed smooth outlines (splines; the plate's own edges stay straight), an extrude, and the material on the body. The reply gives mass, number of outlines and holes, and a rough deflection at the load point.</p>
 <div class="box"><b>Stiffness only.</b> The optimiser does not check strength, stress concentrations, buckling or whether it can be made. Always run the <b>stress check</b> on the new body afterwards.</div>
 
+<h3>Bar bracket (round bars)</h3>
+<p><b>bar-bracket</b> designs a wall bracket made of round bars and builds it in your design. Give the reach (wall to the far face of the load pad), the wall plate's size, the screw holes (<code>y:z</code> in mm, several with commas), what hangs on it (down) and how hard it may be pushed sideways, a knock factor, the material, the safety factor, the thinnest bar you can print and which way the layers stack when you print it.</p>
+<p>It places a grid of possible joints on the plate, a few smaller grids towards the pad and one at the pad, and tries every bar between them. It keeps the bars that make the stiffest bracket for both side directions, drops the ones that carry next to nothing, then gives every bar the diameter its strength or its buckling needs, whichever is more (never under the thinnest bar). It builds the plate, the pad, the bars, a ball at every joint and the countersunk holes as one body with the material, in one undo step.</p>
+<p>The result lists every bar with its push or pull, diameter and safety factors. The bars are worked out as a truss: every joint free to turn, every bar buckling over its full length. That is on the safe side for the bars, but the plate, the pad and the joints themselves are not checked: export the body as STL and check it in 3D (<code>stress3d</code>, or <code>eso3d check=</code>).</p>
 <h2>7. A full example: from plate to checked part</h2>
 <ol>
 <li><b>Optimise plate</b>: width 200, height 100, thickness 10, material <code>petg-printed</code>, cantilever, force 50 N, share 0.4, cells 160, iterations 150, rounding 3 mm, name <code>Bracket</code>.</li>

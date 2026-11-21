@@ -14,7 +14,7 @@ for flat parts, and a **plate optimiser** that designs a lightweight plate and d
 and an extrude. Next to the plugin there are five command-line tools (3D stress check,
 printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimiser; see below).
 
-Version 0.7.2 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check); 0.6.1 also with `solidcraft-cli plugin
+Version 0.8.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it); 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
 check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
 0.3.x also ran on 0.43.0.
 
@@ -35,6 +35,7 @@ command and field, a worked example, the command-line tools, limits and troubles
 | `gen-design-engine.material-report` | read | Per body: material, volume, mass, stiffness, yield/tensile strength and the allowable stress at a safety factor. |
 | `gen-design-engine.stress-check` | read | Plane-stress analysis of a flat body: fixed faces, load faces and a force in N; gives peak von Mises stress and where, the safety factor against the material's strength (pass/fail), the largest displacement, and a text heat map. |
 | `gen-design-engine.optimise-plate` | edit | Topology-optimises a flat plate (cantilever or MBB half beam) for stiffness at a chosen material share, then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Reports mass, outlines, holes and a rough load-point deflection. |
+| `gen-design-engine.bar-bracket` | edit | Designs a wall bracket of round bars: a ground structure of candidate bars from the plate to a load pad, a minimum-compliance layout over the load cases (down with the side load both ways, times a knock factor), every kept bar sized for strength (with the print layers) and Euler buckling, never under the thinnest printable bar. Builds plate, pad, bars (cylinders), ball joints and countersunk screw holes as one body with the library material, in one undo step. Reports every bar's force, diameter and safety factors. The plate, pad and joints are not checked: run a 3D check on the exported STL. |
 | `gen-design-engine.materials` | read | Lists the library with its values. Runs no app commands. |
 | `gen-design-engine.solver-benchmark` | read | Runs the 2D SIMP optimiser on a test case and reports the work done (development tool). |
 
