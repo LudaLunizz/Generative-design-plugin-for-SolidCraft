@@ -836,6 +836,24 @@ mod tests {
         assert!((0.93..=1.01).contains(&ratio), "tip {tip}, theory {expected}, ratio {ratio}");
     }
 
+    /// Nearly incompressible (nu 0.49) with SIMP-like contrast (solid 1, void 1e-9): the multigrid
+    /// smoother must stay damped on every level, so multigrid CG converges and beats plain Jacobi CG.
+    #[test]
+    fn multigrid_converges_at_high_poisson_ratio_and_contrast() {
+        let mut p = Problem { nu: 0.49, cg_max: 3000, ..beam(64, 32) };
+        // A checkerboard (cells touching only at corners): the fixed damping 0.6 needed 1376 multigrid steps
+        // here, more than plain Jacobi's 1087; per-level damping needs about 250.
+        let ny = p.ny;
+        let modulus: Vec<f64> = (0..p.nx * p.ny).map(|i| if (i / ny + i % ny) % 2 == 0 { 1.0 } else { 1e-9 }).collect();
+        p.solver = Solver::Jacobi;
+        let jacobi = analyse(&p, &modulus, None);
+        p.solver = Solver::Multigrid;
+        let mg = analyse(&p, &modulus, None);
+        assert!(mg.converged, "multigrid: {} iterations, not converged", mg.cg_iterations);
+        assert!(jacobi.converged && mg.cg_iterations * 3 < jacobi.cg_iterations, "multigrid {} vs Jacobi {} iterations", mg.cg_iterations, jacobi.cg_iterations);
+        assert!((mg.compliance / jacobi.compliance - 1.0).abs() < 1e-4);
+    }
+
     #[test]
     fn simp_lowers_compliance_and_keeps_the_volume() {
         let p = Problem { max_iterations: 40, ..beam(40, 20) };

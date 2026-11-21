@@ -463,8 +463,8 @@ pub struct Hierarchy3 {
     omega: Vec<f64>,
 }
 
-/// The largest eigenvalue of D^-1 K on the free DOFs, by power iteration (with a small margin).
-fn largest_eigenvalue(apply: &dyn Fn(&[f64], &mut [f64]), inv: &[f64], fixed: &[bool]) -> f64 {
+/// The largest eigenvalue of D^-1 K on the free DOFs, by `steps` power iterations (with a small margin).
+pub(crate) fn largest_eigenvalue(apply: &dyn Fn(&[f64], &mut [f64]), inv: &[f64], fixed: &[bool], steps: usize) -> f64 {
     let n = fixed.len();
     let mut seed = 0x2545F4914F6CDD1Du64;
     let mut v: Vec<f64> = (0..n)
@@ -477,7 +477,7 @@ fn largest_eigenvalue(apply: &dyn Fn(&[f64], &mut [f64]), inv: &[f64], fixed: &[
         .collect();
     let mut w = vec![0.0f64; n];
     let mut lambda = 1.0;
-    for _ in 0..20 {
+    for _ in 0..steps {
         let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
         if norm == 0.0 {
             return 1.0;
@@ -525,9 +525,9 @@ impl Hierarchy3 {
             levels.push(next);
         }
         let coarsest = Dense::factor(levels.last().ok_or("no coarse level")?);
-        let mut omega = vec![settings.damping / largest_eigenvalue(ops.apply, ops.inv, fine.fixed)];
+        let mut omega = vec![settings.damping / largest_eigenvalue(ops.apply, ops.inv, fine.fixed, 20)];
         for lv in &levels {
-            omega.push(settings.damping / largest_eigenvalue(&|u, y| lv.apply(u, y), &lv.inv, &lv.fixed));
+            omega.push(settings.damping / largest_eigenvalue(&|u, y| lv.apply(u, y), &lv.inv, &lv.fixed, 20));
         }
         Ok(Hierarchy3 { n, fixed: fine.fixed.to_vec(), levels, coarsest, settings, omega })
     }

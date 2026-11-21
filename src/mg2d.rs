@@ -115,6 +115,25 @@ impl Level {
         }
     }
 
+    /// Gershgorin bound on the largest eigenvalue of D^-1 K over the free DOFs: max of
+    /// (sum of |K_ij| over the row) / K_ii. Never below the true value, and costs one pass.
+    pub fn jacobi_bound(&self, diag: &[f64]) -> f64 {
+        let mut rows = vec![0.0; self.ndof()];
+        let mut e = 0;
+        for ex in 0..self.nx {
+            for ey in 0..self.ny {
+                let k = self.cell_matrix(e);
+                for (row, d) in k.iter().zip(cell_dofs(self.ny, ex, ey)) {
+                    if let Some(out) = rows.get_mut(d) {
+                        *out += row.iter().map(|v| v.abs()).sum::<f64>();
+                    }
+                }
+                e += 1;
+            }
+        }
+        rows.iter().zip(diag).zip(&self.fixed).filter(|(_, f)| !**f).map(|((r, d), _)| r / d).fold(f64::MIN_POSITIVE, f64::max)
+    }
+
     /// The diagonal, with 1 on fixed DOFs and wherever it is not positive.
     pub fn diagonal(&self) -> Vec<f64> {
         let mut diag = vec![0.0; self.ndof()];
@@ -577,13 +596,21 @@ impl Banded {
     }
 }
 
+const DAMPING: f64 = 1.5;
+/// Fine-level damping against the Gershgorin bound: omega * lambda stays at most 1.8 < 2. At Poisson ratio
+/// 0.3 this is the old fixed 0.6 (bound 3.0).
+const FINE_DAMPING: f64 = 1.8;
+/// Power iterations per level for the damping: the hierarchy is rebuilt every SIMP iteration, so kept low.
+const POWER_STEPS: usize = 6;
+
 /// Settings of the V-cycle.
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     /// Jacobi sweeps before and after the coarse correction.
     pub sweeps: usize,
-    /// Jacobi damping.
-    pub omega: f64,
+    /// Jacobi damping as a fraction of 1 / (largest eigenvalue of D^-1 K), estimated per level
+    /// (as in mg3d): a fixed 0.6 amplifies error at Poisson ratio 0.49 with strong contrast.
+    pub damping: f64,
     /// Coarsen until the banded Cholesky of the coarsest grid costs at most this many
     /// multiply-adds (n * b^2).
     pub coarse_budget: usize,
@@ -592,7 +619,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { sweeps: 2, omega: 0.6, coarse_budget: 2_000_000, max_levels: 10 }
+        Self { sweeps: 2, damping: DAMPING, coarse_budget: 2_000_000, max_levels: 10 }
     }
 }
 
@@ -627,6 +654,8 @@ pub struct Hierarchy {
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     packed: Vec<Vec<simd::Packed>>,
     inv_diag: Vec<Vec<f64>>,
+    /// Jacobi damping per level: settings.damping / largest eigenvalue of D^-1 K.
+    omega: Vec<f64>,
     coarsest: Coarsest,
     settings: Settings,
 }
@@ -644,7 +673,22 @@ impl Hierarchy {
                 None => break,
             }
         }
-        let inv_diag = levels.iter().map(|l| l.diagonal().iter().map(|d| 1.0 / d).collect()).collect();
+        let inv_diag: Vec<Vec<f64>> = levels.iter().map(|l| l.diagonal().iter().map(|d| 1.0 / d).collect()).collect();
+        // Fine level: the Gershgorin bound (one pass, never below the true eigenvalue, and within a few
+        // percent of it on SIMP grids), so up to FINE_DAMPING is safe. Coarse levels, where the bound is
+        // loose: a power-iteration estimate, cheap at a quarter of the size and less.
+        let omega = levels
+            .iter()
+            .zip(&inv_diag)
+            .enumerate()
+            .map(|(i, (l, inv))| {
+                if i == 0 {
+                    FINE_DAMPING / l.jacobi_bound(&inv.iter().map(|d| 1.0 / d).collect::<Vec<_>>())
+                } else {
+                    settings.damping / crate::mg3d::largest_eigenvalue(&|u, y| l.apply(u, y), inv, &l.fixed, POWER_STEPS)
+                }
+            })
+            .collect();
         let coarsest = match levels.last() {
             Some(l) if l.ndof() * (2 * (l.ny + 1) + 3).pow(2) <= settings.coarse_budget.saturating_mul(16) => Coarsest::Direct(Box::new(Banded::factor(l))),
             _ => Coarsest::Sweeps(30),
@@ -662,6 +706,7 @@ impl Hierarchy {
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             packed,
             inv_diag,
+            omega,
             coarsest,
             settings,
         }
@@ -682,6 +727,11 @@ impl Hierarchy {
     /// 1 / diagonal of level `l` (1 on fixed DOFs), as the smoother uses it.
     pub fn inv_diag(&self, l: usize) -> Option<&[f64]> {
         self.inv_diag.get(l).map(Vec::as_slice)
+    }
+
+    /// Jacobi damping of level `l`, as the smoother uses it.
+    pub fn omega(&self, l: usize) -> f64 {
+        self.omega.get(l).copied().unwrap_or(DAMPING / 4.0)
     }
 
     /// The V-cycle's settings.
@@ -715,7 +765,7 @@ impl Hierarchy {
     /// omega D^-1 r, so it needs no product with K.
     fn smooth(&self, l: usize, r: &[f64], z: &mut [f64], sweeps: usize, scratch: &mut [f64], from_zero: bool) {
         let Some(inv) = self.inv_diag.get(l) else { return };
-        let omega = self.settings.omega;
+        let omega = self.omega(l);
         let mut left = sweeps;
         if from_zero && left > 0 {
             for ((zi, ri), di) in z.iter_mut().zip(r).zip(inv) {
