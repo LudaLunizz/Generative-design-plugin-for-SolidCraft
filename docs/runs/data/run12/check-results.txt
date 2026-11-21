@@ -1,0 +1,13 @@
+run12 (21 Nov 2026): refine list item 6, print layers. run11 + printed with the wall plate on the bed
+(layers stacked along x): every cell counts the larger of von Mises and the across-layer demand x 47/30.
+  eso3d from=run5 out=run12 bars=1 size=1 plate=frame hold=contact rounds=10 holes=-6.5:41,-6.5:-41 hole=5.5 sink=10.4 loads=real knock=1.5 print=x
+
+Result: NONE PASSED (round 10 kept, it is not a valid design)
+  105.3 cm3 = 133.7 g PETG
+  bar 1 (24 mm root next to the top screw) grew to 44.7 mm and still showed SF 2.2, while the whole part
+  sat at SF 4.6 (down+side) / 4.6 (down-side).
+Cause: a bar's own peak still counted the stress spike where the screw clamps the plate. The overall SF
+leaves those cells out because that spike grows with every finer grid; with the 1.57 layer factor on top
+no bar size could bring it down. Fixed in PR #59 (a bar counts only the cells the overall check counts)
+and rerun as run12b.
+Code: issue #58, PR #59 (before the fix).

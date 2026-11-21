@@ -17,8 +17,10 @@ Every picture below is the solver's own output, drawn by the tool's own renderer
   each picture runs from 0 to that peak, so **colours are not comparable between pictures**: use the numbers
   in the table (a red picture with a low peak is a calmer part than a green picture with a high one).
 - The peak is taken *away from the load pad and the supports*, where a point load would give a meaningless spike.
-- Each run has two load cases (**down** 50 N and **side** 15 N) in three views (isometric, from the side,
-  from above). The checks use 1.25 mm voxels.
+- Runs 6 to 10 have two load cases (**down** 50 N and **side** 15 N) in three views (isometric, from the side,
+  from above). **From run 11 on the loads are the "real" ones**: down and side together, the side load both
+  ways, every force times 1.5 as a margin for knocks, so the two cases are **75 N down with 22.5 N sideways
+  to +Y** and **to −Y**. Those runs are heavier for that reason alone. The checks use 1.25 mm voxels.
 - "SF" is the safety factor against 47 MPa. From run 3 on the target was SF 4: a run stops, or a bar grows, when it would drop below.
 
 ## The runs
@@ -35,6 +37,12 @@ Every picture below is the solver's own output, drawn by the tool's own renderer
 | [8](#run-8) | run 7 + a slim frame instead of the full wall plate, **held only at the screws** | 57.9 g (45.6 cm³) | 4.1 / 6.8 | 6.0 / 3.3 mm |
 | [9](#run-9) | run 8 + tapered bars | 57.3 g (45.1 cm³) | 4.1 / 5.7 | 7.8 / 3.5 mm |
 | [10](#run-10) | run 8 + **the wall pushing back** where the plate presses on it (`hold=contact`) | 38.1 g (30.0 cm³) | 4.1 / 5.0 | 4.1 / 2.3 mm |
+| [11](#run-11) | run 10 with the **real loads** (75 N down + 22.5 N side, both ways) | 74.1 g (58.3 cm³) | 5.1 / 4.3 | 1.7 / 3.6 mm |
+| [12](#run-12) | run 11 + **weaker print layers** (plate on the bed): **failed**, one bar ran away (a bug) | 133.7 g (105.3 cm³) | none passed | |
+| [12b](#run-12b) | run 12 with the bug fixed | 81.7 g (64.3 cm³) | 4.2 / 4.2 | 1.4 / 4.9 mm |
+| [11b](#run-11b) | run 11 with the bug fixed + **buckling** of the pushed bars | 80.4 g (63.3 cm³) | 4.9 / 4.3 | 1.2 / 4.0 mm |
+
+From run 11 on, the two numbers in the SF and tip columns are the two combined cases (side load to +Y / to −Y).
 
 Things to know when comparing:
 
@@ -43,9 +51,18 @@ Things to know when comparing:
   only gives SF 4.7 / 9.3 and a tip movement of 4.3 / 2.4 mm at 94 g, against run 8's 58 g at SF 4.1 / 6.8.
 - Tapering (run 9) gained only about 1 % over run 8, because 11 of its 13 bars already sit at the 5 mm
   minimum, so there is nothing to taper.
-- **Run 10 is the best result so far**: a third lighter than run 8 (38.1 against 57.9 g) with a tip that
+- **Run 10 is the lightest under the original loads**: a third lighter than run 8 (38.1 against 57.9 g) with a tip that
   moves less, because the wall now carries the part of the load where the plate presses on it, so the frame
   strips shrink from 21.6 to 9.2 mm. The wall is modelled rigid and without friction. Not printed or tested yet.
+- **Runs 11 and up carry 1.5 times the loads of runs 1 to 10**, together and the side load both ways, so
+  they are not lighter or heavier than run 10 like for like.
+- **Run 12 failed because of a bug**, not the design: a bar's own peak still counted the stress spike where
+  the screw clamps the plate (the overall SF leaves those cells out), so bar 1 next to the top screw kept
+  growing to 44.7 mm. Run 11 had the same bug in a milder form (bar 1 at 15.5 mm with SF 8.5), so it is
+  heavier than it needs to be. Runs 12b and 11b have the fix.
+- **Run 12b counts the print layers but not buckling, run 11b the other way round**: run 12b's long lower
+  arm is 5.4 mm thick and would buckle under a knock; run 11b sizes both long arms for buckling (8.8 and
+  10.7 mm) but printed with the plate on the bed it reaches only SF 2.7. A run with both is next.
 - Runs 1 to 5 only have small voxel previews, so the gallery starts at run 6, where the surface is smooth
   and the stress is drawn on the real shape.
 
@@ -112,10 +129,65 @@ plate pulls away), on top of the screws. 9 sizing rounds; the lightest that pass
 
 Top row: 50 N down (peak 11.38 MPa). Bottom row: 15 N sideways (peak 9.39 MPa).
 
+## Run 11
+
+Run 10's settings with the real loads. 10 sizing rounds; the lightest that passes SF 4 is kept. 58.3 cm³ / 74.1 g,
+strips 27.8 mm. The top screw now pulls 173 N (run 10: 106 N). The ball at the top left is bar 1, too thick
+because of the bar-peak bug (see above).
+
+| Isometric | From the side | From above |
+|---|---|---|
+| ![run 11 side load to +Y, isometric](run11-plus-iso.jpg) | ![run 11 side load to +Y, side view](run11-plus-side.jpg) | ![run 11 side load to +Y, from above](run11-plus-top.jpg) |
+| ![run 11 side load to −Y, isometric](run11-minus-iso.jpg) | ![run 11 side load to −Y, side view](run11-minus-side.jpg) | ![run 11 side load to −Y, from above](run11-minus-top.jpg) |
+
+Top row: 75 N down with 22.5 N to +Y (peak 9.13 MPa). Bottom row: 75 N down with 22.5 N to −Y (peak 11.04 MPa).
+
+## Run 12
+
+Run 11 printed with the wall plate on the bed: every cell counts the larger of von Mises and the pull across the
+layers times 47/30 (PETG holds 47 MPa along its layers, 30 MPa across them). **Not a valid design**: bar 1, the big
+ball at the top left, grew to 44.7 mm because of the bar-peak bug and no round passed.
+
+| Isometric | From the side | From above |
+|---|---|---|
+| ![run 12 side load to +Y, isometric](run12-plus-iso.jpg) | ![run 12 side load to +Y, side view](run12-plus-side.jpg) | ![run 12 side load to +Y, from above](run12-plus-top.jpg) |
+| ![run 12 side load to −Y, isometric](run12-minus-iso.jpg) | ![run 12 side load to −Y, side view](run12-minus-side.jpg) | ![run 12 side load to −Y, from above](run12-minus-top.jpg) |
+
+Top row: 75 N down with 22.5 N to +Y (peak 10.30 MPa). Bottom row: 75 N down with 22.5 N to −Y (peak 10.24 MPa).
+
+## Run 12b
+
+Run 12 with the fix. 9 rounds; 64.3 cm³ / 81.7 g. The stress drawn is the layered one. The same solve compares
+the three ways to print it: plate on the bed SF 4.2 with 7 short bits needing support, on its side SF 2.5,
+upright SF 3.9 with every bar on supports, so plate on the bed is the one to print. Buckling is not checked.
+
+| Isometric | From the side | From above |
+|---|---|---|
+| ![run 12b side load to +Y, isometric](run12b-plus-iso.jpg) | ![run 12b side load to +Y, side view](run12b-plus-side.jpg) | ![run 12b side load to +Y, from above](run12b-plus-top.jpg) |
+| ![run 12b side load to −Y, isometric](run12b-minus-iso.jpg) | ![run 12b side load to −Y, side view](run12b-minus-side.jpg) | ![run 12b side load to −Y, from above](run12b-minus-top.jpg) |
+
+Top row: 75 N down with 22.5 N to +Y (peak 11.24 MPa). Bottom row: 75 N down with 22.5 N to −Y (peak 11.22 MPa).
+
+## Run 11b
+
+Run 11 with the fix and buckling: every pushed bar is checked with Euler's formula for a round bar (thinnest
+diameter, ends free to turn, the safe side) and grows when below SF 4. It passed only in round 10, the last one
+allowed, after rounds 2 to 9 went back and forth with one or two bars just short. 63.3 cm³ / 80.4 g. The long
+arms are now set by buckling: bar 0 8.8 mm (pushed 70 N, buckles at 282 N), bar 2 10.7 mm (124 N against
+495 N). Print layers are not counted.
+
+| Isometric | From the side | From above |
+|---|---|---|
+| ![run 11b side load to +Y, isometric](run11b-plus-iso.jpg) | ![run 11b side load to +Y, side view](run11b-plus-side.jpg) | ![run 11b side load to +Y, from above](run11b-plus-top.jpg) |
+| ![run 11b side load to −Y, isometric](run11b-minus-iso.jpg) | ![run 11b side load to −Y, side view](run11b-minus-side.jpg) | ![run 11b side load to −Y, from above](run11b-minus-top.jpg) |
+
+Top row: 75 N down with 22.5 N to +Y (peak 9.59 MPa). Bottom row: 75 N down with 22.5 N to −Y (peak 10.83 MPa).
+
 ## Not shown here
 
 - The stress colours as Blender-ready `.ply` files (6 to 10 MB each) are not in the repository; the tool
   writes them with every `bars=1` and `check=` run.
 - The screw pull-out numbers (runs 4 and 5) assumed a full rigid plate; they do not apply to the frame of
-  runs 8 to 10. The wall plug is the weak point of the whole mounting (top screw about 106 N pull against
-  650 N recommended for a fischer SX Plus 6 x 30 in concrete).
+  runs 8 and up. The wall plug is the weak point of the whole mounting (top screw about 106 N pull under the
+  loads of runs 1 to 10, 173 N under the real loads of runs 11 and up, against 650 N recommended for a
+  fischer SX Plus 6 x 30 in concrete).

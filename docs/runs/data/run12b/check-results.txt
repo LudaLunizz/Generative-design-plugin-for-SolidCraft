@@ -1,0 +1,13 @@
+run12b (21 Nov 2026): run12 rerun with the bar-peak fix.
+  eso3d from=run5 out=run12b bars=1 size=1 plate=frame hold=contact rounds=10 holes=-6.5:41,-6.5:-41 hole=5.5 sink=10.4 loads=real knock=1.5 print=x
+
+Result (round 9, the lightest that passes SF 4):
+  64.3 cm3 = 81.7 g PETG
+  down+side: SF 4.2, tip 1.38 mm; wall pushes on 563 nodes
+  down-side: SF 4.2, tip 4.85 mm; wall pushes on 689 nodes
+  plate SF 4.3, strips 21.5 mm
+Print orientation (same design, same solve): plate on the bed SF 4.2, 7 short bits need support;
+on its side SF 2.5, 12 bars need support; upright SF 3.9, all 13 need support. Plate on the bed is best.
+Caveats: buckling is not checked. Its long lower arm is only 5.4 mm thick and would buckle under a knock
+(see run11b). Not printed or tested yet.
+Code: issue #58, PR #59 (with the fix).

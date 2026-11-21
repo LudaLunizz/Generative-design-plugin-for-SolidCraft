@@ -283,7 +283,7 @@ von Mises stress, scaled to each picture's own peak.
 |---|---|
 | ![run 6, stress under 50 N down](docs/runs/run6-down-iso.jpg) | ![run 10, stress under 50 N down](docs/runs/run10-down-iso.jpg) |
 
-All views of runs 6 to 10, the numbers of runs 1 to 10 and the raw reports are in
+All views of runs 6 to 11b, the numbers of runs 1 to 11b and the raw reports are in
 [docs/runs](docs/runs/README.md).
 
 ## Hardening notes
