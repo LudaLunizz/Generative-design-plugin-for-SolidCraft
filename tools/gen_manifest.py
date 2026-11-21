@@ -65,7 +65,8 @@ manifest = {
                  "material": {"type": "string", "title": "Material", "default": "aluminium-6061-t6", "oneOf": one_of},
                  "load_case": {"type": "string", "title": "Load case", "default": "cantilever", "oneOf": [
                      {"const": "cantilever", "title": "Cantilever (left edge fixed, load at right middle)"},
-                     {"const": "mbb", "title": "MBB half beam (symmetric, load at top left)"}]},
+                     {"const": "mbb", "title": "MBB half beam (symmetric, load at top left)"},
+                     {"const": "custom", "title": "Custom (from Setup)"}]},
                  "force_n": {"type": "number", "title": "Force", "unit": "N", "default": 500, "minimum": 0.001, "maximum": 1000000000,
                              "description": "Used for the deflection estimate only; the shape does not depend on it"},
                  "volume_share": {"type": "number", "title": "Material share", "default": 0.4, "minimum": 0.1, "maximum": 0.9},
@@ -75,7 +76,9 @@ manifest = {
                  "filter_radius": {"type": "number", "title": "Smallest member (cells)", "default": 2, "minimum": 1, "maximum": 4},
                  "round_mm": {"type": "number", "title": "Corner rounding", "unit": "mm", "default": 0, "minimum": 0, "maximum": 10000,
                               "description": "Fillet radius where members meet (0 = none); adds a little material, never thins a member"},
-                 "name": {"type": "string", "title": "Body name", "default": "Optimised plate"}}}},
+                 "name": {"type": "string", "title": "Body name", "default": "Optimised plate"},
+                 "setup": {"type": "string", "title": "Setup", "default": "",
+                           "description": "Custom only, mm from the lower-left corner: fixed=bottom,left; load=x:y:fx:fy (N); keep=x0:y0:x1:y1; hole=x:y:d:ring"}}}},
             {"name": "bar-bracket", "effect": "edit",
              "input_schema": {"type": "object", "properties": {
                  "reach_mm": {"type": "number", "title": "Reach", "unit": "mm", "default": 150, "minimum": 20, "maximum": 5000,

@@ -72,6 +72,19 @@ pub enum LoadCase {
     /// A cantilever for a long beam: left edge fixed, unit load straight down, spread evenly over
     /// the top-edge nodes of the last `pad` cells (a mass standing on the beam's free end).
     TipPad(usize),
+    /// Held nodes, loads and kept or empty cells from [`Problem::custom`].
+    Custom,
+}
+
+/// A setup drawn by the user: which nodes are held, the forces on nodes and the cells that
+/// must stay solid or empty. Nodes are numbered `i * (ny + 1) + j`, cells `i * ny + j`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Custom {
+    pub fixed_nodes: Vec<usize>,
+    /// (node, force along x, force along y).
+    pub loads: Vec<(usize, f64, f64)>,
+    pub keep: Vec<usize>,
+    pub void: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +116,8 @@ pub struct Problem {
     /// Rows of solid cells kept under the load pad (0 = 2). Must be at least as thick as the
     /// thinnest member the cleanup keeps, or the cleanup deletes the pad.
     pub pad_rows: usize,
+    /// Used with [`LoadCase::Custom`]; its kept and empty cells apply with any load case.
+    pub custom: Custom,
 }
 
 pub const MAX_ELEMENTS: usize = 250_000;
@@ -148,20 +163,36 @@ impl Problem {
 
     /// Cells above the tapered design area: void, not design variables.
     pub fn void_cells(&self) -> Vec<usize> {
-        (0..self.nx).flat_map(|i| (self.active_rows(i)..self.ny).map(move |j| i * self.ny + j)).collect()
+        let n = self.nx * self.ny;
+        let mut kept = vec![false; n];
+        for &c in &self.custom.keep {
+            if let Some(k) = kept.get_mut(c) {
+                *k = true;
+            }
+        }
+        let mut cells: Vec<usize> = (0..self.nx).flat_map(|i| (self.active_rows(i)..self.ny).map(move |j| i * self.ny + j)).collect();
+        // A cell both kept and empty stays solid.
+        cells.extend(self.custom.void.iter().copied().filter(|&c| c < n && !kept.get(c).copied().unwrap_or(true)));
+        cells.sort_unstable();
+        cells.dedup();
+        cells
     }
 
     /// Cells the optimiser must keep solid: under the load pad (top two rows), where the weight
     /// bears on the part.
     pub fn passive_cells(&self) -> Vec<usize> {
-        match self.load {
+        let mut cells = match self.load {
             LoadCase::TipPad(pad) => {
                 let pad = pad.clamp(1, self.nx);
                 let top = self.active_rows(self.nx - 1);
                 (self.nx - pad..self.nx).flat_map(|i| (top.saturating_sub(self.pad_rows.max(2))..top).map(move |j| i * self.ny + j)).collect()
             }
             _ => Vec::new(),
-        }
+        };
+        cells.extend(self.custom.keep.iter().copied().filter(|&c| c < self.nx * self.ny));
+        cells.sort_unstable();
+        cells.dedup();
+        cells
     }
 
     fn nodes_y(&self) -> usize {
@@ -204,6 +235,20 @@ impl Problem {
                 for i in (self.nx - pad)..=self.nx {
                     if let Some(v) = f.get_mut(2 * (i * n + top) + 1) {
                         *v = share;
+                    }
+                }
+            }
+            LoadCase::Custom => {
+                for &node in &self.custom.fixed_nodes {
+                    set(&mut fixed, 2 * node);
+                    set(&mut fixed, 2 * node + 1);
+                }
+                for &(node, fx, fy) in &self.custom.loads {
+                    if let Some(v) = f.get_mut(2 * node) {
+                        *v += fx;
+                    }
+                    if let Some(v) = f.get_mut(2 * node + 1) {
+                        *v += fy;
                     }
                 }
             }
@@ -803,6 +848,7 @@ mod tests {
             tip_rows: 0,
             coarse_budget: 0,
             pad_rows: 0,
+            custom: Custom::default(),
         }
     }
 
@@ -910,6 +956,31 @@ mod tests {
         let out = optimise(&p, |_, _| true);
         assert!(out.history.last().unwrap().compliance.is_finite());
         assert_eq!(ascii(&out.density, 60, 20, 30).len(), 5);
+    }
+
+    #[test]
+    fn custom_setup_matches_the_built_in_cantilever() {
+        let a = beam(40, 20);
+        let n = a.ny + 1;
+        let custom = Custom { fixed_nodes: (0..n).collect(), loads: vec![(a.nx * n + a.ny / 2, 0.0, -1.0)], ..Default::default() };
+        let b = Problem { load: LoadCase::Custom, custom, ..beam(40, 20) };
+        let m = vec![1.0; 40 * 20];
+        let (ca, cb) = (analyse(&a, &m, None).compliance, analyse(&b, &m, None).compliance);
+        assert!(ca > 0.0 && (ca - cb).abs() <= 1e-9 * ca, "{ca} vs {cb}");
+    }
+
+    #[test]
+    fn custom_keep_and_void_cells_hold() {
+        let keep: Vec<usize> = (0..20).map(|j| 10 * 20 + j).collect();
+        // The last one is also kept, so it stays solid.
+        let void = vec![30 * 20 + 5, 30 * 20 + 6, 10 * 20 + 3];
+        let p = Problem { custom: Custom { keep: keep.clone(), void: void.clone(), ..Default::default() }, max_iterations: 20, ..beam(40, 20) };
+        let out = optimise(&p, |_, _| true);
+        for &c in &keep {
+            assert_eq!(out.density[c], 1.0, "kept cell {c}");
+        }
+        assert_eq!(out.density[void[0]], 0.0);
+        assert_eq!(out.density[void[1]], 0.0);
     }
 
     #[test]

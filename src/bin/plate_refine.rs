@@ -103,6 +103,7 @@ fn main() {
         filter_radius: (num("min_member", 3.0) / (num("width", 200.0) / num("cells", 480.0))).max(1.0),
         round_mm: num("round", 4.0),
         name: text("name", "Refined plate"),
+        setup: text("setup", ""),
     };
     let limits = PlateLimits {
         max_cells: 400_000,
