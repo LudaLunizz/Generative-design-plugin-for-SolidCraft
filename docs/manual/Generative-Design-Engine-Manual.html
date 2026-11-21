@@ -18,7 +18,7 @@ p { margin: 5pt 0; }
 ol, ul { margin: 3pt 0 6pt; padding-left: 16pt; }
 </style></head><body>
 <h1>Generative Design Engine: user manual</h1>
-<div class="sub">SolidCraft plugin, version 0.6.1 (tested on SolidCraft 0.45.0). Written 21 Nov 2026. This manual covers day-to-day use. The README in the repository has the measurements, the sources and the reasons behind the design.<br>Repository: github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft</div>
+<div class="sub">SolidCraft plugin, version 0.7.0 (tested on SolidCraft 0.45.0). Written 21 Nov 2026, material library updated the same day for 0.7.0. This manual covers day-to-day use. The README in the repository has the measurements, the sources and the reasons behind the design.<br>Repository: github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft</div>
 
 <div class="box"><b>In short:</b> the plugin adds six commands to SolidCraft. With them you put real engineering materials on your bodies, read mass and strength per body, check how much stress a flat part gets under a load, and let the computer design a light plate for you. Next to the plugin there are five command-line tools that do the heavy work (3D parts, finer plates, beams) outside SolidCraft's time limits.</div>
 
@@ -214,8 +214,21 @@ solidcraft-cli run refine.json        # or ask Claude: MCP batch {"path": ...}</
 <tr><td><code>asa-printed</code></td><td>ASA, printed</td><td>Bambu Lab ASA V3.0</td></tr>
 <tr><td><code>paht-cf-printed</code></td><td>PAHT-CF, printed</td><td>Bambu Lab PAHT-CF V3.0 (dry)</td></tr>
 <tr><td><code>pa12-sls</code></td><td>Nylon PA12, SLS</td><td>EOS PA 2200 data sheet</td></tr>
+<tr><td><code>alsi10mg-lpbf-t6</code></td><td>AlSi10Mg, laser printed, T6</td><td>ASTM F3318 minimums: 207 / 345 MPa</td></tr>
+<tr><td><code>ti6al4v-pbf</code></td><td>Ti-6Al-4V, powder bed printed</td><td>ASTM F2924 Grade 5 minimums: 825 / 895 MPa</td></tr>
+<tr><td><code>stainless-316l-pbf</code></td><td>Stainless 316L, powder bed printed</td><td>ASTM F3184 minimums: 205 / 515 MPa</td></tr>
+<tr><td><code>inconel-718-pbf</code></td><td>Inconel 718, powder bed printed</td><td>ASTM F3055 class D minimums: 920 / 1240 MPa</td></tr>
+<tr><td><code>stainless-17-4ph-h900</code></td><td>Stainless 17-4 PH, H900</td><td>ASTM A564 / AMS 5643 minimums: 1170 / 1310 MPa</td></tr>
+<tr><td><code>stainless-17-4ph-h1025</code></td><td>Stainless 17-4 PH, H1025</td><td>ASTM A564 / AMS 5643 minimums: 1000 / 1070 MPa</td></tr>
+<tr><td><code>aluminium-a356-t6</code></td><td>Aluminium A356-T6, sand cast</td><td>ASTM B26 minimums: 165 / 235 MPa</td></tr>
+<tr><td><code>steel-42crmo4-qt</code></td><td>Steel 42CrMo4 / 4140, +QT</td><td>ISO 683-2 minimums (16-40 mm): 750 / 1000 MPa</td></tr>
+<tr><td><code>pc-printed</code></td><td>PC, printed</td><td>Bambu Lab PC V2.0</td></tr>
+<tr><td><code>pa12-mjf</code></td><td>Nylon PA12, MJF</td><td>HP 3D HR PA 12 data sheet</td></tr>
+<tr><td><code>petg-cf-printed</code></td><td>PETG-CF, printed</td><td>Bambu Lab PETG-CF V2.0</td></tr>
+<tr><td><code>pla-cf-printed</code></td><td>PLA-CF, printed</td><td>Bambu Lab PLA-CF data sheet</td></tr>
 </table>
-<p><b>For printed parts:</b> the library holds the strength <b>along</b> the layers. Across the layers (Z) a print is much weaker: PLA 38, PETG 30, ABS 32, ASA 31, PAHT-CF 47, PA12 42 MPa. If your part is pulled apart across its layers, use a higher safety factor or turn the part on the print bed. Each plastic is one brand; other brands differ. PAHT-CF that has taken up moisture is weaker than its card.</p>
+<p><b>For printed parts:</b> the library holds the strength <b>along</b> the layers. Across the layers (Z) a print is much weaker: PLA 38, PETG 30, ABS 32, ASA 31, PAHT-CF 47, PA12 SLS 42, PC 56, PETG-CF 38, PLA-CF 26 MPa (PA12 MJF is about the same both ways, 48 MPa). If your part is pulled apart across its layers, use a higher safety factor or turn the part on the print bed. Each plastic is one brand; other brands differ. PAHT-CF that has taken up moisture is weaker than its card.</p>
+<p><b>For printed metals:</b> the values are the ASTM acceptance minimums for the named heat treatment (for example T6 or HIP). The standards say these are not design allowables; real parts are usually stronger, but a rough as-built surface roughly halves the fatigue strength. Machine or polish surfaces that see repeated loads.</p>
 <p>To add or change a material: edit <code>materials/library.json</code>, run <code>./build.sh</code> (it regenerates <code>plugin.json</code>, runs every check and packs the zip), then <code>tests/cli-test.sh</code>, then install the new zip.</p>
 
 <h2>11. Limits</h2>
