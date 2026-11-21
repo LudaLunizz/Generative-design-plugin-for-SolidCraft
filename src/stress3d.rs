@@ -836,6 +836,57 @@ fn pcg(apply: &dyn Fn(&[f64], &mut [f64]), precondition: &dyn Fn(&[f64], &mut [f
 }
 
 /// Reads an STL file (binary or ASCII) into positions and triangles (three points per triangle).
+/// Strengths of a printed (transversely isotropic) material for [`tsai_wu_ratio`], in MPa: in the
+/// layer plane (x) and across the layers (z), tension and compression (positive numbers), and the
+/// shear strength on the layer planes.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerStrengths {
+    pub xt: f64,
+    pub xc: f64,
+    pub zt: f64,
+    pub zc: f64,
+    pub s_layer: f64,
+}
+
+impl LayerStrengths {
+    /// From the data sheet's tensile values only: compression = tension (data sheets give none, and a
+    /// print is usually stronger in compression, so this is the cautious side) and layer shear = z/sqrt(3)
+    /// (the von Mises relation; with x = z the criterion is exactly von Mises).
+    pub fn from_tension(x: f64, z: f64) -> Self {
+        Self { xt: x, xc: x, zt: z, zc: z, s_layer: z / 3f64.sqrt() }
+    }
+}
+
+/// Tsai-Wu strength ratio R of a stress (sx, sy, sz, txy, tyz, tzx) for layers stacked along `axis`
+/// (0, 1 or 2): the factor the stress may grow by before failure, i.e. the safety factor. Tsai & Wu
+/// 1971 (doi 10.1177/002199837100500106), F_i s_i + F_ij s_i s_j = 1, interaction F_ij = -sqrt(F_ii F_jj)/2;
+/// used for FDM parts by Mirzendehdel, Rankouhi & Suresh 2018 (doi 10.1016/j.addma.2017.11.007).
+/// Solves a R^2 + b R = 1. Infinity for a zero stress.
+pub fn tsai_wu_ratio(st: &[f64; 6], axis: usize, k: &LayerStrengths) -> f64 {
+    // Relabel so that 3 = across the layers and 1, 2 lie in the layer plane; t12 is the in-plane shear,
+    // t13 and t23 the two shears acting on the layer planes.
+    let [sx, sy, sz, txy, tyz, tzx] = *st;
+    let (s1, s2, s3, t12, t13, t23) = match axis {
+        0 => (sy, sz, sx, tyz, txy, tzx),
+        1 => (sz, sx, sy, tzx, tyz, txy),
+        _ => (sx, sy, sz, txy, tzx, tyz),
+    };
+    let f1 = 1.0 / k.xt - 1.0 / k.xc;
+    let f3 = 1.0 / k.zt - 1.0 / k.zc;
+    let f11 = 1.0 / (k.xt * k.xc);
+    let f33 = 1.0 / (k.zt * k.zc);
+    let f12 = -0.5 * f11;
+    let f13 = -0.5 * (f11 * f33).sqrt();
+    let f66 = 3.0 * f11; // in-plane shear strength x/sqrt(3): the plane behaves isotropically
+    let f44 = 1.0 / (k.s_layer * k.s_layer);
+    let a = f11 * (s1 * s1 + s2 * s2) + f33 * s3 * s3 + 2.0 * f12 * s1 * s2 + 2.0 * f13 * (s1 + s2) * s3 + f66 * t12 * t12 + f44 * (t13 * t13 + t23 * t23);
+    let b = f1 * (s1 + s2) + f3 * s3;
+    if a <= 0.0 {
+        return if b > 0.0 { 1.0 / b } else { f64::INFINITY };
+    }
+    (-b + (b * b + 4.0 * a).sqrt()) / (2.0 * a)
+}
+
 pub fn read_stl(bytes: &[u8]) -> Result<(Vec<P3>, Vec<[u32; 3]>), String> {
     let mut positions = Vec::new();
     if bytes.len() >= 84 {
@@ -999,6 +1050,28 @@ pub fn box_stl(lo: P3, hi: P3) -> (Vec<P3>, Vec<[u32; 3]>) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn tsai_wu_is_von_mises_for_an_isotropic_material_and_weaker_across_layers() {
+        let iso = LayerStrengths::from_tension(50.0, 50.0);
+        for st in [[10.0f64, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 10.0, 0.0, 0.0, 0.0], [3.0, -7.0, 5.0, 2.0, -4.0, 1.5], [0.0, 0.0, 0.0, 0.0, 6.0, 0.0]] {
+            let vm = (0.5 * ((st[0] - st[1]).powi(2) + (st[1] - st[2]).powi(2) + (st[2] - st[0]).powi(2)) + 3.0 * (st[3] * st[3] + st[4] * st[4] + st[5] * st[5])).sqrt();
+            for axis in 0..3 {
+                let r = tsai_wu_ratio(&st, axis, &iso);
+                assert!((r - 50.0 / vm).abs() < 1e-9 * r, "{st:?} axis {axis}: {r} vs {}", 50.0 / vm);
+            }
+        }
+        // Printed: 50 MPa along the layers, 25 across. Pull along z with layers on z: SF 25/10.
+        let pr = LayerStrengths::from_tension(50.0, 25.0);
+        assert!((tsai_wu_ratio(&[0.0, 0.0, 10.0, 0.0, 0.0, 0.0], 2, &pr) - 2.5).abs() < 1e-12);
+        assert!((tsai_wu_ratio(&[10.0, 0.0, 0.0, 0.0, 0.0, 0.0], 2, &pr) - 5.0).abs() < 1e-12);
+        // Same pull along x but layers stacked on x: now it is across the layers.
+        assert!((tsai_wu_ratio(&[10.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0, &pr) - 2.5).abs() < 1e-12);
+        // Stronger in compression across the layers: a push along z is safer than a pull.
+        let k = LayerStrengths { zc: 60.0, ..pr };
+        assert!(tsai_wu_ratio(&[0.0, 0.0, -10.0, 0.0, 0.0, 0.0], 2, &k) > tsai_wu_ratio(&[0.0, 0.0, 10.0, 0.0, 0.0, 0.0], 2, &k));
+        assert!(tsai_wu_ratio(&[0.0; 6], 2, &pr).is_infinite());
+    }
 
     #[test]
     fn cylinder_and_union_regions() {
