@@ -33,6 +33,22 @@ line-by-line NumPy port of the published `top88` code (density filter), gives th
 
 Re-run the reference: `python3 docs/showcase/top88.py 240 80 0.5 3 4 100 out.txt` (needs numpy and scipy).
 
+**Stress test of the same beam.** The SolidCraft body (exported as STL) checked in plane stress
+on a 0.5 mm grid: half beam with exact symmetry, 500 N at mid-span on a 10 mm pad, 10 mm end
+supports, aluminium 6061-T6. Peak von Mises away from the pads **5.4 MPa** (safety factor **44**
+on the 240 MPa minimum yield), 14.4 MPa right at the pads, mid-span moves 61 µm; first yield at
+about 22 kN. The members are used evenly: tension (blue) in the bottom chord and the diagonals
+that run down to it, compression (red) in the top chord and the arch under the load. Solver check
+on a solid bar of the same size: within 6 % (stress) and 4 % (deflection) of beam theory. A flat
+(2D) check: sideways buckling of the thin compression members is not checked.
+
+![von Mises stress of the MBB beam](docs/showcase/stress-von-mises.png)
+![Tension and compression in the MBB beam](docs/showcase/stress-tension-compression.png)
+![Deformed shape of the MBB beam, magnified 100 times](docs/showcase/stress-deformed.png)
+
+Re-run: export the body as STL, then `python3 docs/showcase/stress_beam.py beam.stl out/` (needs
+numpy, scipy, pillow and matplotlib).
+
 Version 0.8.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it); 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
 check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
 0.3.x also ran on 0.43.0.
