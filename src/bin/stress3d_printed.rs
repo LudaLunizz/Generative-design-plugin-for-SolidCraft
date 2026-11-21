@@ -10,11 +10,13 @@
 //! stiffness is infill^infill-exp (exp 1 = stretch-dominated, the upper bound; exp 2 = bending-dominated,
 //! the lower bound). Stresses in the walls are the material's own; the stress in an infill strut is
 //! estimated as the cell average divided by the infill fraction.
+//! Walls also get a Tsai-Wu safety factor over their full stress (layers along z; compression taken
+//! equal to tension, layer shear = z/sqrt(3)), next to the separate in-layer and across-layer checks.
 
 #![allow(clippy::indexing_slicing)] // command-line tool: every index below follows a length check
 
 use generative_design_engine::library::Library;
-use generative_design_engine::stress3d::{Case, Region, Setup, analyse, png, projection, read_stl, voxelize};
+use generative_design_engine::stress3d::{Case, LayerStrengths, Region, Setup, analyse, png, projection, read_stl, tsai_wu_ratio, voxelize};
 use serde_json::json;
 use std::time::Instant;
 
@@ -246,6 +248,9 @@ fn run() -> Result<(), String> {
         let (mut wall_ix, mut wall_ix_at) = (0.0f64, [0.0; 3]);
         let (mut core_vm, mut core_at) = (0.0f64, [0.0; 3]);
         let mut core_ix = 0.0f64;
+        // Tsai-Wu over the full wall stress (layers along z): the lowest strength ratio, short and long term.
+        let (tw_short, tw_long) = (LayerStrengths::from_tension(strength, z_tensile), LayerStrengths::from_tension(strength, z_long.min(strength)));
+        let (mut tw_min, mut tw_min_long, mut tw_at) = (f64::INFINITY, f64::INFINITY, [0.0; 3]);
         for (cell, st) in c.stress.iter().enumerate() {
             if kind[cell] == 0 || st[0].is_nan() {
                 continue;
@@ -270,6 +275,13 @@ fn run() -> Result<(), String> {
                     wall_ix = ix;
                     wall_ix_at = p;
                 }
+                let own = st.map(|v| v * f);
+                let r = tsai_wu_ratio(&own, 2, &tw_short);
+                if r < tw_min {
+                    tw_min = r;
+                    tw_at = p;
+                }
+                tw_min_long = tw_min_long.min(tsai_wu_ratio(&own, 2, &tw_long));
             } else {
                 if vm > core_vm {
                     core_vm = vm;
@@ -286,11 +298,13 @@ fn run() -> Result<(), String> {
         let sf_wall_ix_long = sf(z_long, wall_ix);
         let sf_core_short = sf(z_tensile, strut(core_ix));
         let sf_core_long = sf(z_long, strut(core_ix));
+        println!("{:<8} walls Tsai-Wu SF {:.1} short, {:.1} long at ({:.0}, {:.0}, {:.0})", c.name, tw_min, tw_min_long, tw_at[0], tw_at[1], tw_at[2]);
         println!("{:<8} walls: vm {:.3} MPa (SF {:.1}) at ({:.0}, {:.0}, {:.0}); across layers {:.3} MPa (SF {:.1} short, {:.1} long) at ({:.0}, {:.0}, {:.0}); tension along z {:.3} MPa; infill strut est. {:.2} MPa (SF {:.1} short, {:.1} long); hinge moves {:.3} mm; CG {}",
             c.name, wall_vm, sf_wall_vm, wall_at[0], wall_at[1], wall_at[2], wall_ix, sf_wall_ix_short, sf_wall_ix_long, wall_ix_at[0], wall_ix_at[1], wall_ix_at[2], wall_sz, strut(core_ix), sf_core_short, sf_core_long, c.max_disp, c.cg_iterations);
         cases_json.push(json!({
             "name": c.name, "wall_von_mises_mpa": wall_vm, "wall_von_mises_at_mm": wall_at, "sf_wall_in_layer": sf_wall_vm,
             "wall_across_layer_demand_mpa": wall_ix, "wall_across_layer_at_mm": wall_ix_at, "sf_wall_across_short": sf_wall_ix_short, "sf_wall_across_long": sf_wall_ix_long,
+            "sf_wall_tsai_wu_short": tw_min, "sf_wall_tsai_wu_long": tw_min_long, "wall_tsai_wu_at_mm": tw_at,
             "wall_tension_z_mpa": wall_sz, "wall_tension_z_at_mm": wall_sz_at,
             "core_average_von_mises_mpa": core_vm, "core_average_at_mm": core_at, "core_strut_estimate_mpa": strut(core_ix),
             "sf_core_across_short": sf_core_short, "sf_core_across_long": sf_core_long,
