@@ -324,7 +324,7 @@
         {"source_id": "bambu-asa", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2.45e9, "poisson_ratio": 0.35}}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
         {"source_id": "bambu-asa", "data": {"kind": "tensile_strength", "pa": 37e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}}
       ],
-      "across_layers": {"source_id": "bambu-asa", "tensile_pa": 31e6}
+      "across_layers": {"source_id": "bambu-asa", "tensile_pa": 31e6, "young_modulus_pa": 2.12e9}
     },
     {
       "id": "paht-cf-printed",
@@ -338,7 +338,7 @@
         {"source_id": "bambu-paht-cf", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 3.86e9, "poisson_ratio": 0.35}}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, dry, along the layers"}},
         {"source_id": "bambu-paht-cf", "data": {"kind": "tensile_strength", "pa": 92e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, dry, along the layers"}}
       ],
-      "across_layers": {"source_id": "bambu-paht-cf", "tensile_pa": 47e6}
+      "across_layers": {"source_id": "bambu-paht-cf", "tensile_pa": 47e6, "young_modulus_pa": 2.18e9}
     },
     {
       "id": "pa12-sls",
@@ -478,7 +478,7 @@
         {"source_id": "bambu-pc", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2.11e9, "poisson_ratio": 0.37}}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
         {"source_id": "bambu-pc", "data": {"kind": "tensile_strength", "pa": 62e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}}
       ],
-      "across_layers": {"source_id": "bambu-pc", "tensile_pa": 56e6}
+      "across_layers": {"source_id": "bambu-pc", "tensile_pa": 56e6, "young_modulus_pa": 1.45e9}
     },
     {
       "id": "pa12-mjf",
@@ -492,7 +492,7 @@
         {"source_id": "hp-pa12", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 1.7e9, "poisson_ratio": 0.4}}, "conditions": {"temperature_k": 293.15, "state": "MJF printed"}},
         {"source_id": "hp-pa12", "data": {"kind": "tensile_strength", "pa": 48e6}, "conditions": {"temperature_k": 293.15, "state": "MJF printed"}}
       ],
-      "across_layers": {"source_id": "hp-pa12", "tensile_pa": 48e6}
+      "across_layers": {"source_id": "hp-pa12", "tensile_pa": 48e6, "young_modulus_pa": 1.8e9}
     },
     {
       "id": "petg-cf-printed",
@@ -506,7 +506,7 @@
         {"source_id": "bambu-petg-cf", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2.46e9, "poisson_ratio": 0.38}}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
         {"source_id": "bambu-petg-cf", "data": {"kind": "tensile_strength", "pa": 59e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}}
       ],
-      "across_layers": {"source_id": "bambu-petg-cf", "tensile_pa": 38e6}
+      "across_layers": {"source_id": "bambu-petg-cf", "tensile_pa": 38e6, "young_modulus_pa": 1.34e9}
     },
     {
       "id": "pla-cf-printed",
@@ -520,7 +520,7 @@
         {"source_id": "bambu-pla-cf", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2.79e9, "poisson_ratio": 0.36}}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}},
         {"source_id": "bambu-pla-cf", "data": {"kind": "tensile_strength", "pa": 38e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}}
       ],
-      "across_layers": {"source_id": "bambu-pla-cf", "tensile_pa": 26e6}
+      "across_layers": {"source_id": "bambu-pla-cf", "tensile_pa": 26e6, "young_modulus_pa": 2.16e9}
     }
   ]
 }

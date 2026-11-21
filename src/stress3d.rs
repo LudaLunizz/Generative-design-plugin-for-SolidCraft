@@ -26,18 +26,84 @@ fn n3(n: &[usize; 3], k: usize) -> usize {
 /// Node offsets of a brick in local order: bottom face (z = 0) counter-clockwise, then top.
 pub(crate) const CORNERS: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
 
-/// Stiffness of a unit cube with E = 1 (2x2x2 Gauss). A cube of edge h has h times this.
-pub fn brick_stiffness(nu: f64) -> Box<Mat24> {
-    let c = 1.0 / ((1.0 + nu) * (1.0 - 2.0 * nu));
+/// Elasticity matrix D in MPa, Voigt order (xx, yy, zz, xy, yz, zx) with engineering shear strains.
+pub type D6 = [[f64; 6]; 6];
+
+/// Isotropic D from Young's modulus (MPa) and Poisson ratio.
+pub fn isotropic_d(e: f64, nu: f64) -> D6 {
+    let c = e / ((1.0 + nu) * (1.0 - 2.0 * nu));
     let (d1, d2, d3) = (c * (1.0 - nu), c * nu, c * (1.0 - 2.0 * nu) / 2.0);
-    let d = [
+    [
         [d1, d2, d2, 0.0, 0.0, 0.0],
         [d2, d1, d2, 0.0, 0.0, 0.0],
         [d2, d2, d1, 0.0, 0.0, 0.0],
         [0.0, 0.0, 0.0, d3, 0.0, 0.0],
         [0.0, 0.0, 0.0, 0.0, d3, 0.0],
         [0.0, 0.0, 0.0, 0.0, 0.0, d3],
-    ];
+    ]
+}
+
+/// Transversely isotropic D for a print with layers stacked along `axis` (0, 1, 2): `e1` in the layer
+/// plane, `e3` across it (MPa), `nu` for both in-plane and in-plane-to-across contraction (nu12 = nu13 =
+/// nu; data sheets give neither). Shear: G12 = e1 / (2 (1 + nu)); G13 from Saint-Venant's estimate
+/// 1/G13 = 1/e1 + 1/e3 + 2 nu/e1, which is exact when e1 = e3 (then this is [`isotropic_d`]).
+/// Compliance per Zou et al. 2016 (doi 10.1016/j.compositesb.2016.06.009), inverted here.
+pub fn transversely_isotropic_d(e1: f64, e3: f64, nu: f64, axis: usize) -> Result<D6, String> {
+    if !(e1 > 0.0 && e3 > 0.0 && e1.is_finite() && e3.is_finite() && (0.0..0.5).contains(&nu) && axis < 3) {
+        return Err("anisotropic material needs E1, E3 > 0, 0 <= nu < 0.5 and a print axis 0-2".into());
+    }
+    // Normal compliance in local axes (1, 2 in the plane, 3 across) and its inverse.
+    let (a, b, c, d) = (1.0 / e1, -nu / e1, -nu / e1, 1.0 / e3);
+    // S = [[a, b, c], [b, a, c], [c, c, d]]
+    let det = (a - b) * ((a + b) * d - 2.0 * c * c);
+    if !(det > 0.0 && (a + b) * d - 2.0 * c * c > 0.0) {
+        return Err(format!("E1 {e1}, E3 {e3}, nu {nu}: not a valid (positive definite) material"));
+    }
+    let q = (a + b) * d - 2.0 * c * c;
+    let c11 = (a * d - c * c) / det;
+    let c12 = (c * c - b * d) / det;
+    let c13 = -c / q;
+    let c33 = (a + b) / q;
+    let g12 = e1 / (2.0 * (1.0 + nu));
+    let g13 = 1.0 / (1.0 / e1 + 1.0 / e3 + 2.0 * nu / e1);
+    // Local (1, 2, 3) -> global axes, as in tsai_wu_ratio.
+    let map = match axis {
+        0 => [1, 2, 0],
+        1 => [2, 0, 1],
+        _ => [0, 1, 2],
+    };
+    let local = [[c11, c12, c13], [c12, c11, c13], [c13, c13, c33]];
+    let mut dm = [[0.0; 6]; 6];
+    for (li, &gi) in map.iter().enumerate() {
+        for (lj, &gj) in map.iter().enumerate() {
+            if let (Some(row), Some(lrow)) = (dm.get_mut(gi), local.get(li))
+                && let (Some(slot), Some(v)) = (row.get_mut(gj), lrow.get(lj))
+            {
+                *slot = *v;
+            }
+        }
+    }
+    // Shear rows: xy = 3, yz = 4, zx = 5; the pair inside the layer plane gets G12, the other two G13.
+    let in_plane = match axis {
+        0 => 4,
+        1 => 5,
+        _ => 3,
+    };
+    for k in 3..6 {
+        if let Some(slot) = dm.get_mut(k).and_then(|r| r.get_mut(k)) {
+            *slot = if k == in_plane { g12 } else { g13 };
+        }
+    }
+    Ok(dm)
+}
+
+/// Stiffness of a unit cube with E = 1 (2x2x2 Gauss). A cube of edge h has h times this.
+pub fn brick_stiffness(nu: f64) -> Box<Mat24> {
+    brick_stiffness_d(&isotropic_d(1.0, nu))
+}
+
+/// Stiffness of a unit cube of material `d` (2x2x2 Gauss). A cube of edge h has h times this.
+pub fn brick_stiffness_d(d: &D6) -> Box<Mat24> {
     let g = 1.0 / 3f64.sqrt();
     let mut k = Box::new([[0.0; 24]; 24]);
     for gx in [-g, g] {
@@ -46,7 +112,7 @@ pub fn brick_stiffness(nu: f64) -> Box<Mat24> {
                 let b = strain_matrix(gx, gy, gz, 1.0);
                 // k += B^T D B * det J (1/8), weights 1.
                 let mut db = [[0.0; 24]; 6];
-                for (dbrow, drow) in db.iter_mut().zip(&d) {
+                for (dbrow, drow) in db.iter_mut().zip(d) {
                     for (j, out) in dbrow.iter_mut().enumerate() {
                         *out = drow.iter().zip(&b).map(|(dv, brow)| dv * brow.get(j).copied().unwrap_or(0.0)).sum();
                     }
@@ -357,11 +423,20 @@ fn select(region: &Region, grid: &Grid, in_material: &[bool], lo: &P3, hi: &P3) 
         .collect()
 }
 
-/// Runs every case on the same supports and load region.
-pub fn analyse(s: &Setup, cases: &[Case], mut progress: impl FnMut(&str)) -> Result<Analysis, String> {
-    let grid = s.grid;
+/// Runs every case on the same supports and load region (isotropic material from `s.e_mpa`, `s.nu`).
+pub fn analyse(s: &Setup, cases: &[Case], progress: impl FnMut(&str)) -> Result<Analysis, String> {
     if !(s.e_mpa > 0.0 && s.e_mpa.is_finite() && s.nu >= 0.0 && s.nu < 0.5) {
         return Err("material needs E > 0 and 0 <= nu < 0.5".into());
+    }
+    analyse_with(s, &isotropic_d(s.e_mpa, s.nu), cases, progress)
+}
+
+/// As [`analyse`], with the material given as its elasticity matrix `d` (for example a
+/// [`transversely_isotropic_d`] print); `s.e_mpa` and `s.nu` are not used.
+pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(&str)) -> Result<Analysis, String> {
+    let grid = s.grid;
+    if !d.iter().enumerate().all(|(k, row)| row.iter().all(|v| v.is_finite()) && row.get(k).is_some_and(|v| *v > 0.0)) {
+        return Err("material matrix needs finite values and a positive diagonal".into());
     }
     let mut solid = s.solid.to_vec();
     let mut warnings = Vec::new();
@@ -496,8 +571,8 @@ pub fn analyse(s: &Setup, cases: &[Case], mut progress: impl FnMut(&str)) -> Res
             }
         }
     }
-    let ke = brick_stiffness(s.nu);
-    let scale = s.e_mpa * grid.h;
+    let ke = brick_stiffness_d(d);
+    let scale = grid.h;
     let cell_rel = |c: usize| s.cell_scale.and_then(|v| v.get(c).copied()).unwrap_or(1.0);
     let cell_k: Vec<f64> = cells.iter().map(|c| scale * cell_rel(*c)).collect();
     let dofs: Vec<[usize; 24]> = cells
@@ -705,17 +780,13 @@ pub fn analyse(s: &Setup, cases: &[Case], mut progress: impl FnMut(&str)) -> Res
         };
         // Stresses at cell centres.
         let b0 = strain_matrix(0.0, 0.0, 0.0, grid.h);
-        let lam = s.e_mpa * s.nu / ((1.0 + s.nu) * (1.0 - 2.0 * s.nu));
-        let mu = s.e_mpa / (2.0 * (1.0 + s.nu));
         let mut vm = vec![f64::NAN; grid.cells()];
         let mut stress = vec![[f64::NAN; 6]; grid.cells()];
-        for (c, d) in cells.iter().zip(&dofs) {
-            let (lam, mu) = (lam * cell_rel(*c), mu * cell_rel(*c));
-            let ue = d.map(|i| u.get(i).copied().unwrap_or(0.0));
+        for (c, dof) in cells.iter().zip(&dofs) {
+            let rel = cell_rel(*c);
+            let ue = dof.map(|i| u.get(i).copied().unwrap_or(0.0));
             let e: [f64; 6] = std::array::from_fn(|r| b0.get(r).map(|row| row.iter().zip(&ue).map(|(a, b)| a * b).sum()).unwrap_or(0.0));
-            let tr = e[0] + e[1] + e[2];
-            let (sx, sy, sz) = (lam * tr + 2.0 * mu * e[0], lam * tr + 2.0 * mu * e[1], lam * tr + 2.0 * mu * e[2]);
-            let (txy, tyz, tzx) = (mu * e[3], mu * e[4], mu * e[5]);
+            let [sx, sy, sz, txy, tyz, tzx]: [f64; 6] = std::array::from_fn(|r| d.get(r).map(|row| rel * row.iter().zip(&e).map(|(a, b)| a * b).sum::<f64>()).unwrap_or(0.0));
             let v = (0.5 * ((sx - sy).powi(2) + (sy - sz).powi(2) + (sz - sx).powi(2)) + 3.0 * (txy * txy + tyz * tyz + tzx * tzx)).sqrt();
             if let Some(slot) = vm.get_mut(*c) {
                 *slot = v;
@@ -1050,6 +1121,46 @@ pub fn box_stl(lo: P3, hi: P3) -> (Vec<P3>, Vec<[u32; 3]>) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn transversely_isotropic_d_matches_its_compliance_and_axes() {
+        let close = |a: &D6, b: &D6| a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-9 * (1.0 + y.abs()));
+        // e1 = e3: plain isotropic, on every axis.
+        for axis in 0..3 {
+            assert!(close(&transversely_isotropic_d(2000.0, 2000.0, 0.35, axis).unwrap(), &isotropic_d(2000.0, 0.35)));
+        }
+        // D times the strain of the compliance gives the stress back (layers on z): pull across, then along.
+        let (e1, e3, nu) = (2500.0, 1300.0, 0.38);
+        let d = transversely_isotropic_d(e1, e3, nu, 2).unwrap();
+        let apply = |eps: [f64; 6]| -> [f64; 6] { std::array::from_fn(|r| d[r].iter().zip(&eps).map(|(a, b)| a * b).sum()) };
+        let across = apply([-nu / e1, -nu / e1, 1.0 / e3, 0.0, 0.0, 0.0]);
+        let along = apply([1.0 / e1, -nu / e1, -nu / e1, 0.0, 0.0, 0.0]);
+        for (got, want) in across.iter().zip([0.0, 0.0, 1.0, 0.0, 0.0, 0.0]).chain(along.iter().zip([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])) {
+            assert!((got - want).abs() < 1e-12, "{across:?} {along:?}");
+        }
+        // Layers on x: the same matrix with the axes relabelled (z -> x, x -> y, y -> z).
+        let dx = transversely_isotropic_d(e1, e3, nu, 0).unwrap();
+        assert!((dx[0][0] - d[2][2]).abs() < 1e-9 && (dx[1][1] - d[0][0]).abs() < 1e-9 && (dx[1][2] - d[0][1]).abs() < 1e-9);
+        assert!((dx[4][4] - d[3][3]).abs() < 1e-9 && (dx[3][3] - d[4][4]).abs() < 1e-9);
+        assert!(transversely_isotropic_d(1000.0, -1.0, 0.3, 2).is_err());
+    }
+
+    #[test]
+    fn a_bar_pulled_across_its_layers_stretches_by_the_across_modulus() {
+        let (p, t) = box_stl([0.0, 0.0, 0.0], [4.0, 4.0, 20.0]);
+        let (grid, solid) = voxelize(&p, &t, 1.0).unwrap();
+        let fixed = Region::Side { axis: 2, max: false, depth: 0.01 };
+        let load = Region::Side { axis: 2, max: true, depth: 0.01 };
+        let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.0, fixed: &fixed, load: &load, cg_tol: 1e-10, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
+        let pull = |d: &D6| analyse_with(&setup, d, &[Case { name: "z".into(), force: [0.0, 0.0, 16.0], moment: [0.0; 3] }], |_| {}).unwrap().cases[0].max_disp;
+        let iso = pull(&isotropic_d(1000.0, 0.0));
+        // F L / (E A) = 16 * 20 / (1000 * 16) = 0.02 mm; the peak sits at a corner of an uneven nodal load (+13 %).
+        assert!((iso / 0.02 - 1.0).abs() < 0.2, "{iso}");
+        let across = pull(&transversely_isotropic_d(1000.0, 500.0, 0.0, 2).unwrap());
+        assert!((across / iso - 2.0).abs() < 0.1, "{across} vs {iso}");
+        let along = pull(&transversely_isotropic_d(1000.0, 500.0, 0.0, 0).unwrap());
+        assert!((along / iso - 1.0).abs() < 0.1, "{along} vs {iso}");
+    }
 
     #[test]
     fn tsai_wu_is_von_mises_for_an_isotropic_material_and_weaker_across_layers() {

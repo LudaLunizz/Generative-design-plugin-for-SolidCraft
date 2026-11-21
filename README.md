@@ -14,7 +14,7 @@ for flat parts, and a **plate optimiser** that designs a lightweight plate and d
 and an extrude. Next to the plugin there are five command-line tools (3D stress check,
 printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimiser; see below).
 
-Version 0.7.1 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check); 0.6.1 also with `solidcraft-cli plugin
+Version 0.7.2 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check); 0.6.1 also with `solidcraft-cli plugin
 check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
 0.3.x also ran on 0.43.0.
 
@@ -164,7 +164,9 @@ out of it (7075 thermal expansion 23.6, not 23.4). Things to know:
 - The printed plastics hold the in-plane values. Since 0.7.1 each printed plastic also carries its
   across-layer (Z) tensile strength as library data (`across_layers`, same data sheet; not part of
   SolidCraft's card): the `materials` entry shows it as `across_layers_tensile_mpa`, and
-  `stress3d_printed` uses it unless `--z-tensile` is given (before: a fixed 30 MPa).
+  `stress3d_printed` uses it unless `--z-tensile` is given (before: a fixed 30 MPa). Since 0.7.2
+  six of them also carry the across-layer modulus (ASA, PAHT-CF, PC, PA12 MJF, PETG-CF, PLA-CF;
+  `across_layers_young_modulus_gpa`); PLA, PETG and PA12 SLS sheets give none.
 
 To add or change a material: edit `materials/library.json`, run `./build.sh` (it regenerates
 `plugin.json`, runs every check and packages the zip), then `tests/cli-test.sh`.
@@ -194,7 +196,7 @@ These run natively (no plugin limits on time or memory) and are built with
 | Tool | What it does |
 |---|---|
 | `stress3d` | 3D voxel stress check of an STL part: majority-vote voxelisation, multigrid-preconditioned CG solve (`--jacobi` for the plain Jacobi solver), von Mises heat maps (PNG) and a report (`report.json`) with the safety factor against a library material. |
-| `stress3d_printed` | The same for a **3D-printed** part: solid walls and top/bottom skins around a lighter infill core, with layers along z. Infill stiffness is `infill^exp` (exp 1 = upper bound, exp 2 = lower bound). Walls get a **Tsai-Wu** safety factor over the full stress (Tsai & Wu 1971; in-plane and across-layer strengths from the library, compression taken equal to tension, layer shear = z/√3, so it is von Mises for an isotropic material), short and long term. |
+| `stress3d_printed` | The same for a **3D-printed** part: solid walls and top/bottom skins around a lighter infill core, with layers along z. Infill stiffness is `infill^exp` (exp 1 = upper bound, exp 2 = lower bound). Walls get a **Tsai-Wu** safety factor over the full stress (Tsai & Wu 1971; in-plane and across-layer strengths from the library, compression taken equal to tension, layer shear = z/√3, so it is von Mises for an isotropic material), short and long term. Stiffness is **transversely isotropic** when the library has the across-layer modulus (or `--z-modulus`): in-layer E from the card, across-layer E from the data sheet, G13 by Saint-Venant's estimate, Poisson ratio taken the same both ways. |
 | `plate_refine` | The plate optimiser's **refine pass**: the same optimisation as `optimise-plate` at up to 800 cells across, on the GPU (busy share capped, default 80 %), with members at least `min_member` mm wide and the inside corners rounded (`round`, mm). Writes a script that builds the body in SolidCraft. |
 | `eso3d` | 3D **"start with a pyramid and take out what is not needed"** for a wall bracket: a solid frustum on the wall, the voxels with the least stress removed round by round (hard-kill ESO on the 3D solver) with a minimum member size, until a safety factor or a target share is reached. Writes the voxel STL and a smooth STL (blurred arms, exact wall plate and tip pad, volume kept), optionally with countersunk screw holes (`holes=y:z,...`: 4.5 mm, 8.4 mm at 90°). `check=FILE.stl` stress-checks any STL with the same loads. |
 | `beam_opt` | Lightest plate-truss for a long cantilever beam: SIMP topology optimisation with a min-member filter, then strut and sideways (lateral-torsional) buckling checks. |
