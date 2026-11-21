@@ -3,7 +3,7 @@
 //!
 //! stress3d_printed PART.stl --material ID --fix SIDE --pin AXIS,C1,C2,R --case NAME:FX,FY,FZ[:MX,MY,MZ] ...
 //!          [--voxel MM] [--walls 8] [--wall-first 0.42] [--wall-step 0.45] [--top-layers 8]
-//!          [--bottom-layers 3] [--layer 0.2] [--infill 0.25] [--infill-exp 1] [--z-tensile 30]
+//!          [--bottom-layers 3] [--layer 0.2] [--infill 0.25] [--infill-exp 1] [--z-tensile MPA (default: the library value)]
 //!          [--z-long 10] [--density 1.24] [--out DIR]
 //!
 //! The walls and skins are the full material (stiffness 1); the infill core is a homogenised cell whose
@@ -52,7 +52,7 @@ fn run() -> Result<(), String> {
     let mut stl = None;
     let (mut voxel, mut material, mut fix, mut pin, mut out) = (1.5, String::from("pla-printed"), None, None, None);
     let (mut walls, mut wall_first, mut wall_step, mut top_layers, mut bottom_layers, mut layer) = (8.0, 0.42, 0.45, 8.0, 3.0, 0.2);
-    let (mut infill, mut infill_exp, mut z_tensile, mut z_long, mut density) = (0.25, 1.0, 30.0, 10.0, 1.24);
+    let (mut infill, mut infill_exp, mut z_tensile, mut z_long, mut density) = (0.25, 1.0, None, 10.0, 1.24);
     let mut mass_only = false;
     let mut multigrid = true;
     let mut cases = Vec::new();
@@ -74,7 +74,7 @@ fn run() -> Result<(), String> {
             "--layer" => layer = pn(value("--layer")?, "--layer")?,
             "--infill" => infill = pn(value("--infill")?, "--infill")?,
             "--infill-exp" => infill_exp = pn(value("--infill-exp")?, "--infill-exp")?,
-            "--z-tensile" => z_tensile = pn(value("--z-tensile")?, "--z-tensile")?,
+            "--z-tensile" => z_tensile = Some(pn(value("--z-tensile")?, "--z-tensile")?),
             "--z-long" => z_long = pn(value("--z-long")?, "--z-long")?,
             "--mass-only" => mass_only = true,
             "--density" => density = pn(value("--density")?, "--density")?,
@@ -104,6 +104,11 @@ fn run() -> Result<(), String> {
     let s = m.strengths();
     let (e_gpa, nu) = (s.young_modulus_gpa.ok_or("material has no stiffness")?, s.poisson_ratio.ok_or("material has no Poisson ratio")?);
     let strength = s.tensile_mpa.or(s.yield_mpa).ok_or("material has no strength")?;
+    let z_tensile = match z_tensile.or(s.z_tensile_mpa) {
+        Some(z) => z,
+        None if mass_only => 0.0, // not used: --mass-only stops before the stress check
+        None => return Err(format!("{material} has no across-layer strength in the library: give --z-tensile")),
+    };
     let fix = fix.unwrap_or_else(|| "zmin".into());
     let (fix_axis, fix_max) = match fix.as_str() {
         "xmin" => (0, false),

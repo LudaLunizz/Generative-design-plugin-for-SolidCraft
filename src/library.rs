@@ -70,6 +70,16 @@ pub struct Material {
     pub designation: String,
     pub notes: String,
     pub properties: Vec<Property>,
+    /// Printed parts only: the strength across the layers (Z). Library data, not part of SolidCraft's card.
+    #[serde(default)]
+    pub across_layers: Option<AcrossLayers>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AcrossLayers {
+    pub source_id: String,
+    pub tensile_pa: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -146,6 +156,8 @@ pub struct Strengths {
     pub yield_mpa: Option<f64>,
     pub tensile_mpa: Option<f64>,
     pub shear_mpa: Option<f64>,
+    /// Tensile strength across the layers of a printed part (Z), when the library has it.
+    pub z_tensile_mpa: Option<f64>,
 }
 
 impl Strengths {
@@ -170,7 +182,7 @@ impl Material {
     }
 
     pub fn strengths(&self) -> Strengths {
-        let mut s = Strengths::default();
+        let mut s = Strengths { z_tensile_mpa: self.across_layers.as_ref().map(|z| z.tensile_pa / 1e6), ..Strengths::default() };
         for property in &self.properties {
             match &property.data {
                 PropertyData::Density { kg_m3 } => s.density_kg_m3 = Some(*kg_m3),
@@ -303,6 +315,15 @@ impl Library {
                 && y > t
             {
                 return Err(at("yield strength above tensile strength"));
+            }
+            if let Some(z) = &m.across_layers {
+                if !self.sources.contains_key(&z.source_id) {
+                    return Err(at(&format!("across_layers cites unknown source {}", z.source_id)));
+                }
+                let along = s.tensile_mpa.or(s.yield_mpa).unwrap_or(0.0);
+                if !(z.tensile_pa.is_finite() && z.tensile_pa > 0.0 && z.tensile_pa / 1e6 <= along) {
+                    return Err(at("across_layers tensile_pa must be above 0 and at most the along-layer strength"));
+                }
             }
         }
         Ok(())
@@ -443,6 +464,24 @@ mod tests {
         let (a, basis) = lib.find("pla-printed").unwrap().strengths().allowable_mpa(2.0).unwrap();
         assert_eq!((a, basis), (25.5, "tensile_strength"));
         assert!(Strengths::default().allowable_mpa(f64::NAN).is_none());
+    }
+
+    #[test]
+    fn printed_polymers_carry_their_across_layer_strength() {
+        let mut lib = Library::builtin().unwrap();
+        for m in lib.materials.iter().filter(|m| matches!(m.family, Family::Polymer)) {
+            let s = m.strengths();
+            let z = s.z_tensile_mpa.unwrap_or_else(|| panic!("{} has no across-layer strength", m.id));
+            assert!(z > 0.0 && z <= s.tensile_mpa.unwrap(), "{}", m.id);
+        }
+        assert_eq!(lib.find("pla-cf-printed").unwrap().strengths().z_tensile_mpa, Some(26.0));
+        assert_eq!(lib.find("aluminium-6061-t6").unwrap().strengths().z_tensile_mpa, None);
+        let i = lib.materials.iter().position(|m| m.id == "petg-printed").unwrap();
+        lib.materials[i].across_layers.as_mut().unwrap().tensile_pa = 1e9;
+        assert!(lib.validate().unwrap_err().contains("across_layers"));
+        lib.materials[i].across_layers.as_mut().unwrap().tensile_pa = 30e6;
+        lib.materials[i].across_layers.as_mut().unwrap().source_id = "nope".into();
+        assert!(lib.validate().unwrap_err().contains("unknown source"));
     }
 
     #[test]
