@@ -80,6 +80,9 @@ pub struct Material {
 pub struct AcrossLayers {
     pub source_id: String,
     pub tensile_pa: f64,
+    /// Young's modulus across the layers, when the data sheet gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub young_modulus_pa: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -158,6 +161,8 @@ pub struct Strengths {
     pub shear_mpa: Option<f64>,
     /// Tensile strength across the layers of a printed part (Z), when the library has it.
     pub z_tensile_mpa: Option<f64>,
+    /// Young's modulus across the layers of a printed part (Z), when the library has it.
+    pub z_young_modulus_gpa: Option<f64>,
 }
 
 impl Strengths {
@@ -182,7 +187,11 @@ impl Material {
     }
 
     pub fn strengths(&self) -> Strengths {
-        let mut s = Strengths { z_tensile_mpa: self.across_layers.as_ref().map(|z| z.tensile_pa / 1e6), ..Strengths::default() };
+        let mut s = Strengths {
+            z_tensile_mpa: self.across_layers.as_ref().map(|z| z.tensile_pa / 1e6),
+            z_young_modulus_gpa: self.across_layers.as_ref().and_then(|z| z.young_modulus_pa).map(|e| e / 1e9),
+            ..Strengths::default()
+        };
         for property in &self.properties {
             match &property.data {
                 PropertyData::Density { kg_m3 } => s.density_kg_m3 = Some(*kg_m3),
@@ -323,6 +332,11 @@ impl Library {
                 let along = s.tensile_mpa.or(s.yield_mpa).unwrap_or(0.0);
                 if !(z.tensile_pa.is_finite() && z.tensile_pa > 0.0 && z.tensile_pa / 1e6 <= along) {
                     return Err(at("across_layers tensile_pa must be above 0 and at most the along-layer strength"));
+                }
+                if let Some(e) = z.young_modulus_pa
+                    && !(e.is_finite() && e > 0.0)
+                {
+                    return Err(at("across_layers young_modulus_pa must be above 0"));
                 }
             }
         }
@@ -476,6 +490,8 @@ mod tests {
         }
         assert_eq!(lib.find("pla-cf-printed").unwrap().strengths().z_tensile_mpa, Some(26.0));
         assert_eq!(lib.find("aluminium-6061-t6").unwrap().strengths().z_tensile_mpa, None);
+        assert_eq!(lib.find("pc-printed").unwrap().strengths().z_young_modulus_gpa, Some(1.45));
+        assert_eq!(lib.find("pla-printed").unwrap().strengths().z_young_modulus_gpa, None);
         let i = lib.materials.iter().position(|m| m.id == "petg-printed").unwrap();
         lib.materials[i].across_layers.as_mut().unwrap().tensile_pa = 1e9;
         assert!(lib.validate().unwrap_err().contains("across_layers"));

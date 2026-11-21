@@ -168,6 +168,7 @@ fn material_row(library: &Library, m: &Material, sf: f64) -> Value {
         "tensile_mpa": s.tensile_mpa.map(|v| round(v, 1)),
         "shear_mpa": s.shear_mpa.map(|v| round(v, 1)),
         "across_layers_tensile_mpa": s.z_tensile_mpa.map(|v| round(v, 1)),
+        "across_layers_young_modulus_gpa": s.z_young_modulus_gpa.map(|v| round(v, 2)),
         "allowable_mpa": allowable.map(|(a, _)| round(a, 1)),
         "allowable_basis": allowable.map(|(_, b)| b),
         "illustrative_values": illustrative,

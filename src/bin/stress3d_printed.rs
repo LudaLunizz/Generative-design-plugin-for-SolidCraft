@@ -4,19 +4,21 @@
 //! stress3d_printed PART.stl --material ID --fix SIDE --pin AXIS,C1,C2,R --case NAME:FX,FY,FZ[:MX,MY,MZ] ...
 //!          [--voxel MM] [--walls 8] [--wall-first 0.42] [--wall-step 0.45] [--top-layers 8]
 //!          [--bottom-layers 3] [--layer 0.2] [--infill 0.25] [--infill-exp 1] [--z-tensile MPA (default: the library value)]
-//!          [--z-long 10] [--density 1.24] [--out DIR]
+//!          [--z-long 10] [--z-modulus GPA] [--density 1.24] [--out DIR]
 //!
 //! The walls and skins are the full material (stiffness 1); the infill core is a homogenised cell whose
 //! stiffness is infill^infill-exp (exp 1 = stretch-dominated, the upper bound; exp 2 = bending-dominated,
 //! the lower bound). Stresses in the walls are the material's own; the stress in an infill strut is
 //! estimated as the cell average divided by the infill fraction.
+//! Stiffness is transversely isotropic (in-layer E from the card, across-layer E from the library or
+//! --z-modulus GPa; isotropic when neither is known).
 //! Walls also get a Tsai-Wu safety factor over their full stress (layers along z; compression taken
 //! equal to tension, layer shear = z/sqrt(3)), next to the separate in-layer and across-layer checks.
 
 #![allow(clippy::indexing_slicing)] // command-line tool: every index below follows a length check
 
 use generative_design_engine::library::Library;
-use generative_design_engine::stress3d::{Case, LayerStrengths, Region, Setup, analyse, png, projection, read_stl, tsai_wu_ratio, voxelize};
+use generative_design_engine::stress3d::{Case, LayerStrengths, Region, Setup, analyse_with, png, projection, read_stl, transversely_isotropic_d, tsai_wu_ratio, voxelize};
 use serde_json::json;
 use std::time::Instant;
 
@@ -56,6 +58,7 @@ fn run() -> Result<(), String> {
     let (mut walls, mut wall_first, mut wall_step, mut top_layers, mut bottom_layers, mut layer) = (8.0, 0.42, 0.45, 8.0, 3.0, 0.2);
     let (mut infill, mut infill_exp, mut z_tensile, mut z_long, mut density) = (0.25, 1.0, None, 10.0, 1.24);
     let mut mass_only = false;
+    let mut z_modulus: Option<f64> = None;
     let mut multigrid = true;
     let mut cases = Vec::new();
     let mut it = args.iter();
@@ -78,6 +81,7 @@ fn run() -> Result<(), String> {
             "--infill-exp" => infill_exp = pn(value("--infill-exp")?, "--infill-exp")?,
             "--z-tensile" => z_tensile = Some(pn(value("--z-tensile")?, "--z-tensile")?),
             "--z-long" => z_long = pn(value("--z-long")?, "--z-long")?,
+            "--z-modulus" => z_modulus = Some(pn(value("--z-modulus")?, "--z-modulus")?),
             "--mass-only" => mass_only = true,
             "--density" => density = pn(value("--density")?, "--density")?,
             "--case" => {
@@ -215,7 +219,11 @@ fn run() -> Result<(), String> {
     let fixed = Region::Side { axis: fix_axis, max: fix_max, depth: 0.5 * voxel };
     let load = Region::Ring { point, dir, r_in: radius - 0.5 * voxel, r_out: radius + voxel };
     let setup = Setup { grid: &grid, solid: &solid_used, e_mpa: e_gpa * 1000.0, nu, fixed: &fixed, load: &load, cg_tol: 1e-8, cg_max: 80_000, exclude_layers: 2, cell_scale: Some(&cell_scale), multigrid, contact: None };
-    let result = analyse(&setup, &cases, |msg| eprintln!("  {msg} ..."))?;
+    // Stiffer in the layer plane than across it when the library (or --z-modulus, GPa) gives the Z modulus.
+    let e3_gpa = z_modulus.or(s.z_young_modulus_gpa).unwrap_or(e_gpa);
+    let d = transversely_isotropic_d(e_gpa * 1000.0, e3_gpa * 1000.0, nu, 2)?;
+    eprintln!("  stiffness: {e_gpa} GPa in the layers, {e3_gpa} GPa across{}", if e3_gpa == e_gpa { " (isotropic: no Z modulus)" } else { "" });
+    let result = analyse_with(&setup, &d, &cases, |msg| eprintln!("  {msg} ..."))?;
     let secs = t0.elapsed().as_secs_f64();
 
     // Zones left out of the peaks: around the bore (how the load goes in) and at the held face.
@@ -326,7 +334,7 @@ fn run() -> Result<(), String> {
     if let Some(dir) = &out {
         let report = json!({
             "stl": stl, "voxel_mm": h, "grid": grid.n, "material": m.name, "e_gpa": e_gpa, "nu": nu, "in_layer_strength_mpa": strength,
-            "across_layer_short_mpa": z_tensile, "across_layer_long_mpa": z_long, "walls": walls, "wall_mm": wall_mm, "top_layers": top_layers,
+            "across_layer_short_mpa": z_tensile, "e_in_layers_gpa": e_gpa, "e_across_layers_gpa": e3_gpa, "across_layer_long_mpa": z_long, "walls": walls, "wall_mm": wall_mm, "top_layers": top_layers,
             "bottom_layers": bottom_layers, "layer_mm": layer, "infill": infill, "infill_exp": infill_exp, "core_stiffness_factor": e_core,
             "voxels": {"shell": n_shell, "core": n_core}, "predicted_mass_g": mass, "all_solid_mass_g": density * (v_solid + v_core),
             "fixed": fix, "pin": pin, "cases": cases_json, "warnings": result.warnings, "seconds": secs,
