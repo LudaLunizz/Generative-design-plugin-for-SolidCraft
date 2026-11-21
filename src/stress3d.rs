@@ -525,32 +525,29 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
         return Err("the load region touches no material".into());
     }
 
-    // Keep only material connected to the supports (cells sharing a node are connected).
+    // Keep only material connected to the supports through shared faces: cells that touch only at an edge or a
+    // corner would hinge there (a zero-energy mode, a singular stiffness and meaningless displacements).
     let fixed_set: BTreeSet<usize> = fixed_nodes.iter().copied().collect();
-    let mut node_cells: Vec<Vec<usize>> = vec![Vec::new(); grid.nodes()];
-    for (c, m) in solid.iter().enumerate() {
-        if *m {
-            for n in grid.cell_nodes(c) {
-                if let Some(list) = node_cells.get_mut(n) {
-                    list.push(c);
-                }
-            }
-        }
-    }
     let mut reached = vec![false; grid.cells()];
-    let mut stack: Vec<usize> = fixed_nodes.iter().flat_map(|n| node_cells.get(*n).cloned().unwrap_or_default()).collect();
+    let mut stack: Vec<usize> = (0..grid.cells()).filter(|c| solid.get(*c).copied().unwrap_or(false) && grid.cell_nodes(*c).iter().filter(|n| fixed_set.contains(n)).count() >= 3).collect(); // 3 held corners of a cube are never in one line, so the cell cannot turn
     while let Some(c) = stack.pop() {
-        if reached.get(c).copied().unwrap_or(true) {
-            continue;
+        match reached.get_mut(c) {
+            Some(r) if !*r => *r = true,
+            _ => continue,
         }
-        if let Some(r) = reached.get_mut(c) {
-            *r = true;
-        }
-        for n in grid.cell_nodes(c) {
-            for next in node_cells.get(n).map(Vec::as_slice).unwrap_or(&[]) {
-                if !reached.get(*next).copied().unwrap_or(true) {
-                    stack.push(*next);
-                }
+        let ([i, j, k], [nx, ny, nz]) = (grid.cell_ijk(c), grid.n);
+        let faces = [
+            (i > 0).then(|| (i - 1, j, k)),
+            (i + 1 < nx).then_some((i + 1, j, k)),
+            (j > 0).then(|| (i, j - 1, k)),
+            (j + 1 < ny).then_some((i, j + 1, k)),
+            (k > 0).then(|| (i, j, k - 1)),
+            (k + 1 < nz).then_some((i, j, k + 1)),
+        ];
+        for (a, b, d) in faces.into_iter().flatten() {
+            let nc = grid.cell_index(a, b, d);
+            if solid.get(nc).copied().unwrap_or(false) && !reached.get(nc).copied().unwrap_or(true) {
+                stack.push(nc);
             }
         }
     }
@@ -562,7 +559,7 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
         }
     }
     if dropped > 0 {
-        warnings.push(format!("{dropped} voxels are not connected to the supports and were left out"));
+        warnings.push(format!("{dropped} voxels are not connected to the supports through shared faces and were left out"));
     }
     let cells: Vec<usize> = solid.iter().enumerate().filter(|(_, m)| **m).map(|(c, _)| c).collect();
     let mut active = vec![false; grid.nodes()];
@@ -1339,6 +1336,39 @@ mod tests {
         let tip = 10.0 * 1e6 / (3.0 * 1000.0 * i) + 10.0 * 100.0 / (5.0 / 6.0 * g * 100.0);
         assert!((0.9..=1.02).contains(&(r.max_disp / tip)), "tip {} vs {tip}", r.max_disp);
         assert!((0.8..=1.1).contains(&(r.p99_vm / 6.0)), "p99 {}", r.p99_vm);
+    }
+
+    /// Two blocks that touch only along an edge: the outer one would hinge there, so it is not connected to
+    /// the support (and with the load on it, there is nothing left to load). Joined by a face, it carries.
+    #[test]
+    fn cells_touching_only_at_an_edge_are_not_connected() {
+        let grid = Grid { origin: [0.0; 3], h: 1.0, n: [8, 4, 8] };
+        let block = |solid: &mut Vec<bool>, x: std::ops::Range<usize>, z: std::ops::Range<usize>| {
+            for i in x {
+                for j in 0..4 {
+                    for k in z.clone() {
+                        solid[grid.cell_index(i, j, k)] = true;
+                    }
+                }
+            }
+        };
+        let fixed = Region::Side { axis: 0, max: false, depth: 0.01 };
+        let load = Region::Side { axis: 0, max: true, depth: 0.01 };
+        let case = [Case { name: "down".into(), force: [0.0, 0.0, -10.0], moment: [0.0; 3] }];
+        let mut hinged = vec![false; grid.cells()];
+        block(&mut hinged, 0..4, 0..4);
+        block(&mut hinged, 4..8, 4..8); // shares only the edge x = 4, z = 4 with the first block
+        let setup = Setup { grid: &grid, solid: &hinged, e_mpa: 1000.0, nu: 0.3, fixed: &fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 1, cell_scale: None, multigrid: false, contact: None };
+        match analyse(&setup, &case, |_| {}) {
+            Err(e) => assert!(e.contains("load"), "{e}"),
+            Ok(a) => panic!("the hinged block was kept: {} cells, warnings {:?}", a.cells_material, a.warnings),
+        }
+        let mut joined = vec![false; grid.cells()];
+        block(&mut joined, 0..4, 0..4);
+        block(&mut joined, 4..8, 3..7); // overlaps one layer: a shared face
+        let a = analyse(&Setup { solid: &joined, ..setup }, &case, |_| {}).unwrap();
+        assert_eq!(a.cells_dropped, 0);
+        assert!(a.cases[0].converged);
     }
 
     /// A rod pulled along x at 1 MPa: printed with the layers stacked along x the pull goes straight across
