@@ -43,6 +43,9 @@
 //! check and bars also write CASE-stress.ply (colour per point, for Blender) and CASE-stress-{iso,side,top}.png.
 //!   stress_max=strength/sf                 MPa where the pictures turn red, the same for every case and view (so runs with
 //!                                          the same value compare directly); the colour bar is labelled in MPa
+//!   deform=0                               CASE-deformed-{iso,side,top}.png: the loaded shape, movement magnified this many
+//!                                          times (0 = a round factor so the largest movement is ~8 % of the part; give two
+//!                                          runs the same value to compare), stress colours, the unloaded shape in grey
 //! Stops at the target share or just before the safety factor (away from the load/support zones) drops
 //! below sf, and writes DIR/bracket.stl (voxel faces, wall at x=0, Z up), report.json and heat maps.
 
@@ -1183,18 +1186,75 @@ fn render(pos: &[[f64; 3]], tri: &[[u32; 3]], rgb: &[[u8; 3]], look: [f64; 3], w
     img
 }
 
-/// Writes CASE-stress.ply and CASE-stress-{iso,side,top}.png for every case, all on one scale: blue = 0, red =
-/// `max` MPa and above (the same for every case and view, so pictures compare directly).
-fn stress_pictures(out: &str, pos: &[[f64; 3]], tri: &[[u32; 3]], g: &Grid, an: &Analysis, max: f64) -> Result<String, String> {
+/// Nodes that touch material (a node of any cell with a stress); the others carry no movement.
+fn material_nodes(g: &Grid, vm: &[f64]) -> Vec<bool> {
+    let mut on = vec![false; g.nodes()];
+    for c in (0..g.cells()).filter(|c| vm[*c].is_finite()) {
+        let [i, j, k] = g.cell_ijk(c);
+        for q in 0..8 {
+            on[g.node_index(i + q / 4, j + (q / 2) % 2, k + q % 2)] = true;
+        }
+    }
+    on
+}
+
+/// The movement at p: trilinear over the 8 nodes of its cell, counting only nodes that touch material
+/// (a point on the surface is not pulled towards the zero of the empty nodes next to it).
+fn disp_at(g: &Grid, u: &[f64], on: &[bool], p: [f64; 3]) -> [f64; 3] {
+    let f = [0, 1, 2].map(|a| ((p[a] - g.origin[a]) / g.h).clamp(0.0, g.n[a] as f64));
+    let c = [0, 1, 2].map(|a| (f[a].floor() as usize).min(g.n[a] - 1));
+    let (mut acc, mut wsum) = ([0.0; 3], 0.0);
+    for q in 0..8 {
+        let d = [q / 4, (q / 2) % 2, q % 2];
+        let n = g.node_index(c[0] + d[0], c[1] + d[1], c[2] + d[2]);
+        if on[n] {
+            let w: f64 = (0..3).map(|a| { let t = f[a] - c[a] as f64; if d[a] == 1 { t } else { 1.0 - t } }).product();
+            for a in 0..3 {
+                acc[a] += w * u[3 * n + a];
+            }
+            wsum += w;
+        }
+    }
+    if wsum > 1e-12 { acc.map(|v| v / wsum) } else { [0.0; 3] }
+}
+
+/// The largest of 1, 2, 5 x 10^n that is not above x (a magnification that reads well).
+fn round_down_125(x: f64) -> f64 {
+    let e = 10f64.powf(x.log10().floor());
+    [5.0, 2.0, 1.0].into_iter().map(|m| m * e).find(|v| *v <= x * (1.0 + 1e-9)).unwrap_or(e)
+}
+
+/// Writes CASE-stress.ply, CASE-stress-{iso,side,top}.png and CASE-deformed-{iso,side,top}.png for every case,
+/// all on one scale: blue = 0, red = `max` MPa and above (the same for every case and view, so pictures compare
+/// directly). The deformed pictures show the shape moved `deform` times (0 = a round factor that makes the largest
+/// movement of all cases about 8 % of the part), the same factor for every case, the unloaded shape in grey behind.
+fn stress_pictures(out: &str, pos: &[[f64; 3]], tri: &[[u32; 3]], g: &Grid, an: &Analysis, max: f64, deform: f64) -> Result<String, String> {
+    let views = [("iso", [-1.0, 0.7, -0.6]), ("side", [0.0, 1.0, 0.0]), ("top", [0.0, 0.0, -1.0])];
+    let lo = [0, 1, 2].map(|a| pos.iter().map(|p| p[a]).fold(f64::INFINITY, f64::min));
+    let hi = [0, 1, 2].map(|a| pos.iter().map(|p| p[a]).fold(f64::NEG_INFINITY, f64::max));
+    let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+    let most = an.cases.iter().map(|c| c.max_disp).fold(0.0, f64::max);
+    let k = if deform > 0.0 { deform } else if most > 0.0 { round_down_125(0.08 * size / most) } else { 1.0 };
+    let on = an.cases.first().map(|c| material_nodes(g, &c.vm)).unwrap_or_default();
     let mut legend = String::new();
     for c in &an.cases {
         let rgb: Vec<[u8; 3]> = pos.iter().map(|p| heat(stress_at(g, &c.vm, *p) / max)).collect();
         std::fs::write(format!("{out}/{}-stress.ply", c.name), ply(pos, tri, &rgb)).map_err(|e| e.to_string())?;
-        for (view, look) in [("iso", [-1.0, 0.7, -0.6]), ("side", [0.0, 1.0, 0.0]), ("top", [0.0, 0.0, -1.0])] {
+        let moved: Vec<[f64; 3]> = pos.iter().map(|p| { let d = disp_at(g, &c.u, &on, *p); [0, 1, 2].map(|a| p[a] + k * d[a]) }).collect();
+        for (view, look) in views {
             std::fs::write(format!("{out}/{}-stress-{view}.png", c.name), png(1200, 900, &render(pos, tri, &rgb, look, 1200, 900, max))).map_err(|e| e.to_string())?;
+            // unloaded shape pushed straight back along the line of sight: same place on the picture, always behind
+            let l = dot(look, look).sqrt();
+            let back = 10.0 * size;
+            let both: Vec<[f64; 3]> = moved.iter().copied().chain(pos.iter().map(|p| [0, 1, 2].map(|a| p[a] + back * look[a] / l))).collect();
+            let n = pos.len() as u32;
+            let tris: Vec<[u32; 3]> = tri.iter().copied().chain(tri.iter().map(|t| t.map(|i| i + n))).collect();
+            let cols: Vec<[u8; 3]> = rgb.iter().copied().chain(std::iter::repeat_n([90, 90, 90], pos.len())).collect();
+            std::fs::write(format!("{out}/{}-deformed-{view}.png", c.name), png(1200, 900, &render(&both, &tris, &cols, look, 1200, 900, max))).map_err(|e| e.to_string())?;
         }
         legend += &format!("{}: blue 0 MPa -> green -> yellow -> red {max:.2} MPa and above (common scale; peak away from load and supports {:.2} MPa)\n", c.name, c.max_vm_away);
     }
+    legend += &format!("deformed pictures: movement shown {k} times (largest {most:.2} mm shows as {:.0} mm), grey = unloaded shape\n", k * most);
     Ok(legend)
 }
 
@@ -1368,6 +1428,10 @@ fn run() -> Result<(), String> {
     if !(stress_max > 0.0 && stress_max.is_finite()) {
         return Err("stress_max: more than 0 MPa".into());
     }
+    let deform = num("deform", 0.0)?;
+    if !(deform >= 0.0 && deform.is_finite()) {
+        return Err("deform: 0 (auto) or more".into());
+    }
 
     let n = [(reach / h).round() as usize, (by / h).round() as usize, (bz / h).round() as usize];
     let grid = Grid { origin: [0.0, -0.5 * n[1] as f64 * h, -0.5 * n[2] as f64 * h], h, n };
@@ -1486,7 +1550,7 @@ fn run() -> Result<(), String> {
         for w in &fin.warnings {
             println!("warning: {w}");
         }
-        print!("{}", stress_pictures(&out, &pos, &tri, &g, &fin, stress_max)?);
+        print!("{}", stress_pictures(&out, &pos, &tri, &g, &fin, stress_max, deform)?);
         return Ok(());
     }
     let t0 = Instant::now();
@@ -1745,7 +1809,7 @@ fn run() -> Result<(), String> {
         if z_mpa.is_finite() {
             rep += &orientations(&an, &list, strength, ratio, print);
         }
-        rep += &stress_pictures(&out, &pos, &tri, &g, &an, stress_max)?;
+        rep += &stress_pictures(&out, &pos, &tri, &g, &an, stress_max, deform)?;
         // the same design as editable SolidCraft features
         let boxes: Vec<([f64; 3], [f64; 3])> = [false, true].iter().filter_map(|tip| {
             let cells: Vec<usize> = (0..grid.cells()).filter(|c| keep[*c] && (grid.cell_centre(*c)[0] > 0.5 * reach) == *tip).collect();
@@ -2025,6 +2089,25 @@ mod tests {
         assert!(white(below_bar) > 0, "labels under the bar");
         let column = |x: usize| (h - 16..h).any(|y| img[3 * (y * w + x)..3 * (y * w + x) + 3] == [255; 3]);
         assert!((0..20).any(column) && (w - 20..w).any(column), "0 at the left end, 12.5 MPa at the right end, both inside");
+    }
+
+    #[test]
+    fn movement_follows_the_material_nodes_only() {
+        // two cells along x: the first has material and moves 1 mm down at every node, the second is empty
+        let g = Grid { origin: [0.0; 3], h: 2.0, n: [2, 1, 1] };
+        let vm = [5.0, f64::NAN];
+        let on = material_nodes(&g, &vm);
+        assert_eq!(on.iter().filter(|o| **o).count(), 8, "the empty cell adds no nodes");
+        let mut u = vec![0.0; 3 * g.nodes()];
+        for n in (0..g.nodes()).filter(|n| on[*n]) {
+            u[3 * n + 2] = -1.0;
+        }
+        assert_eq!(disp_at(&g, &u, &on, [1.0, 1.0, 1.0]), [0.0, 0.0, -1.0], "inside the material");
+        // on the shared face and just past it: the empty nodes must not pull the surface back towards 0
+        assert_eq!(disp_at(&g, &u, &on, [2.0, 0.5, 1.5]), [0.0, 0.0, -1.0]);
+        assert_eq!(disp_at(&g, &u, &on, [2.4, 1.0, 1.0]), [0.0, 0.0, -1.0]);
+        assert_eq!(disp_at(&g, &u, &on, [9.0, 1.0, 1.0]), [0.0; 3], "far outside, no material nodes");
+        assert_eq!([round_down_125(7.3), round_down_125(20.0), round_down_125(0.13), round_down_125(1.0)], [5.0, 20.0, 0.1, 1.0]);
     }
 
     #[test]
