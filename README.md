@@ -14,6 +14,25 @@ for flat parts, and a **plate optimiser** that designs a lightweight plate and d
 and an extrude. Next to the plugin there are five command-line tools (3D stress check,
 printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimiser; see below).
 
+![MBB beam designed by optimise-plate in SolidCraft](docs/showcase/hero.png)
+
+**Showcase: the MBB beam, a benchmark with a known answer.** The MBB beam is the standard test of
+topology optimisation (Sigmund's "99-line" code, 2001; Andreassen et al.'s "88-line" `top88`, 2011,
+doi [10.1007/s00158-010-0594-7](https://doi.org/10.1007/s00158-010-0594-7)). Above: `optimise-plate`
+with `load_case` MBB, 300 x 100 x 10 mm aluminium 6061-T6, 240 x 80 cells, filter radius 4 cells,
+50 % material, 100 iterations, 1.5 mm corner rounding, then mirrored in SolidCraft into the full
+beam on two supports. The same problem run in [`docs/showcase/top88.py`](docs/showcase/top88.py), a
+line-by-line NumPy port of the published `top88` code (density filter), gives the same design:
+
+| Grid | Plugin compliance | `top88` compliance | Difference |
+|---|---|---|---|
+| 60 x 20 (the paper's case, 200 iterations, native build) | 218.557 | 218.587 | 0.014 % (4 of 1200 cells differ) |
+| 240 x 80 (the picture, 100 iterations, inside SolidCraft) | 209.7133 | 209.7226 | 0.004 % |
+
+![top88 reference density (top) and the plugin's body (bottom)](docs/showcase/compare-reference-vs-plugin.png)
+
+Re-run the reference: `python3 docs/showcase/top88.py 240 80 0.5 3 4 100 out.txt` (needs numpy and scipy).
+
 Version 0.8.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it); 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
 check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
 0.3.x also ran on 0.43.0.
