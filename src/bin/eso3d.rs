@@ -41,6 +41,8 @@
 //!                                          screws (default with a frame; hold=wall glues the whole wall face as before;
 //!                                          hold=contact: screws, and the wall face pushes back where the plate presses)
 //! check and bars also write CASE-stress.ply (colour per point, for Blender) and CASE-stress-{iso,side,top}.png.
+//!   stress_max=strength/sf                 MPa where the pictures turn red, the same for every case and view (so runs with
+//!                                          the same value compare directly); the colour bar is labelled in MPa
 //! Stops at the target share or just before the safety factor (away from the load/support zones) drops
 //! below sf, and writes DIR/bracket.stl (voxel faces, wall at x=0, Z up), report.json and heat maps.
 
@@ -1075,9 +1077,48 @@ fn ply(pos: &[[f64; 3]], tri: &[[u32; 3]], rgb: &[[u8; 3]]) -> Vec<u8> {
     out
 }
 
+/// 3x5 pixel glyphs (rows top to bottom, bit 4 = left) for the colour bar labels.
+fn glyph(c: char) -> [u8; 5] {
+    match c {
+        '0' => [7, 5, 5, 5, 7],
+        '1' => [2, 6, 2, 2, 7],
+        '2' => [7, 1, 7, 4, 7],
+        '3' => [7, 1, 7, 1, 7],
+        '4' => [5, 5, 7, 1, 1],
+        '5' => [7, 4, 7, 1, 7],
+        '6' => [7, 4, 7, 5, 7],
+        '7' => [7, 1, 1, 1, 1],
+        '8' => [7, 5, 7, 5, 7],
+        '9' => [7, 5, 7, 1, 7],
+        '.' => [0, 0, 0, 0, 2],
+        'M' => [5, 7, 7, 5, 5],
+        'P' => [7, 5, 7, 4, 4],
+        'a' => [0, 3, 5, 5, 3],
+        _ => [0; 5],
+    }
+}
+
+/// Writes `s` in white with its top-left corner at (x, y), each glyph pixel `k` x `k`; clipped to the image.
+fn text(img: &mut [u8], w: usize, x: usize, y: usize, s: &str, k: usize) {
+    for (n, c) in s.chars().enumerate() {
+        for (row, bits) in glyph(c).iter().enumerate() {
+            for col in 0..3 {
+                if bits >> (2 - col) & 1 == 1 {
+                    for (dx, dy) in (0..k).flat_map(|dx| (0..k).map(move |dy| (dx, dy))) {
+                        let (px, py) = (x + n * 4 * k + col * k + dx, y + row * k + dy);
+                        if px < w && let Some(p) = img.get_mut(3 * (py * w + px)..3 * (py * w + px) + 3) {
+                            p.copy_from_slice(&[255; 3]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A picture of the coloured mesh looking along `look` (orthographic, lit from the eye, z-buffered), with the
-/// colour scale (blue = no stress, red = the peak away from load and supports) along the bottom.
-fn render(pos: &[[f64; 3]], tri: &[[u32; 3]], rgb: &[[u8; 3]], look: [f64; 3], w: usize, h: usize) -> Vec<u8> {
+/// colour scale (blue = 0, red = `max` MPa) along the bottom, labelled in MPa.
+fn render(pos: &[[f64; 3]], tri: &[[u32; 3]], rgb: &[[u8; 3]], look: [f64; 3], w: usize, h: usize, max: f64) -> Vec<u8> {
     let unit = |v: [f64; 3]| { let l = dot(v, v).sqrt(); v.map(|x| x / l) };
     let f = unit(look);
     let right = unit(cross(f, if f[2].abs() > 0.99 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] }));
@@ -1129,20 +1170,30 @@ fn render(pos: &[[f64; 3]], tri: &[[u32; 3]], rgb: &[[u8; 3]], look: [f64; 3], w
             img[3 * (y * w + x)..3 * (y * w + x) + 3].copy_from_slice(&c);
         }
     }
+    // 5 labels under the bar (0, 1/4 .. max); the last one says the unit and stays inside the picture
+    let k = 3;
+    for i in 0..=4 {
+        let v = max * f64::from(i) / 4.0;
+        let label = if i == 4 { format!("{v:.1} MPa") } else { format!("{v:.1}") };
+        let width = label.chars().count() * 4 * k;
+        let centre = m + f64::from(i) / 4.0 * (w as f64 - 2.0 * m);
+        let x = (centre - 0.5 * width as f64).clamp(0.0, (w - width) as f64) as usize;
+        text(&mut img, w, x, h - m as usize + 4, &label, k);
+    }
     img
 }
 
-/// Writes CASE-stress.ply and CASE-stress-{iso,side,top}.png for every case; colour = stress / that case's peak
-/// away from the load and supports (so blue to red, red = the peak; the load and support spots may go past it).
-fn stress_pictures(out: &str, pos: &[[f64; 3]], tri: &[[u32; 3]], g: &Grid, an: &Analysis) -> Result<String, String> {
+/// Writes CASE-stress.ply and CASE-stress-{iso,side,top}.png for every case, all on one scale: blue = 0, red =
+/// `max` MPa and above (the same for every case and view, so pictures compare directly).
+fn stress_pictures(out: &str, pos: &[[f64; 3]], tri: &[[u32; 3]], g: &Grid, an: &Analysis, max: f64) -> Result<String, String> {
     let mut legend = String::new();
     for c in &an.cases {
-        let rgb: Vec<[u8; 3]> = pos.iter().map(|p| heat(stress_at(g, &c.vm, *p) / c.max_vm_away.max(1e-12))).collect();
+        let rgb: Vec<[u8; 3]> = pos.iter().map(|p| heat(stress_at(g, &c.vm, *p) / max)).collect();
         std::fs::write(format!("{out}/{}-stress.ply", c.name), ply(pos, tri, &rgb)).map_err(|e| e.to_string())?;
         for (view, look) in [("iso", [-1.0, 0.7, -0.6]), ("side", [0.0, 1.0, 0.0]), ("top", [0.0, 0.0, -1.0])] {
-            std::fs::write(format!("{out}/{}-stress-{view}.png", c.name), png(1200, 900, &render(pos, tri, &rgb, look, 1200, 900))).map_err(|e| e.to_string())?;
+            std::fs::write(format!("{out}/{}-stress-{view}.png", c.name), png(1200, 900, &render(pos, tri, &rgb, look, 1200, 900, max))).map_err(|e| e.to_string())?;
         }
-        legend += &format!("{}: blue 0 MPa -> green -> yellow -> red {:.2} MPa (peak away from load and supports)\n", c.name, c.max_vm_away);
+        legend += &format!("{}: blue 0 MPa -> green -> yellow -> red {max:.2} MPa and above (common scale; peak away from load and supports {:.2} MPa)\n", c.name, c.max_vm_away);
     }
     Ok(legend)
 }
@@ -1313,6 +1364,10 @@ fn run() -> Result<(), String> {
     let s = m.strengths();
     let (e_gpa, nu) = (s.young_modulus_gpa.ok_or("no stiffness")?, s.poisson_ratio.ok_or("no Poisson ratio")?);
     let strength = s.yield_mpa.or(s.tensile_mpa).ok_or("no strength")?;
+    let stress_max = num("stress_max", strength / sf)?;
+    if !(stress_max > 0.0 && stress_max.is_finite()) {
+        return Err("stress_max: more than 0 MPa".into());
+    }
 
     let n = [(reach / h).round() as usize, (by / h).round() as usize, (bz / h).round() as usize];
     let grid = Grid { origin: [0.0, -0.5 * n[1] as f64 * h, -0.5 * n[2] as f64 * h], h, n };
@@ -1423,7 +1478,7 @@ fn run() -> Result<(), String> {
         std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
         for c in &fin.cases {
             for (ax, name) in [(0, "x"), (1, "y"), (2, "z")] {
-                let (w, hh, rgb) = projection(&g, &c.vm, ax, c.max_vm_away, 4);
+                let (w, hh, rgb) = projection(&g, &c.vm, ax, stress_max, 4);
                 std::fs::write(format!("{out}/{}-along-{name}.png", c.name), png(w, hh, &rgb)).map_err(|e| e.to_string())?;
             }
             println!("{}: peak {:.2} MPa, away from load/support {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm, CG {} converged {}", c.name, c.max_vm, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.p99_vm, c.max_disp, c.cg_iterations, c.converged);
@@ -1431,7 +1486,7 @@ fn run() -> Result<(), String> {
         for w in &fin.warnings {
             println!("warning: {w}");
         }
-        print!("{}", stress_pictures(&out, &pos, &tri, &g, &fin)?);
+        print!("{}", stress_pictures(&out, &pos, &tri, &g, &fin, stress_max)?);
         return Ok(());
     }
     let t0 = Instant::now();
@@ -1690,7 +1745,7 @@ fn run() -> Result<(), String> {
         if z_mpa.is_finite() {
             rep += &orientations(&an, &list, strength, ratio, print);
         }
-        rep += &stress_pictures(&out, &pos, &tri, &g, &an)?;
+        rep += &stress_pictures(&out, &pos, &tri, &g, &an, stress_max)?;
         // the same design as editable SolidCraft features
         let boxes: Vec<([f64; 3], [f64; 3])> = [false, true].iter().filter_map(|tip| {
             let cells: Vec<usize> = (0..grid.cells()).filter(|c| keep[*c] && (grid.cell_centre(*c)[0] > 0.5 * reach) == *tip).collect();
@@ -1955,6 +2010,21 @@ mod tests {
         let pulled = [Case { name: "pull".into(), force: [100.0, 0.0, 0.0], moment: [0.0; 3] }];
         let an = analyse(&setup, &pulled, |_| {}).unwrap();
         assert!(buckling(&[bar], &an, &g, &sol, 1500.0, 1.0, 1.0, 1.0)[0].2.is_infinite(), "a pulled bar cannot buckle");
+    }
+
+    #[test]
+    fn colour_bar_is_labelled_inside_the_picture() {
+        let white = |img: &[u8]| img.chunks(3).filter(|p| p == &[255, 255, 255]).count();
+        let mut img = vec![0u8; 40 * 20 * 3];
+        text(&mut img, 40, 0, 0, "8", 2);
+        assert_eq!(white(&img), 13 * 4, "an 8 has 13 glyph pixels, each 2x2");
+        let (w, h) = (300, 200);
+        let pos = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let img = render(&pos, &[[0, 1, 2]], &[[0, 0, 0]; 3], [0.0, 0.0, -1.0], w, h, 12.5);
+        let below_bar = &img[3 * w * (h - 16)..];
+        assert!(white(below_bar) > 0, "labels under the bar");
+        let column = |x: usize| (h - 16..h).any(|y| img[3 * (y * w + x)..3 * (y * w + x) + 3] == [255; 3]);
+        assert!((0..20).any(column) && (w - 20..w).any(column), "0 at the left end, 12.5 MPa at the right end, both inside");
     }
 
     #[test]
