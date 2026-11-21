@@ -1318,18 +1318,13 @@ fn screw_tension(holes: &[[f64; 2]], half_y: f64, half_z: f64, reach: f64, down:
     t_down.iter().zip(&t_side).map(|(a, b)| [*a, *b]).collect()
 }
 
-/// Across-layer (Z) tensile strength of the printed library plastics, MPa, from the same data sheets as the
-/// library (the library cards hold the in-layer values).
-fn across_strength(id: &str) -> Option<f64> {
-    Some(match id {
-        "pla-printed" => 38.0,
-        "petg-printed" => 30.0,
-        "abs-printed" => 32.0,
-        "asa-printed" => 31.0,
-        "paht-cf-printed" => 47.0,
-        "pa12-sls" => 42.0,
-        _ => return None,
-    })
+/// Prints the solver's warnings for `what` and says whether its numbers can be trusted: every case
+/// converged and the wall contact (if any) settled.
+fn solver_ok(an: &Analysis, what: &str) -> bool {
+    for w in &an.warnings {
+        eprintln!("  {what}: warning: {w}");
+    }
+    an.cases.iter().all(|c| c.converged) && !an.warnings.iter().any(|w| w.contains("did not settle"))
 }
 
 fn creep_line(ks: f64, km: f64) -> String {
@@ -1471,7 +1466,7 @@ fn run() -> Result<(), String> {
     };
     let z_mpa = match o.get("z_mpa") {
         Some(_) => num("z_mpa", 0.0)?,
-        None => across_strength(&m.id).unwrap_or(f64::NAN),
+        None => m.strengths().z_tensile_mpa.unwrap_or(f64::NAN),
     };
     if (print.is_some() || o.contains_key("z_mpa")) && !(z_mpa > 0.0 && z_mpa <= strength) {
         return Err(format!("z_mpa: the across-layer strength of {} (above 0, at most {strength} MPa); give it from the data sheet", m.id));
@@ -1570,9 +1565,20 @@ fn run() -> Result<(), String> {
         let r = layered(analyse(&setup, &cases, |_| {})?, &grid);
         let away = r.cases.iter().map(|c| c.max_vm_away).fold(0.0, f64::max);
         let count = r.cases[0].vm.iter().filter(|v| !v.is_nan()).count();
+        // no cell far enough from the load and the supports to judge (a coarse grid): the SF would read as infinite
+        if (away.is_nan() || away <= 0.0) && count > 0 {
+            return Err(format!("round {round}: no material cell is more than 2 voxel layers away from the load and the supports, so the stress cannot be judged; use a smaller voxel= or a longer reach="));
+        }
         let found = if away > 0.0 { strength / away } else { f64::INFINITY };
         let disp = r.cases.iter().map(|c| c.max_disp).fold(0.0, f64::max);
         eprintln!("round {round:>3}: {:.1} cm3 ({:.0} %), away peak {away:.2} MPa (SF {found:.1}), tip {disp:.3} mm, CG {}, {:.0} s", count as f64 * cell_cm3, 100.0 * count as f64 / start as f64, r.cases[0].cg_iterations, t0.elapsed().as_secs_f64());
+        if !solver_ok(&r, &format!("round {round}")) {
+            if round == 0 {
+                return Err("round 0: the solver did not converge on the starting block; nothing was removed (raise check_voxel= or voxel=)".into());
+            }
+            solid = prev;
+            break format!("stopped: round {round} did not converge, kept the one before");
+        }
         if found < sf && round > 0 {
             solid = prev;
             break format!("stopped: this round had SF {found:.1} < {sf}, kept the one before");
@@ -1703,6 +1709,7 @@ fn run() -> Result<(), String> {
             let tris = bar_mesh(&grid, &keep, &list, blend, res, &holes, [hr, sr], xb, strip);
             let (pos, tri) = index(&tris);
             let (g, sol, an) = analyse_mesh(&pos, &tri, &fixed_bars, hold == "contact")?;
+            let solved = solver_ok(&an, &format!("bars round {round}"));
             // each bar's peak: the material cells nearest to it, outside the kept plate and pad; the plate's own
             // peak away from where it is held (the wall face, or round the screws)
             let mut station: Vec<Vec<f64>> = list.iter().map(|b| vec![0.0; b.pts.len()]).collect();
@@ -1766,7 +1773,8 @@ fn run() -> Result<(), String> {
                 resize(b, st, sf, strength, two_way, taper, r_min).iter().zip(&b.r).map(|(n, r)| n.max(r * floor)).collect()
             }).collect();
             let state = (tris, pos, tri, g, an, peak, plate_peak, list.clone(), round, strip, buck);
-            if weak == 0 && sf_of(plate_peak) >= sf && best.as_ref().is_none_or(|b| vol < volume(&b.0)) {
+            // a round whose solve did not converge (or whose wall contact did not settle) never counts as passing
+            if solved && weak == 0 && sf_of(plate_peak) >= sf && best.as_ref().is_none_or(|b| vol < volume(&b.0)) {
                 best = Some(state);
             } else {
                 last = Some(state);
@@ -1833,6 +1841,9 @@ fn run() -> Result<(), String> {
     let setup = Setup { grid: &grid, solid: &solid, e_mpa: e_gpa * 1000.0, nu, fixed: &fixed, load: &load, cg_tol: 1e-8, cg_max: 50_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
     let fin = layered(analyse(&setup, &cases, |_| {})?, &grid);
     let mut rep = String::new();
+    if !solver_ok(&fin, "final check") {
+        rep += "WARNING: the final check did not converge; its numbers are not reliable\n";
+    }
     for c in &fin.cases {
         for (ax, name) in [(0, "x"), (1, "y"), (2, "z")] {
             let (w, hh, rgb) = projection(&grid, &c.vm, ax, c.max_vm_away, 4);
@@ -2007,8 +2018,11 @@ mod tests {
         assert!((overhang_mm(&flat_then_steep, 2) - 10.0).abs() < 1e-9, "upright: the flat 10 mm need support");
         assert!((overhang_mm(&flat_then_steep, 0) - 20.0).abs() < 1e-9, "on the plate: now the 20 mm run is flat");
         assert!(overhang_mm(&bar(vec![[0.0; 3], [10.0, 0.0, 11.0]]), 2) == 0.0, "steeper than 45 degrees prints");
-        assert_eq!(across_strength("petg-printed"), Some(30.0));
-        assert_eq!(across_strength("steel-s235jr"), None);
+        let lib = Library::builtin().unwrap();
+        let z = |id: &str| lib.find(id).unwrap().strengths().z_tensile_mpa;
+        assert_eq!(z("petg-printed"), Some(30.0));
+        assert_eq!(z("pc-printed"), Some(56.0), "every printed library plastic, not a copy of six");
+        assert_eq!(z("steel-s235jr"), None);
     }
 
     #[test]
