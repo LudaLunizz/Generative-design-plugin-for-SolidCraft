@@ -506,8 +506,25 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         // Smoothed Heaviside about 0.5: value and slope.
         let eta = 0.5;
         let norm = (beta * eta).tanh() + (beta * (1.0 - eta)).tanh();
+        // At beta 64 the slope of a cell far from 0.5 rounds to 0, so its x drifts by the move limit; that is
+        // harmless (projected it stays 0 or 1). An exact sech² slope was tried (22 Nov): worse designs.
         let th = (beta * (v - eta)).tanh();
         (((beta * eta).tanh() + th) / norm, beta * (1.0 - th * th) / norm)
+    };
+    // The design the cells really hold: projected when beta is on, void and passive cells overridden.
+    let physical = |phys: &[f64], beta: f64| -> Vec<f64> {
+        let mut d: Vec<f64> = if beta > 0.0 { phys.iter().map(|v| project(*v, beta).0).collect() } else { phys.to_vec() };
+        for &i in &void {
+            if let Some(v) = d.get_mut(i) {
+                *v = 0.0;
+            }
+        }
+        for &i in &passive {
+            if let Some(v) = d.get_mut(i) {
+                *v = 1.0;
+            }
+        }
+        d
     };
     let mut beta = 0.0;
     let mut rho: Vec<f64>;
@@ -665,7 +682,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         phases.update_s += clock() - tu;
         let iteration = Iteration {
             compliance: a.compliance,
-            volume: if beta > 0.0 { phys.iter().map(|v| project(*v, beta).0).sum::<f64>() } else { phys.iter().sum::<f64>() } / n_active as f64,
+            volume: physical(&phys, beta).iter().sum::<f64>() / n_active as f64,
             change,
             cg_iterations: a.cg_iterations,
             cg_converged: a.converged,
@@ -683,17 +700,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
             break;
         }
     }
-    let mut density: Vec<f64> = if beta > 0.0 { phys.iter().map(|v| project(*v, beta).0).collect() } else { phys };
-    for &i in &void {
-        if let Some(v) = density.get_mut(i) {
-            *v = 0.0;
-        }
-    }
-    for &i in &passive {
-        if let Some(v) = density.get_mut(i) {
-            *v = 1.0;
-        }
-    }
+    let density = physical(&phys, beta);
     Outcome { density, history, converged, cancelled, phases }
 }
 
@@ -882,8 +889,11 @@ mod tests {
             assert_eq!(out.density[c], 1.0);
         }
         assert!(out.history.last().unwrap().compliance.is_finite());
+        // the reported volume is that of the returned design (void cells at 0), and on target
         let vol = out.history.last().unwrap().volume;
-        assert!((vol - 0.4).abs() < 0.03, "volume of the active area {vol}");
+        let active = p.nx * p.ny - p.void_cells().len();
+        assert!((vol - out.density.iter().sum::<f64>() / active as f64).abs() < 1e-12, "reported {vol}");
+        assert!((vol - 0.4).abs() < 0.01, "volume of the active area {vol}");
     }
 
     #[test]

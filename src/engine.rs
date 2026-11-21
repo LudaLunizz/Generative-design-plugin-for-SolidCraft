@@ -980,6 +980,10 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if !out.converged {
         warnings.push(format!("The optimiser had not settled after {} iterations; more iterations may change the shape.", out.history.len()));
     }
+    let unsolved = out.history.iter().filter(|i| !i.cg_converged).count();
+    if unsolved > 0 {
+        warnings.push(format!("{unsolved} of the optimiser's {} stiffness solves did not converge; the shape may be off.", out.history.len()));
+    }
     if !solved.converged {
         warnings.push("The stiffness check of the result did not converge; its deflection is unreliable.".into());
     }
