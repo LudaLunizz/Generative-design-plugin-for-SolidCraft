@@ -13,6 +13,10 @@
 //!                                          hangs for years: its stress counts / K (long-term strength = K x short-term)
 //!                                          and its tip sag x 1/M (long-term modulus = M x short-term). Both from the
 //!                                          filament's creep data; there are no defaults (no open data was found)
+//!   bars=1 also writes bars-solidcraft.json: the design as editable SolidCraft features (frame or plate, tip pad, every
+//!                                          bar a circle swept along a 3D spline, countersunk holes; parameters plate_t,
+//!                                          strip and bar<i>_d); run it with `solidcraft-cli run FILE --save X.sc` or the
+//!                                          MCP batch {path}. No fillets (add them in SolidCraft)
 //!   knot=0                                 tidy the bars: junctions closer than knot mm (not on the plate or the pad) merge
 //!                                          into one node at their middle, bars inside it go, bars that become parallel join
 //!                                          (volumes added); 0 = off
@@ -637,6 +641,82 @@ fn tidy(list: Vec<Bar>, knot: f64, x_lo: f64, x_hi: f64) -> (Vec<Bar>, [usize; 3
         b
     }).collect();
     (bars, [merged, dropped, joined])
+}
+
+/// The bar design as a SolidCraft command script of editable features: parameters (plate_t, strip, bar<i>_d), the
+/// frame (a slot or circle per capsule, extruded plate_t from the wall) or the full plate box, the tip pad box,
+/// each bar as a circle (diameter bar<i>_d at its start, `scale` to its end) swept along a 3D spline through its
+/// centre line, and the countersunk screw holes. No fillets.
+#[allow(clippy::too_many_arguments)]
+fn sweep_script(bars: &[Bar], frame: &[([f64; 2], [f64; 2], f64)], plate: Option<([f64; 3], [f64; 3])>, pad: ([f64; 3], [f64; 3]), holes: &[[f64; 2]], r: [f64; 2], xb: f64, strip: f64) -> serde_json::Value {
+    use serde_json::json;
+    let round = |v: f64| (v * 1000.0).round() / 1000.0;
+    let pt = |p: [f64; 3]| [round(p[0]), round(p[1]), round(p[2])];
+    let mut c = vec![json!({"command": "parameters.add", "params": {"name": "plate_t", "expression": format!("{} mm", round(xb)), "comment": "wall plate thickness"}})];
+    if strip > 0.0 {
+        c.push(json!({"command": "parameters.add", "params": {"name": "strip", "expression": format!("{} mm", round(strip)), "comment": "frame strip width"}}));
+    }
+    for (i, b) in bars.iter().enumerate() {
+        c.push(json!({"command": "parameters.add", "params": {"name": format!("bar{i}_d"), "expression": format!("{} mm", round(2.0 * b.r[0])), "comment": format!("bar {i} diameter at its start")}}));
+    }
+    let mut first = true;
+    let mut join = |c: &mut Vec<serde_json::Value>, cmd: &str, mut params: serde_json::Value| {
+        params["operation"] = json!(if first { "new_body" } else { "join" });
+        if first {
+            params["body_name"] = json!("Bracket");
+        }
+        first = false;
+        c.push(json!({"command": cmd, "params": params}));
+    };
+    if let Some((lo, hi)) = plate {
+        join(&mut c, "solid.box", json!({"length": round(hi[0] - lo[0]), "width": round(hi[1] - lo[1]), "height": round(hi[2] - lo[2]), "corner": pt(lo), "name": "Wall plate"}));
+    }
+    for (k, (a, b, rad)) in frame.iter().enumerate() {
+        c.push(json!({"command": "sketch.create", "params": {"plane": "YZ", "name": format!("Frame {k}")}}));
+        if (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6 {
+            c.push(json!({"command": "sketch.circle.center", "params": {"center": [round(a[0]), round(a[1])], "radius": round(*rad)}}));
+        } else {
+            c.push(json!({"command": "sketch.slot.center_to_center", "params": {"p0": [round(a[0]), round(a[1])], "p1": [round(b[0]), round(b[1])], "width": "strip", "connect": false}}));
+        }
+        c.push(json!({"command": "sketch.finish", "params": {}}));
+        join(&mut c, "solid.extrude", json!({"sketch": format!("Frame {k}"), "distance": "plate_t", "name": format!("Frame {k}")}));
+    }
+    join(&mut c, "solid.box", json!({"length": round(pad.1[0] - pad.0[0]), "width": round(pad.1[1] - pad.0[1]), "height": round(pad.1[2] - pad.0[2]), "corner": pt(pad.0), "name": "Tip pad"}));
+    for (i, b) in bars.iter().enumerate() {
+        // at most 60 fit points along the line (the spline is smooth between them)
+        let step = b.pts.len().div_ceil(60).max(1);
+        let mut fit: Vec<[f64; 3]> = b.pts.iter().step_by(step).map(|p| pt(*p)).collect();
+        if let Some(last) = b.pts.last().map(|p| pt(*p)) && fit.last() != Some(&last) {
+            fit.push(last);
+        }
+        let (a0, a1) = (b.pts[0], b.pts[1.min(b.pts.len() - 1)]);
+        let t = sub(a1, a0);
+        let t = { let l = dot(t, t).sqrt().max(1e-12); [t[0] / l, t[1] / l, t[2] / l] };
+        // profile plane square to the bar's start: x across it, y = t x x
+        let helper = if t[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+        let x = cross(helper, t);
+        let x = { let l = dot(x, x).sqrt(); [x[0] / l, x[1] / l, x[2] / l] };
+        let y = cross(t, x);
+        let path = format!("Bar {i} path");
+        let prof = format!("Bar {i} profile");
+        c.push(json!({"command": "sketch.create", "params": {"plane": "XY", "name": path}}));
+        c.push(json!({"command": "sketch.options", "params": {"sketch_3d": true}}));
+        c.push(json!({"command": "sketch.spline3d", "params": {"points": fit}}));
+        c.push(json!({"command": "sketch.finish", "params": {}}));
+        c.push(json!({"command": "sketch.create", "params": {"plane": {"origin": pt(a0), "x_dir": pt(x), "y_dir": pt(y)}, "name": prof}}));
+        c.push(json!({"command": "sketch.circle.center", "params": {"center": [0.0, 0.0], "radius": format!("bar{i}_d / 2")}}));
+        c.push(json!({"command": "sketch.finish", "params": {}}));
+        let mut sw = json!({"sketch": prof, "path_sketch": path, "path": ["w1"], "name": format!("Bar {i}")});
+        let (r0, r1) = (b.r[0], b.r[b.r.len() - 1]);
+        if (r1 - r0).abs() > 1e-3 {
+            sw["scale"] = json!(round(r1 / r0));
+        }
+        join(&mut c, "solid.sweep", sw);
+    }
+    for (k, [y, z]) in holes.iter().enumerate() {
+        c.push(json!({"command": "solid.hole", "params": {"position": [round(xb), round(*y), round(*z)], "direction": [-1.0, 0.0, 0.0], "diameter": round(2.0 * r[0]), "type": "countersink", "cs_diameter": round(2.0 * r[1]), "cs_angle": 90.0, "name": format!("Screw hole {k}")}}));
+    }
+    json!({"commands": c})
 }
 
 /// Buckling of each bar: (axial force N, negative = compression; Euler load N; safety factor), worst case.
@@ -1611,6 +1691,18 @@ fn run() -> Result<(), String> {
             rep += &orientations(&an, &list, strength, ratio, print);
         }
         rep += &stress_pictures(&out, &pos, &tri, &g, &an)?;
+        // the same design as editable SolidCraft features
+        let boxes: Vec<([f64; 3], [f64; 3])> = [false, true].iter().filter_map(|tip| {
+            let cells: Vec<usize> = (0..grid.cells()).filter(|c| keep[*c] && (grid.cell_centre(*c)[0] > 0.5 * reach) == *tip).collect();
+            let lo = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] - 0.5 * h).fold(f64::INFINITY, f64::min));
+            let hi = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] + 0.5 * h).fold(f64::NEG_INFINITY, f64::max));
+            (!cells.is_empty()).then_some((lo, hi))
+        }).collect();
+        if let [plate_box, pad_box] = boxes[..] {
+            let script = sweep_script(&list, &plate_frame(&list, &holes, [hr, sr], xb, strip), (strip <= 0.0).then_some(plate_box), pad_box, &holes, [hr, sr], xb, strip);
+            std::fs::write(format!("{out}/bars-solidcraft.json"), serde_json::to_string_pretty(&script).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            rep += "bars-solidcraft.json: the same design as editable SolidCraft features (no fillets): solidcraft-cli run bars-solidcraft.json --save bracket.sc\n";
+        }
         std::fs::write(format!("{out}/bars-report.txt"), &rep).map_err(|e| e.to_string())?;
         print!("{rep}");
         return Ok(());
@@ -1798,6 +1890,26 @@ mod tests {
         assert!(overhang_mm(&bar(vec![[0.0; 3], [10.0, 0.0, 11.0]]), 2) == 0.0, "steeper than 45 degrees prints");
         assert_eq!(across_strength("petg-printed"), Some(30.0));
         assert_eq!(across_strength("steel-s235jr"), None);
+    }
+
+    #[test]
+    fn sweep_script_has_every_feature() {
+        // two bars from the plate to the pad (one tapered), a frame with two screws
+        let bar = |a: [f64; 3], m: [f64; 3], b: [f64; 3], r0: f64, r1: f64| Bar { pts: vec![a, m, b], r: vec![r0, 0.5 * (r0 + r1), r1], vol: 0.0 };
+        let bars = vec![bar([3.0, -26.0, 30.0], [60.0, -15.0, 20.0], [143.0, -5.0, 5.0], 3.0, 3.0), bar([3.0, 20.0, -30.0], [70.0, 10.0, -10.0], [143.0, 5.0, -5.0], 4.0, 3.0)];
+        let holes = [[-6.5, 41.0], [-6.5, -41.0]];
+        let frame = plate_frame(&bars, &holes, [2.75, 5.2], 5.0, 12.0);
+        let s = sweep_script(&bars, &frame, None, ([142.5, -10.0, -10.0], [150.0, 10.0, 10.0]), &holes, [2.75, 5.2], 5.0, 12.0);
+        let cmds = s["commands"].as_array().unwrap();
+        let count = |id: &str| cmds.iter().filter(|c| c["command"] == id).count();
+        assert_eq!((count("solid.sweep"), count("solid.hole"), count("solid.extrude"), count("solid.box")), (2, 2, frame.len(), 1));
+        assert_eq!(count("parameters.add"), 2 + bars.len());
+        let ops: Vec<&str> = cmds.iter().filter_map(|c| c["params"]["operation"].as_str()).collect();
+        assert!(ops[0] == "new_body" && ops[1..].iter().all(|o| *o == "join"), "{ops:?}");
+        let sweeps: Vec<&serde_json::Value> = cmds.iter().filter(|c| c["command"] == "solid.sweep").collect();
+        assert!(sweeps[0]["params"].get("scale").is_none() && (sweeps[1]["params"]["scale"].as_f64().unwrap() - 0.75).abs() < 1e-9, "taper by scale");
+        // a copy to try by hand: solidcraft-cli run <tmp>/eso3d-sweep-test.json --save x.sc
+        std::fs::write(std::env::temp_dir().join("eso3d-sweep-test.json"), serde_json::to_string_pretty(&s).unwrap()).unwrap();
     }
 
     #[test]
