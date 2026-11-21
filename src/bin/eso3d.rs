@@ -13,6 +13,9 @@
 //!                                          hangs for years: its stress counts / K (long-term strength = K x short-term)
 //!                                          and its tip sag x 1/M (long-term modulus = M x short-term). Both from the
 //!                                          filament's creep data; there are no defaults (no open data was found)
+//!   buckle_k=1                             bars in compression are checked for Euler buckling (round bar, thinnest diameter,
+//!                                          effective length buckle_k x length; 1 = pinned ends, on the safe side) and grow
+//!                                          when below sf; the constant (creep) case uses the long-term modulus
 //!   loads=split knock=1                    split: two cases, down alone and side alone (+Y); real: down and side together,
 //!                                          the side load both ways (two cases); knock multiplies every force (a margin for knocks)
 //!   back=6 pad=8                           kept solid: wall plate thickness (screws), load pad depth
@@ -519,6 +522,26 @@ impl Bar {
         }
         best
     }
+    /// Where along the bar (mm from its start) a point lies, and the bar's direction there: the segment nearest
+    /// to the point (distance to the segment as a line piece).
+    fn along(&self, p: [f64; 3]) -> (f64, [f64; 3]) {
+        let (mut best, mut s0, mut out) = (f64::INFINITY, 0.0, (0.0, [1.0, 0.0, 0.0]));
+        for w in self.pts.windows(2) {
+            let ab = sub(w[1], w[0]);
+            let l = dot(ab, ab).sqrt().max(1e-12);
+            let t = (dot(sub(p, w[0]), ab) / (l * l)).clamp(0.0, 1.0);
+            let q = sub(p, [w[0][0] + t * ab[0], w[0][1] + t * ab[1], w[0][2] + t * ab[2]]);
+            let d = dot(q, q);
+            if d < best {
+                (best, out) = (d, (s0 + t * l, [ab[0] / l, ab[1] / l, ab[2] / l]));
+            }
+            s0 += l;
+        }
+        out
+    }
+    fn rmin(&self) -> f64 {
+        self.r.iter().copied().fold(f64::INFINITY, f64::min)
+    }
     fn rmax(&self) -> f64 {
         self.r.iter().copied().fold(0.0, f64::max)
     }
@@ -529,6 +552,51 @@ impl Bar {
             std::f64::consts::PI * l * (self.r[i] * self.r[i] + self.r[i] * self.r[i + 1] + self.r[i + 1] * self.r[i + 1]) / 3.0
         }).sum()
     }
+}
+
+/// Buckling of each bar: (axial force N, negative = compression; Euler load N; safety factor), worst case.
+/// The force is the stress along the bar's own direction averaged over the cells of its middle half (bending
+/// cancels in the average) times the area there; the Euler load P = pi^2 E I / (k L)^2 of a round bar on its
+/// thinnest diameter. Cases named "constant" use e_mpa x km (creep). A bar in tension has SF infinity.
+#[allow(clippy::too_many_arguments)]
+fn buckling(bars: &[Bar], an: &Analysis, g: &Grid, sol: &[bool], e_mpa: f64, km: f64, k: f64, cv: f64) -> Vec<(f64, f64, f64)> {
+    let mut sum = vec![vec![(0.0f64, 0usize); an.cases.len()]; bars.len()];
+    for c in (0..g.cells()).filter(|c| sol[*c]) {
+        let p = g.cell_centre(c);
+        let near = bars.iter().enumerate().map(|(i, b)| (i, b.near(p).0)).min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((i, d)) = near else { continue };
+        if d >= 0.5 * cv {
+            continue;
+        }
+        let (s, t) = bars[i].along(p);
+        let l = bars[i].length();
+        if s < 0.25 * l || s > 0.75 * l {
+            continue;
+        }
+        for (j, case) in an.cases.iter().enumerate() {
+            let st = case.stress[c];
+            if st[0].is_finite() {
+                // t^T sigma t with sigma = (sx, sy, sz, txy, tyz, tzx)
+                let ax = st[0] * t[0] * t[0] + st[1] * t[1] * t[1] + st[2] * t[2] * t[2] + 2.0 * (st[3] * t[0] * t[1] + st[4] * t[1] * t[2] + st[5] * t[2] * t[0]);
+                sum[i][j].0 += ax;
+                sum[i][j].1 += 1;
+            }
+        }
+    }
+    bars.iter().zip(&sum).map(|(b, per)| {
+        let (n, nb) = (b.r.len(), b.r.len() / 4);
+        let mid: Vec<f64> = b.r.iter().copied().skip(nb).take(n.saturating_sub(2 * nb).max(1)).collect();
+        let area = std::f64::consts::PI * (mid.iter().sum::<f64>() / mid.len().max(1) as f64).powi(2);
+        let d = 2.0 * b.rmin();
+        let i = std::f64::consts::PI * d.powi(4) / 64.0;
+        let kl = (k * b.length()).max(1e-9);
+        per.iter().zip(&an.cases).map(|((sx, cnt), case)| {
+            let force = if *cnt > 0 { sx / *cnt as f64 * area } else { 0.0 };
+            let e = if case.name == "constant" { e_mpa * km } else { e_mpa };
+            let p = std::f64::consts::PI.powi(2) * e * i / (kl * kl);
+            (force, p, if force < 0.0 { p / -force } else { f64::INFINITY })
+        }).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or((0.0, 0.0, f64::INFINITY))
+    }).collect()
 }
 
 /// New radii from the stress at every point: thicker where SF < sf, thinner (two_way) where SF > 1.3 sf, never
@@ -1125,6 +1193,10 @@ fn run() -> Result<(), String> {
         return Err(format!("z_mpa: the across-layer strength of {} (above 0, at most {strength} MPa); give it from the data sheet", m.id));
     }
     let ratio = strength / z_mpa;
+    let buckle_k = num("buckle_k", 1.0)?;
+    if !(0.5..=2.0).contains(&buckle_k) {
+        return Err("buckle_k: 0.5 (both ends fixed) to 2 (one end free)".into());
+    }
     // every solve is judged the same way: printed layers, then the constant case on its long-term values
     let layered = |mut an: Analysis, g: &Grid| {
         if let Some(ax) = print {
@@ -1334,7 +1406,7 @@ fn run() -> Result<(), String> {
             return Err("plate=frame needs holes= and strip 4-40 mm".into());
         }
         let mut round = 0;
-        type State = (Vec<[[f64; 3]; 3]>, Vec<[f64; 3]>, Vec<[u32; 3]>, Grid, Analysis, Vec<f64>, f64, Vec<Bar>, usize, f64);
+        type State = (Vec<[[f64; 3]; 3]>, Vec<[f64; 3]>, Vec<[u32; 3]>, Grid, Analysis, Vec<f64>, f64, Vec<Bar>, usize, f64, Vec<(f64, f64, f64)>);
         let (mut best, mut last): (Option<State>, Option<State>) = (None, None);
         loop {
             let tris = bar_mesh(&grid, &keep, &list, blend, res, &holes, [hr, sr], xb, strip);
@@ -1374,12 +1446,16 @@ fn run() -> Result<(), String> {
                 }
             }
             let peak: Vec<f64> = station.iter().map(|v| v.iter().copied().fold(0.0, f64::max)).collect();
+            let buck = buckling(&list, &an, &g, &sol, e_gpa * 1000.0, km, buckle_k, cv);
             let sf_of = |v: f64| strength / v.max(1e-12);
             let sfs: Vec<String> = an.cases.iter().map(|k| format!("{} SF {:.1}, tip {:.2} mm", k.name, sf_of(k.max_vm_away), k.max_disp)).collect();
-            let weak = (0..list.len()).filter(|i| sf_of(peak[*i]) < sf).count();
+            let weak = (0..list.len()).filter(|i| sf_of(peak[*i]) < sf || buck[*i].2 < sf).count();
             // well above: the worst point (whole bar), or any point (tapered) with room to get thinner
             let slack = (0..list.len()).filter(|i| {
                 let b = &list[*i];
+                if buck[*i].2 < 1.3 * sf {
+                    return false; // buckling holds it at this size
+                }
                 if taper {
                     station[*i].iter().zip(&b.r).any(|(pk, r)| *pk > 0.0 && sf_of(*pk) > 1.3 * sf && *r > r_min + 1e-9)
                 } else {
@@ -1393,8 +1469,12 @@ fn run() -> Result<(), String> {
             let plate_off = strip > 0.0 && (plate_sf < sf || (two_way && plate_sf > 1.3 * sf && strip > 8.0));
             let stop = round >= rounds || (weak == 0 && !plate_off && (!two_way || slack == 0));
             let next_strip = if plate_off { (strip * (1.1 * sf / plate_sf).clamp(0.8, 1.6)).clamp(8.0, 40.0) } else { strip };
-            let next: Vec<Vec<f64>> = list.iter().zip(&station).map(|(b, st)| resize(b, st, sf, strength, two_way, taper, r_min)).collect();
-            let state = (tris, pos, tri, g, an, peak, plate_peak, list.clone(), round, strip);
+            // buckling: Euler load goes with d^4, so a bar below sf grows by (sf / SF)^1/4, and no bar is thinned below that
+            let next: Vec<Vec<f64>> = list.iter().zip(&station).zip(&buck).map(|((b, st), bk)| {
+                let floor = if bk.2.is_finite() { (sf / bk.2).powf(0.25).min(1.5) } else { 0.0 };
+                resize(b, st, sf, strength, two_way, taper, r_min).iter().zip(&b.r).map(|(n, r)| n.max(r * floor)).collect()
+            }).collect();
+            let state = (tris, pos, tri, g, an, peak, plate_peak, list.clone(), round, strip, buck);
             if weak == 0 && sf_of(plate_peak) >= sf && best.as_ref().is_none_or(|b| vol < volume(&b.0)) {
                 best = Some(state);
             } else {
@@ -1414,7 +1494,7 @@ fn run() -> Result<(), String> {
             round += 1;
         }
         let passed = best.is_some();
-        let (tris, pos, tri, g, an, peak, plate_peak, list, used, strip) = best.or(last).ok_or("no bar round ran")?;
+        let (tris, pos, tri, g, an, peak, plate_peak, list, used, strip, buck) = best.or(last).ok_or("no bar round ran")?;
         std::fs::write(format!("{out}/bars.stl"), tris_stl(&tris)).map_err(|e| e.to_string())?;
         let v = volume(&tris);
         let mut rep = format!("Round bars from {}: {} pillars, each a round bar of its own voxel volume between its ends (fillets {blend} mm); sizing {} to SF {sf}, {round} rounds, kept round {used}{}\n", from.as_deref().unwrap_or("this run"), list.len(), match (two_way, taper) { (true, true) => "both ways, point by point along each bar (tapered)", (true, false) => "both ways (thinner and thicker)", (false, true) => "only thicker, point by point (tapered)", _ => "only thicker" }, if passed { " (the lightest that passes)" } else { " (NONE PASSED: the last one)" });
@@ -1426,6 +1506,8 @@ fn run() -> Result<(), String> {
         for (i, b) in list.iter().enumerate() {
             let (a, z) = (b.pts.first().copied().unwrap_or_default(), b.pts.last().copied().unwrap_or_default());
             rep += &format!("  bar {i:>2}: ({:.0}, {:.0}, {:.0}) -> ({:.0}, {:.0}, {:.0}), {:.0} mm long, pillar {:.2} cm3 -> diameter {:.1} mm; now {:.1} mm at the start, {:.1} at the end, {:.1} thinnest ({:.2} cm3), peak {:.2} MPa (SF {:.1})\n", a[0], a[1], a[2], z[0], z[1], z[2], b.length(), b.vol / 1000.0, 2.0 * r0[i], 2.0 * b.r.first().copied().unwrap_or(0.0), 2.0 * b.r.last().copied().unwrap_or(0.0), 2.0 * b.r.iter().copied().fold(f64::INFINITY, f64::min), b.volume() / 1000.0, peak[i], strength / peak[i].max(1e-12));
+            let (f, p, bs) = buck[i];
+            rep += &if f < 0.0 { format!("          pushed {:.1} N along the bar, buckles at {:.0} N (SF {:.1})\n", -f, p, bs) } else { format!("          pulled {f:.1} N along the bar (no buckling)\n") };
         }
         rep += &format!("  plate: peak {plate_peak:.2} MPa (SF {:.1}) away from where it is held\n", strength / plate_peak.max(1e-12));
         for c in &an.cases {
@@ -1624,6 +1706,29 @@ mod tests {
         assert!(overhang_mm(&bar(vec![[0.0; 3], [10.0, 0.0, 11.0]]), 2) == 0.0, "steeper than 45 degrees prints");
         assert_eq!(across_strength("petg-printed"), Some(30.0));
         assert_eq!(across_strength("steel-s235jr"), None);
+    }
+
+    #[test]
+    fn buckling_reads_the_push_along_a_rod() {
+        use generative_design_engine::stress3d::box_stl;
+        // a 100 x 10 x 10 rod pushed with 100 N along x: 1 MPa of compression in its middle
+        let (p, t) = box_stl([0.0, -5.0, -5.0], [100.0, 5.0, 5.0]);
+        let (g, sol) = voxelize(&p, &t, 1.0).unwrap();
+        let (fixed, load) = (Region::Side { axis: 0, max: false, depth: 0.01 }, Region::Side { axis: 0, max: true, depth: 0.01 });
+        let setup = Setup { grid: &g, solid: &sol, e_mpa: 1500.0, nu: 0.38, fixed: &fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
+        let cases = [Case { name: "push".into(), force: [-100.0, 0.0, 0.0], moment: [0.0; 3] }, Case { name: "constant".into(), force: [-100.0, 0.0, 0.0], moment: [0.0; 3] }];
+        let an = analyse(&setup, &cases, |_| {}).unwrap();
+        // the tool takes the rod as a round bar of radius 5 (area 78.5 mm2 instead of 100): force = -1 MPa x 78.5
+        let bar = Bar { pts: vec![[0.0, 0.0, 0.0], [50.0, 0.0, 0.0], [100.0, 0.0, 0.0]], r: vec![5.0; 3], vol: 0.0 };
+        let (f, pe, sf) = buckling(std::slice::from_ref(&bar), &an, &g, &sol, 1500.0, 0.5, 1.0, 1.0)[0];
+        let area = std::f64::consts::PI * 25.0;
+        assert!((f / -area - 1.0).abs() < 0.05, "force {f}");
+        // the constant case is the worst: same push, half the modulus
+        let euler = std::f64::consts::PI.powi(2) * 750.0 * std::f64::consts::PI * 10f64.powi(4) / 64.0 / 100f64.powi(2);
+        assert!((pe / euler - 1.0).abs() < 1e-9 && (sf - pe / -f).abs() < 1e-9, "{pe} vs {euler}");
+        let pulled = [Case { name: "pull".into(), force: [100.0, 0.0, 0.0], moment: [0.0; 3] }];
+        let an = analyse(&setup, &pulled, |_| {}).unwrap();
+        assert!(buckling(&[bar], &an, &g, &sol, 1500.0, 1.0, 1.0, 1.0)[0].2.is_infinite(), "a pulled bar cannot buckle");
     }
 
     #[test]
