@@ -128,6 +128,22 @@ jq -e '.[1].bodies[0] | .bbox.min[0] >= -0.01 and .bbox.min[1] >= -0.01 and .bbo
 jq -e '(.[3].bodies // .[3]) | tostring | contains("Optimised plate") | not' plate.out >/dev/null || fail "undo left the plate behind: $(jq -c '.[3]' plate.out)"
 echo "optimise-plate: $(jq -r '.[0].result.design | "\(.outlines) outlines, \(.mass_g) g, share \(.volume_share_found)"' plate.out), solid $got mm3 = optimiser $want mm3; one undo removes it"
 
+# 5c. bar-bracket in the real app: a closed body of bars, joints, plate, pad and holes, every bar at SF 4
+# for strength and buckling, in one undo step.
+{
+  echo '['
+  run_step bar-bracket '{}'; echo ','
+  echo '{"command":"inspect.measure","params":{}},'
+  echo '{"command":"edit.undo","params":{}},'
+  echo '{"command":"document.inspect","params":{"bodies":"names","timeline":false}}'
+  echo ']'
+} > bars.json
+solidcraft-cli run bars.json --results --json-out bars.out --quiet || fail "bar-bracket run failed: $(head -c 3000 bars.out 2>/dev/null)"
+jq -e '.[0].result.summary | .lowest_sf_strength >= 3.99 and .lowest_sf_buckling >= 3.99' bars.out >/dev/null || fail "bar SF: $(jq -c '.[0].result.summary' bars.out)"
+jq -e '.[1].bodies | length == 1 and .[0].closed and .[0].bbox.min[0] > -0.01 and .[0].bbox.max[0] < 150.01 and .[0].material == "PETG (3D printed, generic)"' bars.out >/dev/null || fail "bar body: $(jq -c '.[1].bodies' bars.out)"
+jq -e '(.[3].bodies // .[3]) | tostring | contains("Bar bracket") | not' bars.out >/dev/null || fail "undo left the bracket behind"
+echo "bar-bracket: $(jq -r '.[0].result.summary | "\(.bars) bars of \(.candidates), \(.mass_g) g, SF \(.lowest_sf_strength) / \(.lowest_sf_buckling), tip \(.tip_moves_mm) mm"' bars.out); one undo removes it"
+
 # 6. The saved design reopens and keeps its materials with no plugin present.
 rm -rf gen-design-engine
 echo '[{"command":"inspect.measure","params":{}}]' > reopen.json

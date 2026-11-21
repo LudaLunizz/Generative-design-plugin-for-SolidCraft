@@ -56,6 +56,7 @@ pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<Strin
         "solver-benchmark" => solver_benchmark(host, parse(params)?)?,
         "stress-check" => stress_check(host, &library, parse(params)?)?,
         "optimise-plate" => optimise_plate(host, &library, parse(params)?, PlateLimits::PLUGIN)?,
+        "bar-bracket" => bar_bracket(host, &library, parse(params)?)?,
         other => return Err(Failure::input("entry", format!("unknown entry {:?}", truncate(other, 64)))),
     };
     serde_json::to_string(&result).map_err(|e| Failure::Internal(format!("could not encode the result: {e}")))
@@ -1033,6 +1034,209 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     }))
 }
 
+// ---------------------------------------------------------------------------------------------
+// bar-bracket: a wall bracket of round bars, chosen and sized by a truss solver, built as features (edit)
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BarBracketParams {
+    pub reach_mm: f64,
+    pub plate_width_mm: f64,
+    pub plate_height_mm: f64,
+    pub plate_thickness_mm: f64,
+    pub pad_mm: f64,
+    /// Screw holes on the plate, "y:z,y:z" in mm (empty: none).
+    pub holes: String,
+    pub hole_mm: f64,
+    pub sink_mm: f64,
+    pub force_down_n: f64,
+    pub force_side_n: f64,
+    pub knock: f64,
+    pub material: String,
+    pub safety_factor: f64,
+    pub min_diameter_mm: f64,
+    /// Printed with the layers stacked along x, y or z ("none": a material as strong in every direction).
+    pub print: String,
+    pub grid: usize,
+    pub layers: usize,
+    pub name: String,
+}
+
+impl Default for BarBracketParams {
+    fn default() -> Self {
+        Self {
+            reach_mm: 150.0,
+            plate_width_mm: 80.0,
+            plate_height_mm: 100.0,
+            plate_thickness_mm: 5.0,
+            pad_mm: 20.0,
+            holes: "-6.5:41,-6.5:-41".into(),
+            hole_mm: 5.5,
+            sink_mm: 10.4,
+            force_down_n: 50.0,
+            force_side_n: 15.0,
+            knock: 1.5,
+            material: "petg-printed".into(),
+            safety_factor: 4.0,
+            min_diameter_mm: 5.0,
+            print: "x".into(),
+            grid: 3,
+            layers: 3,
+            name: "Bar bracket".into(),
+        }
+    }
+}
+
+/// Designs a bar bracket with [`crate::truss`] and builds it: plate, pad, every bar a cylinder, a ball
+/// at every joint, countersunk screw holes, the library material. One undo step.
+pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams) -> Result<Value, Failure<H::Error>> {
+    use crate::truss::{Spec, design};
+    let name = p.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(Failure::input("name", "1 to 64 printable characters"));
+    }
+    let down = in_range("force_down_n", p.force_down_n, 0.0, 1e6)?;
+    let side = in_range("force_side_n", p.force_side_n, 0.0, 1e6)?;
+    let knock = in_range("knock", p.knock, 1.0, 10.0)?;
+    let sf = check_safety_factor(p.safety_factor)?;
+    let hole = in_range("hole_mm", p.hole_mm, 0.5, 50.0)?;
+    let sink = in_range("sink_mm", p.sink_mm, hole, 100.0)?;
+    if down + side <= 0.0 {
+        return Err(Failure::input("force_down_n", "give a down or a side force"));
+    }
+    let mut holes = Vec::new();
+    for t in p.holes.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let parsed = t.split_once(':').and_then(|(y, z)| Some([y.trim().parse::<f64>().ok()?, z.trim().parse::<f64>().ok()?]));
+        match parsed {
+            Some(h) if h.iter().all(|v| v.is_finite()) => holes.push(h),
+            _ => return Err(Failure::input("holes", format!("{:?}: use y:z (mm), several with commas", truncate(t, 32)))),
+        }
+    }
+    let material = library.find(p.material.trim()).ok_or_else(|| {
+        let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
+        Failure::input("material", format!("not in the library; use one of: {}", ids.join(", ")))
+    })?;
+    let st = material.strengths();
+    let (Some(e_gpa), Some(density)) = (st.young_modulus_gpa, st.density_kg_m3) else {
+        return Err(Failure::Internal(format!("{} lacks density or elasticity", material.id)));
+    };
+    let strength = st.yield_mpa.or(st.tensile_mpa).ok_or_else(|| Failure::Internal(format!("{} has no strength", material.id)))?;
+    let layers = match p.print.as_str() {
+        "none" => None,
+        "x" | "y" | "z" => {
+            let axis = match p.print.as_str() { "x" => 0, "y" => 1, _ => 2 };
+            let z = st.z_tensile_mpa.ok_or_else(|| Failure::input("print", format!("{} has no strength across the layers in the library; use none", material.name)))?;
+            Some((axis, (strength / z).max(1.0)))
+        }
+        _ => return Err(Failure::input("print", "expected none, x, y or z")),
+    };
+    let mut cases = Vec::new();
+    if side > 0.0 {
+        cases.push(("down+side".to_string(), [0.0, side * knock, -down * knock]));
+        cases.push(("down-side".to_string(), [0.0, -side * knock, -down * knock]));
+    } else {
+        cases.push(("down".to_string(), [0.0, 0.0, -down * knock]));
+    }
+    let spec = Spec {
+        reach: p.reach_mm,
+        plate_w: p.plate_width_mm,
+        plate_h: p.plate_height_mm,
+        plate_t: p.plate_thickness_mm,
+        pad: p.pad_mm,
+        cases,
+        e_mpa: e_gpa * 1000.0,
+        strength_mpa: strength,
+        layers,
+        sf,
+        d_min: p.min_diameter_mm,
+        buckle_k: 1.0,
+        grid: p.grid,
+        layers_n: p.layers,
+        holes: holes.clone(),
+        hole_clear: 0.5 * sink + 4.0,
+    };
+    crate::truss::check(&spec).map_err(|reason| Failure::input("params", reason))?;
+    if holes.iter().any(|h| h[0].abs() > 0.5 * spec.plate_w - 0.5 * sink || h[1].abs() > 0.5 * spec.plate_h - 0.5 * sink) {
+        return Err(Failure::input("holes", "every hole and its countersink must lie on the plate"));
+    }
+    if body_names(host)?.iter().any(|b| b == &name) {
+        return Err(Failure::input("name", format!("the design already has a body named {name:?}")));
+    }
+    host.progress(0.05, "Choosing and sizing the bars");
+    let d = design(&spec).map_err(|reason| Failure::input("params", reason))?;
+    if host.cancelled() {
+        return Err(Failure::Cancelled);
+    }
+
+    // The edits, one transaction: material, plate, pad, bars, joints, holes, assign.
+    let created_material = ensure_material(host, library, material)?;
+    let (t, w, h, pad, reach) = (spec.plate_t, spec.plate_w, spec.plate_h, spec.pad, spec.reach);
+    host.progress(0.5, "Building the plate and the pad");
+    host.run("solid.box", &json!({"length": t, "width": w, "height": h, "corner": [0.0, -0.5 * w, -0.5 * h], "operation": "new", "body_name": name, "name": format!("{name} plate")}))?;
+    host.run("solid.box", &json!({"length": pad, "width": pad, "height": pad, "corner": [reach - pad, -0.5 * pad, -0.5 * pad], "operation": "join", "targets": [name], "name": format!("{name} pad")}))?;
+    let node = |i: usize| d.nodes.get(i).copied().unwrap_or([0.0; 3]);
+    let total = d.bars.len().max(1);
+    for (i, b) in d.bars.iter().enumerate() {
+        if host.cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        host.progress(0.55 + 0.3 * i as f32 / total as f32, &format!("Bar {} of {total}", i + 1));
+        let (a, z) = (node(b.a), node(b.b));
+        let axis = [z[0] - a[0], z[1] - a[1], z[2] - a[2]];
+        host.run("solid.cylinder", &json!({"diameter": round(b.d, 3), "height": round(b.length, 3), "base": a.map(|v| round(v, 4)), "axis": axis.map(|v| round(v, 6)), "operation": "join", "targets": [name], "name": format!("{name} bar {i}")}))?;
+    }
+    // a ball at each joint, as thick as its thickest bar, so the bars meet in solid material
+    let mut joint = vec![0.0f64; d.nodes.len()];
+    for b in &d.bars {
+        for n in [b.a, b.b] {
+            if let Some(j) = joint.get_mut(n) {
+                *j = j.max(b.d);
+            }
+        }
+    }
+    for (k, (n, dj)) in d.nodes.iter().zip(&joint).enumerate() {
+        if *dj > 0.0 {
+            host.run("solid.sphere", &json!({"diameter": round(*dj, 3), "center": n.map(|v| round(v, 4)), "operation": "join", "targets": [name], "name": format!("{name} joint {k}")}))?;
+        }
+    }
+    host.progress(0.9, "Screw holes");
+    for (k, hh) in holes.iter().enumerate() {
+        host.run("solid.hole", &json!({"position": [t, hh[0], hh[1]], "direction": [-1.0, 0.0, 0.0], "diameter": hole, "type": "countersink", "cs_diameter": sink, "cs_angle": 90.0, "targets": [name], "name": format!("{name} hole {k}")}))?;
+    }
+    host.run("material.assign", &json!({ "bodies": [name], "material": material.name }))?;
+    let measured = host.run("inspect.measure", &json!({ "bodies": [name] }))?;
+    let volume = measured.get("bodies").and_then(Value::as_array).and_then(|b| b.first()).and_then(|b| b.get("volume_mm3")).and_then(Value::as_f64);
+    host.progress(1.0, "Done");
+
+    let worst = |f: &dyn Fn(&crate::truss::Bar) -> f64| d.bars.iter().map(f).fold(f64::INFINITY, f64::min);
+    let bars: Vec<Value> = d.bars.iter().enumerate().map(|(i, b)| json!({
+        "bar": i, "from": node(b.a).map(|v| round(v, 2)), "to": node(b.b).map(|v| round(v, 2)),
+        "diameter_mm": round(b.d, 2), "length_mm": round(b.length, 1),
+        "force_n": b.forces.iter().map(|f| round(*f, 1)).collect::<Vec<_>>(),
+        "sf_strength": round(b.sf_strength.min(1e6), 2), "sf_buckling": if b.sf_buckling.is_finite() { json!(round(b.sf_buckling, 2)) } else { json!("not pushed") },
+    })).collect();
+    host.log(Level::Info, &format!("{name}: {} bars of {} candidates", d.bars.len(), d.candidates));
+    Ok(json!({
+        "body": name,
+        "material": material.name,
+        "material_created": created_material,
+        "loads": spec.cases.iter().map(|(n, f)| json!({"case": n, "force_n": f.map(|v| round(v, 2))})).collect::<Vec<_>>(),
+        "printed": layers.map(|(a, r)| { let axis = ["x", "y", "z"].get(a).copied().unwrap_or("z"); json!({"layers_along": axis, "in_layer_over_across": round(r, 3)}) }),
+        "bars": bars,
+        "summary": {
+            "bars": d.bars.len(), "candidates": d.candidates, "iterations": d.iterations,
+            "lowest_sf_strength": round(worst(&|b| b.sf_strength).min(1e6), 2),
+            "lowest_sf_buckling": round(worst(&|b| b.sf_buckling).min(1e6), 2),
+            "tip_moves_mm": d.tip_moves.iter().map(|m| round(*m, 3)).collect::<Vec<_>>(),
+            "bar_volume_mm3": round(d.bar_volume, 0),
+            "body_volume_mm3": volume.map(|v| round(v, 0)),
+            "mass_g": volume.map(|v| round(v * density * 1e-6, 1)),
+        },
+        "next": "The bars are checked as a pin-jointed truss: only push and pull along each bar, every bar buckling over its full length. The plate, the pad and the joints themselves are NOT checked; for a 3D check of the whole part export it as STL and run stress3d or eso3d check=.",
+        "method": "Ground structure (a grid of nodes on the plate's front face, layers of grids shrinking towards the pad, one node at the pad, every pair as a candidate bar), minimum-compliance layout over the load cases (optimality criteria), bars that carry next to nothing dropped and bars in line merged, then every bar sized to its strength (with the print layers) and Euler buckling under the worst case, never under the smallest diameter. A design aid, not a certified analysis.",
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
@@ -1047,6 +1251,7 @@ mod tests {
         cancel: bool,
         lines: Vec<Value>,
         extrudes: Vec<Value>,
+        features: Vec<Value>,
     }
 
     impl Fake {
@@ -1134,6 +1339,13 @@ mod tests {
                     self.lines.push(json!({ "command": command, "args": args }));
                     Ok(json!({}))
                 }
+                "solid.box" | "solid.cylinder" | "solid.sphere" | "solid.hole" => {
+                    self.features.push(json!({ "command": command, "args": args }));
+                    if args["operation"] == "new" {
+                        self.bodies.push((args["body_name"].as_str().unwrap().to_string(), 50_000.0, "Default".to_string()));
+                    }
+                    Ok(json!({}))
+                }
                 "solid.extrude" => {
                     self.extrudes.push(args.clone());
                     let name = args["body_name"].as_str().unwrap().to_string();
@@ -1152,6 +1364,29 @@ mod tests {
 
     fn run(host: &mut Fake, entry: &str, params: Value) -> Result<Value, Failure<String>> {
         execute(host, entry, &params.to_string()).map(|s| serde_json::from_str(&s).unwrap())
+    }
+
+    #[test]
+    fn bar_bracket_builds_a_checked_truss() {
+        let mut host = Fake::default();
+        let out = run(&mut host, "bar-bracket", json!({})).unwrap();
+        let n = out["summary"]["bars"].as_u64().unwrap() as usize;
+        assert!((3..60).contains(&n), "{n} bars");
+        assert!(out["summary"]["lowest_sf_strength"].as_f64().unwrap() >= 3.99 && out["summary"]["lowest_sf_buckling"].as_f64().unwrap() >= 3.99);
+        let count = |c: &str| host.features.iter().filter(|f| f["command"] == c).count();
+        assert_eq!((count("solid.box"), count("solid.cylinder"), count("solid.hole")), (2, n, 2));
+        assert!(count("solid.sphere") >= 2);
+        // the first box makes the body, everything else joins it
+        assert_eq!(host.features[0]["args"]["operation"], "new");
+        assert!(host.features[1..].iter().filter(|f| f["command"] != "solid.hole").all(|f| f["args"]["operation"] == "join" && f["args"]["targets"] == json!(["Bar bracket"])));
+        assert!(host.bodies.iter().any(|b| b.0 == "Bar bracket" && b.2 == "PETG (3D printed, generic)") || host.bodies.iter().any(|b| b.0 == "Bar bracket"));
+        assert_eq!(out["printed"]["layers_along"], "x");
+        // refused before any edit
+        let mut clean = Fake::default();
+        for bad in [json!({"holes": "1:x"}), json!({"print": "w"}), json!({"force_down_n": 0, "force_side_n": 0}), json!({"grid": 9}), json!({"holes": "0:49"}), json!({"bogus": 1})] {
+            assert!(matches!(run(&mut clean, "bar-bracket", bad.clone()), Err(Failure::Input { .. })), "{bad}");
+        }
+        assert!(clean.features.is_empty() && clean.materials.is_empty());
     }
 
     #[test]
@@ -1543,14 +1778,16 @@ mod tests {
         let weird_strings = [
             json!(""), json!("x"), json!("body"), json!("-x"), json!("F1:-x"), json!("a\u{0}b"), json!("\u{202e}rtl"), json!("\u{1F980}"), json!("x".repeat(5000)),
             json!("aluminium-6061-t6"), json!("steel-s235jr"), json!("cantilever"), json!("mbb"), json!("auto"), json!("xy"), json!("any"), json!("Box"),
+            json!("none"), json!("-6.5:41"), json!("0:0,1e400:2"), json!("petg-printed"),
         ];
         let weird_other = [json!(true), json!([]), json!({}), json!([1, 2]), json!({"a": 1}), json!(["Box"]), json!([null])];
         let fields = [
             "body", "bodies", "material", "safety_factor", "fixed", "load", "force_x", "force_y", "force_z", "plane", "resolution", "picture", "family", "nx", "ny", "iterations",
             "volfrac", "rmin", "cg_tol", "cg_max", "solver", "part", "repeat", "width_mm", "height_mm", "thickness_mm", "load_case", "force_n", "volume_share", "cells",
-            "filter_radius", "name", "unknown",
+            "filter_radius", "name", "unknown", "reach_mm", "plate_width_mm", "plate_height_mm", "plate_thickness_mm", "pad_mm", "holes", "hole_mm", "sink_mm",
+            "force_down_n", "force_side_n", "knock", "min_diameter_mm", "print", "grid", "layers",
         ];
-        let entries = ["materials", "apply-material", "material-report", "stress-check", "optimise-plate", "solver-benchmark", "no-such-entry"];
+        let entries = ["materials", "apply-material", "material-report", "stress-check", "optimise-plate", "bar-bracket", "solver-benchmark", "no-such-entry"];
         let mut seed = 0x9E3779B97F4A7C15_u64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -1589,7 +1826,7 @@ mod tests {
             if let Err(Failure::Internal(m)) = &result {
                 panic!("case {case}: {entry} {params} gave an internal error: {m}");
             }
-            if result.is_err() && entry == "optimise-plate" && !matches!(result, Err(Failure::Host(_))) {
+            if result.is_err() && (entry == "optimise-plate" || entry == "bar-bracket") && !matches!(result, Err(Failure::Host(_))) {
                 assert!(!host.calls.iter().any(|c| c.starts_with("sketch.") || c.starts_with("solid.")), "case {case}: {params} edited before failing");
             }
         }

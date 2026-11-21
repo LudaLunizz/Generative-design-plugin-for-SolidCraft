@@ -6,7 +6,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VERSION = "0.7.2"
+VERSION = "0.8.0"
 
 lib = json.loads((ROOT / "materials" / "library.json").read_text(encoding="utf-8"))
 one_of = [{"const": m["id"], "title": m["name"]} for m in lib["materials"]]
@@ -19,7 +19,7 @@ manifest = {
     "name": "Generative Design Engine",
     "version": VERSION,
     "description": "Engineering material library (sourced cards), material report, a 2D stress check of flat parts "
-                   "with safety factor, and a plate optimiser (sketch + extrude). Third-party plugin, not affiliated with SolidCraft.",
+                   "with safety factor, a plate optimiser and a round-bar bracket designer (truss). Third-party plugin, not affiliated with SolidCraft.",
     "capabilities": ["commands@0.1"],
     "runtime": {
         "module": "plugin.wasm",
@@ -76,6 +76,33 @@ manifest = {
                  "round_mm": {"type": "number", "title": "Corner rounding", "unit": "mm", "default": 0, "minimum": 0, "maximum": 10000,
                               "description": "Fillet radius where members meet (0 = none); adds a little material, never thins a member"},
                  "name": {"type": "string", "title": "Body name", "default": "Optimised plate"}}}},
+            {"name": "bar-bracket", "effect": "edit",
+             "input_schema": {"type": "object", "properties": {
+                 "reach_mm": {"type": "number", "title": "Reach", "unit": "mm", "default": 150, "minimum": 20, "maximum": 5000,
+                              "description": "Wall to the far face of the load pad (along X)"},
+                 "plate_width_mm": {"type": "number", "title": "Plate width (Y)", "unit": "mm", "default": 80, "minimum": 10, "maximum": 5000},
+                 "plate_height_mm": {"type": "number", "title": "Plate height (Z)", "unit": "mm", "default": 100, "minimum": 10, "maximum": 5000},
+                 "plate_thickness_mm": {"type": "number", "title": "Plate thickness", "unit": "mm", "default": 5, "minimum": 1, "maximum": 100},
+                 "pad_mm": {"type": "number", "title": "Load pad size", "unit": "mm", "default": 20, "minimum": 2, "maximum": 5000},
+                 "holes": {"type": "string", "title": "Screw holes (y:z)", "default": "-6.5:41,-6.5:-41",
+                           "description": "Hole centres on the plate in mm, y:z with commas; empty for none"},
+                 "hole_mm": {"type": "number", "title": "Hole diameter", "unit": "mm", "default": 5.5, "minimum": 0.5, "maximum": 50},
+                 "sink_mm": {"type": "number", "title": "Countersink diameter", "unit": "mm", "default": 10.4, "minimum": 0.5, "maximum": 100},
+                 "force_down_n": {"type": "number", "title": "Load down", "unit": "N", "default": 50, "minimum": 0, "maximum": 1000000,
+                                  "description": "What hangs on the pad (kg x 9.81)"},
+                 "force_side_n": {"type": "number", "title": "Load sideways", "unit": "N", "default": 15, "minimum": 0, "maximum": 1000000,
+                                  "description": "Checked both ways, together with the down load"},
+                 "knock": {"type": "number", "title": "Knock factor", "default": 1.5, "minimum": 1, "maximum": 10,
+                           "description": "Every force times this, a margin for knocks"},
+                 "material": {"type": "string", "title": "Material", "default": "petg-printed", "oneOf": one_of},
+                 "safety_factor": {"type": "number", "title": "Safety factor", "default": 4, "minimum": 1, "maximum": 10},
+                 "min_diameter_mm": {"type": "number", "title": "Thinnest bar", "unit": "mm", "default": 5, "minimum": 0.5, "maximum": 200},
+                 "print": {"type": "string", "title": "Printed layers", "default": "x", "oneOf": [
+                     {"const": "x", "title": "Stacked along X (plate on the bed)"}, {"const": "y", "title": "Along Y (on its side)"},
+                     {"const": "z", "title": "Along Z (upright)"}, {"const": "none", "title": "Not printed (same in every direction)"}]},
+                 "grid": {"type": "integer", "title": "Nodes per side", "default": 3, "minimum": 2, "maximum": 4},
+                 "layers": {"type": "integer", "title": "Node layers", "default": 3, "minimum": 1, "maximum": 4},
+                 "name": {"type": "string", "title": "Body name", "default": "Bar bracket"}}}},
             {"name": "solver-benchmark", "effect": "read",
              "input_schema": {"type": "object", "properties": {
                  "nx": {"type": "integer", "title": "Cells along X", "default": 60, "minimum": 2, "maximum": 2000},
@@ -94,7 +121,8 @@ manifest = {
         ],
         "commands": sorted(["document.inspect", "inspect.measure", "material.assign", "material.create",
                             "material.list", "model.faces", "model.mesh", "sketch.create", "sketch.finish",
-                            "sketch.line", "sketch.spline.fit_point", "solid.extrude"]),
+                            "sketch.line", "sketch.spline.fit_point", "solid.box", "solid.cylinder", "solid.extrude",
+                            "solid.hole", "solid.sphere"]),
         "limits": {"fuel": 100000000000, "memory_mib": 64, "deadline_ms": 30000},
     },
 }
