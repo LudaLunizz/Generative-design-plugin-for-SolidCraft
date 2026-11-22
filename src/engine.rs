@@ -1050,6 +1050,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         return Err(Failure::input("params", "the optimiser left no material at the fixed edge; raise volume_share or iterations"));
     }
     let rounded = mask.round_inside_corners(round_mm / cell);
+    // the rounding only adds material, so it fills holes narrower than the fillet: the setup's own holes stay empty
+    let refilled = mask.clear(&problem.void_cells());
     let filled = mask.close_diagonal_contacts().map_err(Failure::Internal)?;
     let loops = smooth_outlines(&mask).map_err(Failure::Internal)?;
     let points: usize = loops.iter().map(|o| o.drawn_points()).sum();
@@ -1125,6 +1127,9 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let mut warnings: Vec<String> = Vec::new();
     if (height_used - height).abs() > 0.03 * height {
         warnings.push(format!("The grid has whole cells in steps of 4 to 16, so the plate is {:.1} mm high instead of {height:.1} mm; more cells follow the height more closely.", height_used));
+    } else if load == LoadCase::Custom && (height_used - height).abs() > 0.01 {
+        // a setup on the top edge (y = height) then sits inside the plate, not on its edge
+        warnings.push(format!("The plate is {height_used:.2} mm high, not {height:.2} mm (whole grid cells): the setup's points on the top edge sit {:.2} mm from it; give y = {height_used:.2} for the top edge, or change cells.", (height_used - height).abs()));
     }
     // only when the cap made it smaller, not for the rounding to whole steps
     if nx < p.cells && (p.cells as f64 * p.cells as f64 * height / width) > limits.max_cells as f64 {
@@ -1186,7 +1191,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             "note": "Linear elastic plane stress on the grid, the force on one node: a rough figure, and a point load makes it larger than a real load spread over a face.",
         },
         "filled_diagonal_cells": filled,
-        "rounding": { "fillet_mm": round_mm, "cells_added": rounded },
+        "rounding": { "fillet_mm": round_mm, "cells_added": rounded.saturating_sub(refilled) },
         "refine": "For a finer, rounder result, run the refine pass: plate_refine (a command-line tool in this repository) with the same values; it solves on the GPU at up to 800 cells across, keeps members at least min_member mm wide, rounds the inside corners (round, mm) and writes a script that builds the body.",
         "dropped_cells": dropped,
         "warnings": warnings,
@@ -1969,6 +1974,16 @@ mod tests {
         assert_eq!(out["force_n"], 3.0);
         assert!(out["design"]["holes"].as_u64().unwrap() >= 1, "the hole stays open: {}", out["design"]);
         assert!(out["estimate"]["load_point_deflection_mm"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn optimise_plate_rounding_never_fills_a_setup_hole() {
+        // the manual's example as tried in SolidCraft on 22 Nov 2026: a 1 mm fillet closed the 3.4 mm screw hole
+        let p = json!({"width_mm": 103.5, "height_mm": 51.75, "thickness_mm": 5.0, "material": "petg-printed", "load_case": "custom",
+            "setup": "fixed=bottom; load=22:51.75:0:-1, 88.5:51.75:0:-1; keep=0:48:103.5:51.75; hole=15.5:6:3.4:1.5",
+            "cells": 104, "iterations": 30, "round_mm": 1.0});
+        let out = run(&mut Fake::default(), "optimise-plate", p).unwrap();
+        assert!(out["design"]["holes"].as_u64().unwrap() >= 1, "the hole stays open: {}", out["design"]);
     }
 
     #[test]

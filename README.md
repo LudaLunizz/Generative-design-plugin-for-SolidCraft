@@ -72,7 +72,7 @@ imperfections buckles somewhat earlier.
 
 Re-run: `python3 docs/showcase/buckle_beam.py beam.stl out/ 0.5` (cell size in mm; same packages).
 
-Version 0.10.1 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`); 0.10.0, 0.9.0 and 0.8.0 the same; 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
+Version 0.10.2 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`); 0.10.1, 0.10.0, 0.9.0 and 0.8.0 the same; 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
 check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
 0.3.x also ran on 0.43.0.
 
@@ -141,7 +141,7 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
 - The force changes the deflection estimate, not the shape: one linear material and one load.
 - **Corner rounding** (`round_mm`, since 0.6): a fillet of that radius where members meet. It
   only adds material (a few per cent), so no member gets thinner; holes narrower than the fillet
-  close. For a finer and rounder result the reply points to the refine pass (`plate_refine`
+  close, except the holes a custom setup asks for (those stay open since 0.10.2). For a finer and rounder result the reply points to the refine pass (`plate_refine`
   below), which runs outside SolidCraft on the GPU.
 
 Allowable stress = yield strength / safety factor, or tensile strength / safety factor for

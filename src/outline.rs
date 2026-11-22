@@ -91,6 +91,22 @@ impl Mask {
         self.count().saturating_sub(before)
     }
 
+    /// Makes these cells (indices i * ny + j) void, density 0 included, so the outline goes round
+    /// them: a hole the user asked for stays a hole after the rounding. Returns how many were solid.
+    pub fn clear(&mut self, cells: &[usize]) -> usize {
+        let mut cleared = 0;
+        for &c in cells {
+            if let Some(s) = self.solid.get_mut(c) {
+                cleared += usize::from(*s);
+                *s = false;
+            }
+            if let Some(d) = self.density.get_mut(c) {
+                *d = 0.0;
+            }
+        }
+        cleared
+    }
+
     pub fn count(&self) -> usize {
         self.solid.iter().filter(|&&s| s).count()
     }
