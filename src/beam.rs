@@ -104,6 +104,8 @@ impl BeamSpec {
             coarse_budget: COARSE_BUDGET,
             pad_rows: self.min_member_cells().max(2),
             custom: Default::default(),
+            mirror_x: false,
+            mirror_y: false,
         };
         p.check()?;
         Ok(p)

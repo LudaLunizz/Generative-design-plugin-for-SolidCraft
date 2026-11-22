@@ -118,6 +118,10 @@ pub struct Problem {
     pub pad_rows: usize,
     /// Used with [`LoadCase::Custom`]; its kept and empty cells apply with any load case.
     pub custom: Custom,
+    /// Symmetry planes the design must keep, whatever the loads: across the middle of the width
+    /// (left-right mirror) and of the height (top-bottom). Kept and empty cells are not mirrored.
+    pub mirror_x: bool,
+    pub mirror_y: bool,
 }
 
 pub const MAX_ELEMENTS: usize = 250_000;
@@ -198,6 +202,30 @@ impl Problem {
     fn nodes_y(&self) -> usize {
         self.ny + 1
     }
+    /// Averages `v` (one value per cell) over each cell's mirror images, so an update made from it
+    /// is symmetric. Does nothing without a symmetry plane.
+    pub fn symmetrise(&self, v: &mut [f64]) {
+        if !(self.mirror_x || self.mirror_y) || v.len() != self.nx * self.ny {
+            return;
+        }
+        let (nx, ny) = (self.nx, self.ny);
+        let copy = v.to_vec();
+        let at = |i: usize, j: usize| copy.get(i * ny + j).copied().unwrap_or(0.0);
+        for i in 0..nx {
+            for j in 0..ny {
+                let (mi, mj) = (nx - 1 - i, ny - 1 - j);
+                let mean = match (self.mirror_x, self.mirror_y) {
+                    (true, true) => 0.25 * (at(i, j) + at(mi, j) + at(i, mj) + at(mi, mj)),
+                    (true, false) => 0.5 * (at(i, j) + at(mi, j)),
+                    _ => 0.5 * (at(i, j) + at(i, mj)),
+                };
+                if let Some(slot) = v.get_mut(i * ny + j) {
+                    *slot = mean;
+                }
+            }
+        }
+    }
+
     pub fn ndof(&self) -> usize {
         2 * (self.nx + 1) * (self.ny + 1)
     }
@@ -263,6 +291,80 @@ impl Problem {
             }
         }
         (fixed, f)
+    }
+}
+
+/// Von Mises stress at the centre of every cell for Young's modulus 1, unit thickness and unit
+/// cells, from the node movements `u` of [`analyse`] with that modulus. Multiply by
+/// (force scale) / (thickness x cell size) for MPa; cells with `solid` false read 0.
+pub fn cell_von_mises(p: &Problem, u: &[f64], solid: &[bool]) -> Vec<f64> {
+    let c = 1.0 / (1.0 - p.nu * p.nu);
+    // B at the centre of the unit square, nodes counter-clockwise from bottom-left (as element_stiffness)
+    let (dx, dy) = ([-0.5, 0.5, 0.5, -0.5], [-0.5, -0.5, 0.5, 0.5]);
+    let mut out = vec![0.0; p.nx * p.ny];
+    for ex in 0..p.nx {
+        for ey in 0..p.ny {
+            let e = ex * p.ny + ey;
+            if !solid.get(e).copied().unwrap_or(false) {
+                continue;
+            }
+            let dofs = cell_dofs(p.ny, ex, ey);
+            let (mut exx, mut eyy, mut gxy) = (0.0, 0.0, 0.0);
+            for n in 0..4 {
+                let ux = dofs.get(2 * n).and_then(|d| u.get(*d)).copied().unwrap_or(0.0);
+                let uy = dofs.get(2 * n + 1).and_then(|d| u.get(*d)).copied().unwrap_or(0.0);
+                let (bx, by) = (dx.get(n).copied().unwrap_or(0.0), dy.get(n).copied().unwrap_or(0.0));
+                exx += bx * ux;
+                eyy += by * uy;
+                gxy += by * ux + bx * uy;
+            }
+            let sx = c * (exx + p.nu * eyy);
+            let sy = c * (p.nu * exx + eyy);
+            let txy = c * (1.0 - p.nu) / 2.0 * gxy;
+            if let Some(slot) = out.get_mut(e) {
+                *slot = (sx * sx - sx * sy + sy * sy + 3.0 * txy * txy).max(0.0).sqrt();
+            }
+        }
+    }
+    out
+}
+
+impl Problem {
+    /// Cells within two cells of a point load or a point support, where a grid stress grows with
+    /// every refinement and means nothing: a node with force, or a held node with no held
+    /// neighbour (a held edge or ring is a real support and is not marked).
+    pub fn singular_cells(&self) -> Vec<bool> {
+        let (fixed, f) = self.supports_and_load();
+        let n = self.nodes_y();
+        let held = |i: i64, j: i64| -> bool {
+            i >= 0 && j >= 0 && i <= self.nx as i64 && j <= self.ny as i64 && {
+                let k = 2 * (i as usize * n + j as usize);
+                fixed.get(k).copied().unwrap_or(false) || fixed.get(k + 1).copied().unwrap_or(false)
+            }
+        };
+        let mut out = vec![false; self.nx * self.ny];
+        for i in 0..=self.nx as i64 {
+            for j in 0..=self.ny as i64 {
+                let k = 2 * (i as usize * n + j as usize);
+                let loaded = f.get(k).copied().unwrap_or(0.0) != 0.0 || f.get(k + 1).copied().unwrap_or(0.0) != 0.0;
+                let point_support = held(i, j) && (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).filter(|&(a, b)| (a, b) != (0, 0) && held(i + a, j + b)).count() == 0;
+                if !(loaded || point_support) {
+                    continue;
+                }
+                // cells whose centre is within 2.5 cells of the node
+                for ci in (i - 3).max(0)..(i + 3).min(self.nx as i64) {
+                    for cj in (j - 3).max(0)..(j + 3).min(self.ny as i64) {
+                        let (ddx, ddy) = (ci as f64 + 0.5 - i as f64, cj as f64 + 0.5 - j as f64);
+                        if ddx * ddx + ddy * ddy <= 2.5 * 2.5
+                            && let Some(slot) = out.get_mut(ci as usize * self.ny + cj as usize)
+                        {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -544,7 +646,8 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
     let mut history = Vec::new();
     let mut converged = false;
     let mut cancelled = false;
-    let dv = filter.backward(&vec![1.0; n]);
+    let mut dv = filter.backward(&vec![1.0; n]);
+    p.symmetrise(&mut dv);
     // With void or passive cells the filtered volume of the free cells is still linear in x
     // while there is no projection: sum over free cells of (H x)_i / Hs_i plus the passive count.
     let mut free = vec![1.0; n];
@@ -553,7 +656,13 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
             *v = 0.0;
         }
     }
-    let dv_free = if general { filter.backward(&free) } else { Vec::new() };
+    let dv_free = if general {
+        let mut d = filter.backward(&free);
+        p.symmetrise(&mut d);
+        d
+    } else {
+        Vec::new()
+    };
     let n_passive = passive.len() as f64;
     // The volume multiplier of the last iteration: the next bisection starts around it.
     let mut lam_prev: Option<f64> = None;
@@ -615,7 +724,13 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
                 *v = 0.0;
             }
         }
-        dv_it = if sharp { filter.backward(&drho) } else { Vec::new() };
+        dv_it = if sharp {
+            let mut d = filter.backward(&drho);
+            p.symmetrise(&mut d);
+            d
+        } else {
+            Vec::new()
+        };
         let mut modulus: Vec<f64> = rho.iter().map(|d| EMIN + d.powf(penal) * (E0 - EMIN)).collect();
         // A large void area at 1e-9 makes the solve very ill-conditioned (minutes per design);
         // a stiffer void, still a million times softer than the part, solves in a few steps.
@@ -648,7 +763,9 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         }
         let tu = clock();
         phases.sensitivity_s += tu - ts;
-        let dc = filter.backward(&dc);
+        let mut dc = filter.backward(&dc);
+        // symmetric sensitivities and volume weights give a symmetric update of a symmetric design
+        p.symmetrise(&mut dc);
         // Optimality criteria with bisection on the volume multiplier.
         let mv = 0.2;
         let target = p.volfrac * n_active as f64;
@@ -859,6 +976,8 @@ mod tests {
             coarse_budget: 0,
             pad_rows: 0,
             custom: Custom::default(),
+            mirror_x: false,
+            mirror_y: false,
         }
     }
 
@@ -958,6 +1077,41 @@ mod tests {
         assert_eq!(p.passive_cells().len(), 4 * 3);
         let q = Problem { load: LoadCase::TipPad(4), ..beam(40, 12) };
         assert_eq!(q.passive_cells().len(), 4 * 2, "default is two rows");
+    }
+
+    #[test]
+    fn cell_stress_matches_beam_theory() {
+        // full cantilever, L/h = 5, unit load at the tip: bending stress M y / I at mid-span
+        let p = Problem { cg_tol: 1e-10, ..beam(80, 16) };
+        let a = analyse(&p, &vec![1.0; 80 * 16], None);
+        let vm = cell_von_mises(&p, &a.u, &vec![true; 80 * 16]);
+        let expected = 40.0 * 7.5 * 12.0 / 16f64.powi(3); // outer cell centre, y = 7.5 from the axis
+        let got = vm[40 * 16 + 15];
+        assert!((got / expected - 1.0).abs() < 0.03, "{got} vs {expected}");
+        let near = p.singular_cells();
+        assert!(near[79 * 16 + 8], "the load point is marked");
+        assert!(!near[0], "a held edge is a real support, not a point");
+        assert!(!near[40 * 16 + 15]);
+    }
+
+    #[test]
+    fn symmetry_planes_hold_under_an_unsymmetric_load() {
+        // the cantilever is loaded at the right only: a left-right plane forces a mirrored design anyway
+        for (mx, my) in [(true, false), (false, true), (true, true)] {
+            let p = Problem { max_iterations: 15, mirror_x: mx, mirror_y: my, ..beam(32, 16) };
+            let d = optimise(&p, |_, _| true).density;
+            for i in 0..32 {
+                for j in 0..16 {
+                    let v = d[i * 16 + j];
+                    if mx {
+                        assert!((v - d[(31 - i) * 16 + j]).abs() < 1e-9, "left-right at {i},{j}");
+                    }
+                    if my {
+                        assert!((v - d[i * 16 + 15 - j]).abs() < 1e-9, "top-bottom at {i},{j}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

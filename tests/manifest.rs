@@ -23,7 +23,8 @@ fn material_dropdown_matches_the_library() {
 #[test]
 fn manifest_fits_solidcraft_rules() {
     let (m, len) = manifest();
-    assert!(len <= 16 * 1024);
+    // SolidCraft 0.45.0 and later accept 64 KiB (16 KiB before)
+    assert!(len <= 64 * 1024);
     assert_eq!(m["id"], "gen-design-engine");
     assert_eq!(m["version"], env!("CARGO_PKG_VERSION"), "plugin.json version must equal Cargo.toml's");
     assert!(m["description"].as_str().unwrap().chars().count() <= 240);

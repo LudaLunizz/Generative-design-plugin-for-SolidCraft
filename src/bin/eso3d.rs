@@ -430,6 +430,10 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = sub(a, b);
+    dot(d, d).sqrt()
+}
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
@@ -690,12 +694,8 @@ fn sweep_script(bars: &[Bar], frame: &[([f64; 2], [f64; 2], f64)], plate: Option
     }
     join(&mut c, "solid.box", json!({"length": round(pad.1[0] - pad.0[0]), "width": round(pad.1[1] - pad.0[1]), "height": round(pad.1[2] - pad.0[2]), "corner": pt(pad.0), "name": "Tip pad"}));
     for (i, b) in bars.iter().enumerate() {
-        // at most 60 fit points along the line (the spline is smooth between them)
-        let step = b.pts.len().div_ceil(60).max(1);
-        let mut fit: Vec<[f64; 3]> = b.pts.iter().step_by(step).map(|p| pt(*p)).collect();
-        if let Some(last) = b.pts.last().map(|p| pt(*p)) && fit.last() != Some(&last) {
-            fit.push(last);
-        }
+        let rmax = b.r.iter().copied().fold(0.0, f64::max);
+        let fit: Vec<[f64; 3]> = spline_points(&b.pts, rmax).into_iter().map(pt).collect();
         let (a0, a1) = (b.pts[0], b.pts[1.min(b.pts.len() - 1)]);
         let t = sub(a1, a0);
         let t = { let l = dot(t, t).sqrt().max(1e-12); [t[0] / l, t[1] / l, t[2] / l] };
@@ -724,6 +724,27 @@ fn sweep_script(bars: &[Bar], frame: &[([f64; 2], [f64; 2], f64)], plate: Option
         c.push(json!({"command": "solid.hole", "params": {"position": [round(xb), round(*y), round(*z)], "direction": [-1.0, 0.0, 0.0], "diameter": round(2.0 * r[0]), "type": "countersink", "cs_diameter": round(2.0 * r[1]), "cs_angle": 90.0, "name": format!("Screw hole {k}")}}));
     }
     json!({"commands": c})
+}
+
+/// Fit points for a bar's sweep path: both ends and the points at least 4 bar radii (straight
+/// line) from the last one kept, at most about 60. Closer points make SolidCraft's sweep fail with
+/// "control net doubles back" (run 13c: 42 points, 4.35 mm radius). Measured on run 13c: this rule
+/// builds all 13 bars as one closed body of 69.9 cm3; 4.5 radii along the path, with the last kept
+/// point dropped near the end, lost bends and the join of bar 6 failed.
+fn spline_points(pts: &[[f64; 3]], radius: f64) -> Vec<[f64; 3]> {
+    let length: f64 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
+    let gap = (4.0 * radius).max(length / 60.0);
+    let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else { return Vec::new() };
+    let mut fit = vec![first];
+    for p in pts.iter().skip(1).take(pts.len().saturating_sub(2)) {
+        if fit.last().is_some_and(|k| dist(*k, *p) >= gap) {
+            fit.push(*p);
+        }
+    }
+    if pts.len() > 1 {
+        fit.push(last);
+    }
+    fit
 }
 
 /// Buckling of each bar: (axial force N, negative = compression; Euler load N; safety factor), worst case.
@@ -2131,6 +2152,21 @@ mod tests {
         assert!(sweeps[0]["params"].get("scale").is_none() && (sweeps[1]["params"]["scale"].as_f64().unwrap() - 0.75).abs() < 1e-9, "taper by scale");
         // a copy to try by hand: solidcraft-cli run <tmp>/eso3d-sweep-test.json --save x.sc
         std::fs::write(std::env::temp_dir().join("eso3d-sweep-test.json"), serde_json::to_string_pretty(&s).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn sweep_points_stay_apart_and_keep_the_ends() {
+        // run 13c's bar 0: 42 unevenly spaced points along a 120 mm bend, radius 4.35
+        let pts: Vec<[f64; 3]> = (0..42).map(|k| { let t = (k as f64 / 41.0).powf(1.3); [120.0 * t, 20.0 * (3.0 * t).sin(), 0.0] }).collect();
+        let fit = spline_points(&pts, 4.35);
+        assert_eq!((fit[0], *fit.last().unwrap()), (pts[0], pts[41]));
+        assert!(fit.len() >= 4 && fit.len() < 42, "{}", fit.len());
+        // every kept point (not the end) is at least 4 radii from the one before
+        for w in fit[..fit.len() - 1].windows(2) {
+            assert!(dist(w[0], w[1]) >= 4.0 * 4.35 - 1e-9, "{:?} -> {:?}", w[0], w[1]);
+        }
+        // a bar shorter than the gap keeps just its ends
+        assert_eq!(spline_points(&[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], 4.0).len(), 2);
     }
 
     #[test]

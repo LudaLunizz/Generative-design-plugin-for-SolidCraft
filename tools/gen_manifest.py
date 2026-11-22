@@ -78,7 +78,13 @@ manifest = {
                               "description": "Fillet radius where members meet (0 = none); adds a little material, never thins a member"},
                  "name": {"type": "string", "title": "Body name", "default": "Optimised plate"},
                  "setup": {"type": "string", "title": "Setup", "default": "",
-                           "description": "Custom only, mm from the lower-left corner: fixed=bottom,left; load=x:y:fx:fy (N); keep=x0:y0:x1:y1; hole=x:y:d:ring"}}}},
+                           "description": "Custom only, mm from the lower-left corner: fixed=bottom,left; load=x:y:fx:fy (N); keep=x0:y0:x1:y1; hole=x:y:d:ring"},
+                 "symmetry": {"type": "string", "title": "Symmetry", "default": "none", "oneOf": [
+                     {"const": "none", "title": "None"}, {"const": "left-right", "title": "Left-right mirror"},
+                     {"const": "top-bottom", "title": "Top-bottom mirror"}, {"const": "both", "title": "Both"}],
+                              "description": "The shape stays mirrored whatever the loads"},
+                 "safety_factor": {"type": "number", "title": "Safety factor needed", "default": 2.0, "minimum": 1.0, "maximum": 10.0,
+                                   "description": "The result's strength estimate is checked against yield (or tensile) / this"}}}},
             {"name": "bar-bracket", "effect": "edit",
              "input_schema": {"type": "object", "properties": {
                  "reach_mm": {"type": "number", "title": "Reach", "unit": "mm", "default": 150, "minimum": 20, "maximum": 5000,
@@ -129,8 +135,8 @@ manifest = {
         "limits": {"fuel": 100000000000, "memory_mib": 64, "deadline_ms": 30000},
     },
 }
-# One line per entry (compact) keeps the file readable and well under SolidCraft's 16 KiB cap;
-# the material dropdown is repeated in three entries.
+# One line per entry (compact) keeps the file readable and under SolidCraft's manifest cap (64 KiB since
+# 0.45.0, 16 KiB before); the material dropdown is repeated in several entries.
 entries = manifest["runtime"]["entries"]
 manifest["runtime"]["entries"] = [f"@@{k}@@" for k in range(len(entries))]
 text = json.dumps(manifest, indent=2, ensure_ascii=False)
@@ -139,8 +145,8 @@ for k, e in enumerate(entries):
 text += "\n"
 manifest["runtime"]["entries"] = entries
 json.loads(text)  # must still be valid JSON
-if len(text.encode()) > 16 * 1024:
-    sys.exit("plugin.json would exceed SolidCraft's 16 KiB manifest cap")
+if len(text.encode()) > 64 * 1024:
+    sys.exit("plugin.json would exceed SolidCraft's 64 KiB manifest cap")
 if len(manifest["description"]) > 240:
     sys.exit("description over 240 characters")
 (ROOT / "plugin.json").write_text(text, encoding="utf-8")
