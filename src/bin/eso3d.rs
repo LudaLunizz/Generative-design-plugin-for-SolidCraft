@@ -979,10 +979,13 @@ fn smin(a: f64, b: f64, k: f64) -> f64 {
 
 /// The bar design as a closed mesh: the bars, the kept plate and pad as boxes around their voxels, joined with
 /// fillets of `blend` mm, wall and tip faces flat, screw holes cut; marching tetrahedra on a `res` mm grid.
+/// Mesh nodes the bar mesher may use (8 bytes each): about 2 GB of field.
+const MAX_BAR_NODES: usize = 250_000_000;
+
 #[allow(clippy::too_many_arguments)]
 /// `strip` > 0: the wall plate is a frame instead of the full box: pads round the screws and the bar roots,
 /// strips `strip` mm wide from every bar root to its nearest screw and from screw to screw, `xb` thick.
-fn bar_mesh(grid: &Grid, keep: &[bool], bars: &[Bar], blend: f64, res: f64, holes: &[[f64; 2]], r: [f64; 2], xb: f64, strip: f64) -> Vec<[[f64; 3]; 3]> {
+fn bar_mesh(grid: &Grid, keep: &[bool], bars: &[Bar], blend: f64, res: f64, holes: &[[f64; 2]], r: [f64; 2], xb: f64, strip: f64) -> Result<Vec<[[f64; 3]; 3]>, String> {
     let reach = grid.n[0] as f64 * grid.h;
     let boxes: Vec<([f64; 3], [f64; 3])> = [false, true].iter().filter_map(|tip| {
         let cells: Vec<usize> = (0..grid.cells()).filter(|c| keep[*c] && (grid.cell_centre(*c)[0] > 0.5 * reach) == *tip).collect();
@@ -1024,6 +1027,9 @@ fn bar_mesh(grid: &Grid, keep: &[bool], bars: &[Bar], blend: f64, res: f64, hole
     let lo = [-1.5 * res, grid.origin[1] - pad, grid.origin[2] - pad];
     let hi = [reach + 1.5 * res, grid.origin[1] + grid.n[1] as f64 * grid.h + pad, grid.origin[2] + grid.n[2] as f64 * grid.h + pad];
     let fd = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / res).ceil() as usize + 1);
+    if fd.iter().try_fold(1usize, |acc, v| acc.checked_mul(*v)).is_none_or(|n| n > MAX_BAR_NODES) {
+        return Err(format!("the bar mesh would need {}x{}x{} nodes (at most {MAX_BAR_NODES}); use a larger bar_res=", fd[0], fd[1], fd[2]));
+    }
     let pos = |a: usize, b: usize, c: usize| [lo[0] + a as f64 * res, lo[1] + b as f64 * res, lo[2] + c as f64 * res];
     let mut field = vec![0.0; fd[0] * fd[1] * fd[2]];
     for a in 0..fd[0] {
@@ -1038,7 +1044,7 @@ fn bar_mesh(grid: &Grid, keep: &[bool], bars: &[Bar], blend: f64, res: f64, hole
     }
     let mut tris = march(&field, fd, &pos, 0.0);
     finish(&mut tris, holes, r, xb);
-    tris
+    Ok(tris)
 }
 
 // ---- Stress colours: the mesh coloured by the stress in the material under it ----
@@ -1504,6 +1510,7 @@ fn run() -> Result<(), String> {
         }
         for c in an.cases.iter_mut().filter(|c| c.name == "constant") {
             c.vm.iter_mut().for_each(|v| *v /= ks);
+            c.stress.iter_mut().flatten().for_each(|v| *v /= ks); // orientations() recomputes from it
             (c.max_vm, c.max_vm_away, c.p99_vm, c.max_disp) = (c.max_vm / ks, c.max_vm_away / ks, c.p99_vm / ks, c.max_disp / km);
         }
         an
@@ -1524,7 +1531,7 @@ fn run() -> Result<(), String> {
             print!("{}", creep_line(ks, km));
         }
         let (pos, tri) = read_stl(&std::fs::read(file).map_err(|e| format!("{file}: {e}"))?)?;
-        let (g, sol, fin) = analyse_mesh(&pos, &tri, &fixed, false)?;
+        let (g, sol, fin) = analyse_mesh(&pos, &tri, &wall_face, false)?;
         let cells = sol.iter().filter(|v| **v).count();
         eprintln!("{file}: {}x{}x{} voxels of {cv} mm, {cells} cells = {:.1} cm3", g.n[0], g.n[1], g.n[2], cells as f64 * cv.powi(3) / 1000.0);
         {
@@ -1606,7 +1613,10 @@ fn run() -> Result<(), String> {
             solid = prev;
             break format!("stopped: round {round} did not converge, kept the one before");
         }
-        if found < sf && round > 0 {
+        if found < sf && round == 0 {
+            return Err(format!("round 0: the starting block already has SF {found:.1} < {sf}; nothing can be removed (a larger base_y/base_z, a stronger material or a lower sf=)"));
+        }
+        if found < sf {
             solid = prev;
             break format!("stopped: this round had SF {found:.1} < {sf}, kept the one before");
         }
@@ -1722,7 +1732,7 @@ fn run() -> Result<(), String> {
         };
         let hold = o.get("hold").map_or(if strip > 0.0 { "screws" } else { "wall" }, String::as_str);
         let fixed_bars = match hold {
-            "wall" => Region::Side { axis: 0, max: false, depth: 0.5 * h }, // as the earlier runs
+            "wall" => Region::Side { axis: 0, max: false, depth: 0.5 * cv }, // the check voxel: 0.5 * h held more than one node layer when h > cv
             // the material each screw clamps: round its axis out to the countersink plus 1.5 mm, through the plate
             "screws" | "contact" if !holes.is_empty() => Region::Union(holes.iter().map(|[y, z]| Region::Cylinder { point: [0.0, *y, *z], dir: [1.0, 0.0, 0.0], r: sr + 1.5, len: xb }).collect()),
             _ => return Err("hold: wall, screws or contact (both need holes=)".into()),
@@ -1735,7 +1745,7 @@ fn run() -> Result<(), String> {
         // no round passing: keep the closest one (highest weakest SF), not simply the last
         let (mut best, mut closest): (Option<State>, Option<(f64, State)>) = (None, None);
         loop {
-            let tris = bar_mesh(&grid, &keep, &list, blend, res, &holes, [hr, sr], xb, strip);
+            let tris = bar_mesh(&grid, &keep, &list, blend, res, &holes, [hr, sr], xb, strip)?;
             let (pos, tri) = index(&tris);
             let (g, sol, an) = analyse_mesh(&pos, &tri, &fixed_bars, hold == "contact")?;
             let solved = solver_ok(&an, &format!("bars round {round}"));
@@ -1777,6 +1787,13 @@ fn run() -> Result<(), String> {
             let sf_of = |v: f64| strength / v.max(1e-12);
             let sfs: Vec<String> = an.cases.iter().map(|k| format!("{} SF {:.1}, tip {:.2} mm", k.name, sf_of(k.max_vm_away), k.max_disp)).collect();
             let weak = (0..list.len()).filter(|i| sf_of(peak[*i]) < sf || buck[*i].2 < sf).count();
+            // a bar (or the plate) with no measured cell reads as SF infinity: it was not checked, so it cannot pass
+            let unmeasured: Vec<usize> = (0..list.len()).filter(|i| peak[*i].is_nan() || peak[*i] <= 0.0).collect();
+            let plate_unmeasured = plate_peak.is_nan() || plate_peak <= 0.0;
+            if !unmeasured.is_empty() || plate_unmeasured {
+                eprintln!("  bars round {round}: no stress measured on {}{}; this round cannot pass (a smaller check_voxel= gives more cells away from the screws and the wall)", if unmeasured.is_empty() { String::new() } else { format!("bar(s) {unmeasured:?}") }, if plate_unmeasured { if unmeasured.is_empty() { "the plate" } else { " and the plate" } } else { "" });
+            }
+            let measured = unmeasured.is_empty() && !plate_unmeasured;
             // well above: the worst point (whole bar), or any point (tapered) with room to get thinner
             let slack = (0..list.len()).filter(|i| {
                 let b = &list[*i];
@@ -1794,7 +1811,8 @@ fn run() -> Result<(), String> {
             // the frame's strips are sized too: plate bending stress goes with 1 / width
             let plate_sf = sf_of(plate_peak);
             let plate_off = strip > 0.0 && (plate_sf < sf || (two_way && plate_sf > 1.3 * sf && strip > 8.0));
-            let stop = round >= rounds || (weak == 0 && !plate_off && (!two_way || slack == 0));
+            // an unconverged (or unmeasured) round never ends the sizing early
+            let stop = round >= rounds || (solved && measured && weak == 0 && !plate_off && (!two_way || slack == 0));
             // strips change at most -10 % / +20 % per round: bigger steps made run 13b swing
             let next_strip = if plate_off { (strip * (1.1 * sf / plate_sf).clamp(0.9, 1.2)).clamp(8.0, 40.0) } else { strip };
             // buckling: Euler load goes with d^4, so a bar below sf grows by (sf / SF)^1/4, and no bar is thinned below that
@@ -1802,10 +1820,10 @@ fn run() -> Result<(), String> {
                 let floor = if bk.2.is_finite() { (sf / bk.2).powf(0.25).min(1.5) } else { 0.0 };
                 resize(b, st, sf, strength, two_way, taper, r_min).iter().zip(&b.r).map(|(n, r)| n.max(r * floor)).collect()
             }).collect();
-            let w = if solved { weakest(&peak, &buck, plate_peak, strength) } else { 0.0 };
+            let w = if solved && measured { weakest(&peak, &buck, plate_peak, strength) } else { 0.0 };
             let state = (tris, pos, tri, g, an, peak, plate_peak, list.clone(), round, strip, buck);
             // a round whose solve did not converge (or whose wall contact did not settle) never counts as passing
-            if solved && weak == 0 && sf_of(plate_peak) >= sf && best.as_ref().is_none_or(|b| vol < volume(&b.0)) {
+            if solved && measured && weak == 0 && sf_of(plate_peak) >= sf && best.as_ref().is_none_or(|b| vol < volume(&b.0)) {
                 best = Some(state);
             } else if closest.as_ref().is_none_or(|(c, _)| w > *c) {
                 closest = Some((w, state));
@@ -1956,12 +1974,12 @@ mod tests {
         let g = Grid { origin: [0.0, -10.0, -10.0], h: 1.0, n: [10, 20, 20] };
         let keep = vec![false; g.cells()];
         let caps = plate_frame(&[], &[[0.0, 6.0], [0.0, -6.0]], [1.0, 2.0], 3.0, 4.0);
-        let tris = bar_mesh(&g, &keep, &[], 0.0, 0.25, &[[0.0, 6.0], [0.0, -6.0]], [1.0, 2.0], 3.0, 4.0);
+        let tris = bar_mesh(&g, &keep, &[], 0.0, 0.25, &[[0.0, 6.0], [0.0, -6.0]], [1.0, 2.0], 3.0, 4.0).unwrap();
         assert!(tris.iter().flatten().all(|p| p[0] >= -1e-9 && p[0] <= 3.0 + 1e-9), "plate stays between x 0 and 3");
         let area = 12.0 * 4.0 + 2.0 * std::f64::consts::PI * 36.0; // spine 12 x 4 + two pads of radius 6, less overlap
         assert!(caps.len() == 3 && volume(&tris) < 3.0 * area && volume(&tris) > 0.5 * 3.0 * area, "{}", volume(&tris));
         // strips wider than the grid's own margin: the mesh must still be closed
-        let wide = bar_mesh(&g, &keep, &[], 0.0, 0.25, &[[0.0, 9.0], [0.0, -9.0]], [1.0, 2.0], 3.0, 16.0);
+        let wide = bar_mesh(&g, &keep, &[], 0.0, 0.25, &[[0.0, 9.0], [0.0, -9.0]], [1.0, 2.0], 3.0, 16.0).unwrap();
         let (_, tri) = index(&wide);
         let edges: std::collections::HashSet<(u32, u32)> = tri.iter().flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).collect();
         assert!(edges.iter().all(|(a, b)| edges.contains(&(*b, *a))), "the wide frame has an open edge");
@@ -2042,7 +2060,7 @@ mod tests {
         assert!(ends.iter().any(|x| *x < 2.0) && ends.iter().any(|x| *x > 18.0), "runs into plate and pad: {:?}", b.pts);
         assert!(b.pts.iter().all(|p| p[1].abs() < 1.01 && p[2].abs() < 1.01), "on the arm's axis: {:?}", b.pts);
         // the mesh holds the plate, the pad and the bar
-        let tris = bar_mesh(&g, &keep, &list, 0.0, 0.25, &[], [HOLE_R, SINK_R], 0.0, 0.0);
+        let tris = bar_mesh(&g, &keep, &list, 0.0, 0.25, &[], [HOLE_R, SINK_R], 0.0, 0.0).unwrap();
         let want = 2.0 * 2.0 * 6.0 * 6.0 + std::f64::consts::PI * b.r[0] * b.r[0] * 16.0;
         assert!((volume(&tris) - want).abs() < 0.05 * want, "{} against {want}", volume(&tris));
         let (pos, tri) = index(&tris);

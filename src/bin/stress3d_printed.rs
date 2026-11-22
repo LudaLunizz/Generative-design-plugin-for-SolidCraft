@@ -73,6 +73,9 @@ fn run() -> Result<(), String> {
     if cases.is_empty() && !mass_only {
         return Err("give at least one --case".into());
     }
+    if cases.iter().enumerate().any(|(i, c)| cases[..i].iter().any(|d| d.name == c.name)) {
+        return Err("--case: every case needs its own name (the heat maps are named after it)".into());
+    }
     if !(0.2..=50.0).contains(&voxel) || !(0.01..=1.0).contains(&infill) {
         return Err("--voxel 0.2 to 50 mm; --infill 0.01 to 1".into());
     }
@@ -86,6 +89,11 @@ fn run() -> Result<(), String> {
         None if mass_only => 0.0, // not used: --mass-only stops before the stress check
         None => return Err(format!("{material} has no across-layer strength in the library: give --z-tensile")),
     };
+    // creep only lowers the across-layer strength: a long-term value above the short-term one would read safer
+    if !mass_only && z_long > z_tensile {
+        eprintln!("--z-long {z_long} MPa is above the short-term {z_tensile} MPa: using {z_tensile}");
+    }
+    let z_long = if mass_only { z_long } else { z_long.min(z_tensile) };
     let fix = fix.unwrap_or_else(|| "zmin".into());
     let (fix_axis, fix_max) = side(&fix)?;
     let pin = pin.unwrap_or_else(|| "x,0,0,1".into());

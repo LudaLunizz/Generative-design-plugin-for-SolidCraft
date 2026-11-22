@@ -54,6 +54,9 @@ fn run() -> Result<(), String> {
     if cases.is_empty() {
         return Err("give at least one --case".into());
     }
+    if cases.iter().enumerate().any(|(i, c)| cases[..i].iter().any(|d| d.name == c.name)) {
+        return Err("--case: every case needs its own name (the heat maps are named after it)".into());
+    }
     if !(0.2..=50.0).contains(&voxel) {
         return Err("--voxel: 0.2 to 50 mm".into());
     }
@@ -90,16 +93,27 @@ fn run() -> Result<(), String> {
     for c in &result.cases {
         // The safety factor uses the peak away from the load and support zones (see the doc).
         let found = if c.max_vm_away > 0.0 { strength / c.max_vm_away } else { f64::INFINITY };
+        // nothing measured away from the load and supports, or an unconverged solve, is not a pass
+        let passes = c.converged && c.max_vm_away > 0.0 && found >= sf;
+        let why = if !c.converged {
+            "  NOT CONVERGED: no verdict"
+        } else if c.max_vm_away.is_nan() || c.max_vm_away <= 0.0 {
+            "  NO CELL away from the load and supports: no verdict (use a smaller --voxel)"
+        } else if found < sf {
+            "  BELOW the needed safety factor"
+        } else {
+            ""
+        };
         println!(
             "{:<8} {:>9.3} {:>10.3} {:>9.3} {:>7.1} {:>10.4} {:>6}  ({:.1}, {:.1}, {:.1}) / ({:.1}, {:.1}, {:.1}){}",
             c.name, c.max_vm, c.max_vm_away, c.p99_vm, found, c.max_disp, c.cg_iterations,
             c.max_vm_away_at[0], c.max_vm_away_at[1], c.max_vm_away_at[2], c.max_vm_at[0], c.max_vm_at[1], c.max_vm_at[2],
-            if found >= sf { "" } else { "  BELOW the needed safety factor" }
+            why
         );
         cases_json.push(json!({
             "name": c.name, "peak_von_mises_mpa": c.max_vm, "peak_at_mm": c.max_vm_at, "peak_away_from_load_and_supports_mpa": c.max_vm_away,
             "peak_away_at_mm": c.max_vm_away_at, "p99_von_mises_mpa": c.p99_vm,
-            "safety_factor": found, "passes": found >= sf, "max_displacement_mm": c.max_disp, "max_displacement_at_mm": c.max_disp_at,
+            "safety_factor": found, "passes": passes, "max_displacement_mm": c.max_disp, "max_displacement_at_mm": c.max_disp_at,
             "cg_iterations": c.cg_iterations, "converged": c.converged,
         }));
         if let Some(dir) = &out {

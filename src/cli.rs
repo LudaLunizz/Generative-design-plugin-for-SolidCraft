@@ -88,8 +88,9 @@ pub fn case(v: &str) -> Result<crate::stress3d::Case, String> {
         [n, f, m] => (*n, numbers(f, 3, "force")?, numbers(m, 3, "moment")?),
         _ => return Err("--case NAME:FX,FY,FZ[:MX,MY,MZ]".into()),
     };
-    if name.is_empty() {
-        return Err("--case: give the case a name".into());
+    // the name becomes part of the heat-map file names
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("--case: give the case a name of letters, digits, - or _".into());
     }
     let three = |v: &[f64]| [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0), v.get(2).copied().unwrap_or(0.0)];
     Ok(crate::stress3d::Case { name: name.to_string(), force: three(&f), moment: three(&m) })
