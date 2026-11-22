@@ -70,13 +70,17 @@ impl BeamSpec {
         }
     }
     fn pad_cells(&self) -> usize {
-        ((self.pad_mm / self.elem).round() as usize).max(1)
+        ((self.pad_mm / self.elem).round() as usize).clamp(1, self.nx().max(1))
     }
     pub fn check(&self) -> Result<(), String> {
-        for (v, n) in [(self.length, "length"), (self.depth, "depth"), (self.tip_depth, "tip_depth"), (self.elem, "elem"), (self.e_mpa, "e_mpa"), (self.yield_mpa, "yield_mpa"), (self.load_n, "load_n"), (self.max_defl_mm, "max_defl_mm")] {
+        for (v, n) in [(self.length, "length"), (self.depth, "depth"), (self.tip_depth, "tip_depth"), (self.elem, "elem"), (self.e_mpa, "e_mpa"), (self.yield_mpa, "yield_mpa"), (self.load_n, "load_n"), (self.max_defl_mm, "max_defl_mm"), (self.pad_mm, "pad_mm"), (self.safety, "safety"), (self.buckling_safety, "buckling_safety"), (self.member_len_mm, "member_len_mm")] {
             if !(v.is_finite() && v > 0.0) {
                 return Err(format!("{n} must be a positive number"));
             }
+        }
+        // a pad past the fixed end would leave no beam under it (the tip sum then reads 0 mm)
+        if self.pad_mm > self.length {
+            return Err("pad_mm: at most the length".into());
         }
         self.problem(0.3, 0.0).map(|_| ())
     }
@@ -481,7 +485,9 @@ pub fn topology(s: &BeamSpec, volfrac: f64) -> Result<(Vec<bool>, bool), String>
     let out = topo2d::optimise(&p, |_, _| true);
     let mut sorted = out.density.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let at = (((1.0 - volfrac) * sorted.len() as f64) as usize).min(sorted.len() - 1);
+    // keep volfrac of the cells the optimiser could use: the taper's void cells are not part of the target
+    let active = sorted.len() - p.void_cells().len();
+    let at = sorted.len().saturating_sub((volfrac * active as f64) as usize).min(sorted.len() - 1);
     let thr = sorted[at].clamp(0.05, 0.5);
     let binary: Vec<f64> = out.density.iter().map(|d| if *d >= thr { 1.0 } else { 0.0 }).collect();
     let (solid, _) = clean(&binary, p.nx, p.ny, s.pad_cells(), s.top_row());
@@ -616,6 +622,17 @@ mod tests {
 
     fn spec() -> BeamSpec {
         BeamSpec { length: 1000.0, depth: 100.0, tip_depth: 100.0, min_member_mm: 0.0, elem: 5.0, e_mpa: 68_900.0, nu: 0.33, density_g_cm3: 2.7, yield_mpa: 276.0, load_n: 100.0, pad_mm: 20.0, safety: 2.0, buckling_safety: 3.0, max_defl_mm: 50.0, rmin_cells: 2.0, iterations: 10, self_weight: false, member_len_mm: 300.0, gpu: false }
+    }
+
+    #[test]
+    fn check_refuses_inputs_that_would_always_pass() {
+        assert!(spec().check().is_ok());
+        let cases: [fn(&mut BeamSpec); 5] = [|s| s.pad_mm = 2000.0, |s| s.safety = 0.0, |s| s.safety = -1.0, |s| s.member_len_mm = 0.0, |s| s.pad_mm = -5.0];
+        for change in cases {
+            let mut s = spec();
+            change(&mut s);
+            assert!(s.check().is_err(), "{s:?}");
+        }
     }
 
     /// A solid bar: tip deflection P L^3 / (3 E I) plus shear, root stress M c / I, and the

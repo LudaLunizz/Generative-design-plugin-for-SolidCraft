@@ -205,6 +205,9 @@ fn apply_material<H: Host>(host: &mut H, library: &Library, mut p: ApplyParams) 
         return Err(Failure::input("bodies", "the design has no bodies"));
     }
     let bodies = if p.bodies.is_empty() {
+        if existing_bodies.len() > MAX_BODIES {
+            return Err(Failure::input("bodies", format!("the design has {} bodies, more than the {MAX_BODIES} one call handles; name the bodies", existing_bodies.len())));
+        }
         existing_bodies
     } else {
         let known: BTreeSet<&String> = existing_bodies.iter().collect();
@@ -218,12 +221,12 @@ fn apply_material<H: Host>(host: &mut H, library: &Library, mut p: ApplyParams) 
     if host.cancelled() {
         return Err(Failure::Cancelled);
     }
-    let created = ensure_material(host, library, material)?;
+    let (created, material_name) = ensure_material(host, library, material)?;
     if host.cancelled() {
         return Err(Failure::Cancelled);
     }
     host.progress(0.8, "Assigning the material");
-    let assigned = host.run("material.assign", &json!({ "bodies": bodies, "material": material.name }))?;
+    let assigned = host.run("material.assign", &json!({ "bodies": bodies, "material": material_name }))?;
     let assigned_bodies = assigned.get("bodies").cloned().unwrap_or(Value::Array(Vec::new()));
     host.log(Level::Info, &format!("{} assigned to {} bodies", material.name, assigned_bodies.as_array().map_or(0, Vec::len)));
     Ok(json!({
@@ -248,7 +251,9 @@ fn body_names<H: Host>(host: &mut H) -> Result<Vec<String>, Failure<H::Error>> {
 
 /// Makes sure the design has `material` with exactly the library's card. Returns whether it was
 /// created now. A design material of the same name with other values is never overwritten.
-fn ensure_material<H: Host>(host: &mut H, library: &Library, material: &Material) -> Result<bool, Failure<H::Error>> {
+/// Makes sure the design has the material; returns whether it was created and the name to assign
+/// (the design's own spelling when it already has it under another case or with spaces).
+fn ensure_material<H: Host>(host: &mut H, library: &Library, material: &Material) -> Result<(bool, String), Failure<H::Error>> {
     let list = host.run("material.list", &json!({}))?;
     let existing = list
         .get("materials")
@@ -257,7 +262,8 @@ fn ensure_material<H: Host>(host: &mut H, library: &Library, material: &Material
     if let Some(existing) = existing {
         if same_material(existing, library, material) {
             host.log(Level::Info, &format!("{} is already in the design", material.name));
-            return Ok(false);
+            let name = existing.get("name").and_then(Value::as_str).unwrap_or(&material.name).to_string();
+            return Ok((false, name));
         }
         return Err(Failure::input(
             "material",
@@ -271,7 +277,7 @@ fn ensure_material<H: Host>(host: &mut H, library: &Library, material: &Material
     host.progress(0.4, "Creating the material");
     host.run("material.create", &params)?;
     host.log(Level::Info, &format!("Created material {}", material.name));
-    Ok(true)
+    Ok((true, material.name.clone()))
 }
 
 /// Whether a `material.list` row carries the same density and card as the library entry.
@@ -596,7 +602,10 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         }
         (entry, "the body's material")
     } else {
-        let entry = library.find(&p.material).ok_or_else(|| Failure::input("material", "not in the library"))?;
+        let entry = library.find(p.material.trim()).ok_or_else(|| {
+            let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
+            Failure::input("material", format!("not in the library; use one of: {}", ids.join(", ")))
+        })?;
         (entry, "chosen for this check")
     };
     let s = material.strengths();
@@ -623,20 +632,23 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     let positions: Vec<crate::stress2d::P3> = mesh
         .get("positions")
         .and_then(Value::as_array)
-        .map(|ps| ps.iter().filter_map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?])).collect())
-        .unwrap_or_default();
+        // all or nothing: a skipped vertex would shift every later index and give a wrong shape without an error
+        .map(|ps| ps.iter().map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?])).collect::<Option<Vec<_>>>())
+        .unwrap_or(Some(Vec::new()))
+        .ok_or_else(|| Failure::input("body", format!("{body}'s mesh has a vertex that is not three numbers")))?;
     let triangles: Vec<[u32; 3]> = mesh
         .get("triangles")
         .and_then(Value::as_array)
         .map(|ts| {
             ts.iter()
-                .filter_map(|t| {
+                .map(|t| {
                     let i = |k: usize| t.get(k)?.as_u64().and_then(|v| u32::try_from(v).ok());
                     Some([i(0)?, i(1)?, i(2)?])
                 })
-                .collect()
+                .collect::<Option<Vec<_>>>()
         })
-        .unwrap_or_default();
+        .unwrap_or(Some(Vec::new()))
+        .ok_or_else(|| Failure::input("body", format!("{body}'s mesh has a triangle that is not three vertex numbers")))?;
     if triangles.len() > MAX_STRESS_TRIANGLES {
         return Err(Failure::input("body", format!("{body}'s mesh has {} triangles, more than the {MAX_STRESS_TRIANGLES} the stress check handles; simplify the body", triangles.len())));
     }
@@ -689,13 +701,29 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     host.progress(1.0, "Done");
 
     let found_sf = if out.max_vm > 0.0 { strength / out.max_vm } else { f64::INFINITY };
-    let passes = found_sf >= sf;
+    // a pass needs a real check: a converged solve, a measured peak, and a force that mostly lies in the plate
+    let total = force.iter().map(|f| f * f).sum::<f64>().sqrt();
+    let through = force.get(out.axes[2]).copied().unwrap_or(0.0).abs();
+    let not_checked = if !out.converged {
+        Some("the solver did not converge".to_string())
+    } else if !(out.max_vm.is_finite() && out.max_vm > 0.0) {
+        Some("no stress was measured".to_string())
+    } else if through > MAX_THROUGH_SHARE * total {
+        Some(format!("{:.0} % of the force points through the plate, which a plane-stress check does not cover", 100.0 * through / total))
+    } else {
+        None
+    };
+    let passes = not_checked.is_none() && found_sf >= sf;
     let axis = |k: usize| ["x", "y", "z"].get(k).copied().unwrap_or("?");
     let plane_name = format!("{}{}", axis(out.axes[0]), axis(out.axes[1]));
     let pt = |v: [f64; 3]| v.map(|c| round(c, 2));
     let verdict = format!(
         "{}: peak {:.1} MPa against {:.0} MPa {} gives a safety factor of {:.2} (needed {:.2})",
-        if passes { "Passes" } else { "Does not pass" },
+        match &not_checked {
+            Some(why) => format!("Not checked ({why})"),
+            None if passes => "Passes".to_string(),
+            None => "Does not pass".to_string(),
+        },
         out.max_vm,
         strength,
         if basis == "yield_strength" { "yield" } else { "tensile strength" },
@@ -739,6 +767,8 @@ pub const MAX_PLATE_CELLS: usize = 30_000;
 /// Triangles stress-check reads from the body's mesh (the reply and the rasteriser must fit the
 /// plugin's memory).
 const MAX_STRESS_TRIANGLES: usize = 200_000;
+/// Share of the force that may point through the plate before stress-check gives no verdict (plane stress ignores it).
+const MAX_THROUGH_SHARE: f64 = 0.05;
 /// Cells x design iterations one call may do: 240 x 120 x 100 uses most of the 1e11 fuel, and 120
 /// iterations at that size run out, so this leaves about a sixth to spare for other shapes.
 pub const MAX_PLATE_WORK: usize = 2_400_000;
@@ -899,7 +929,11 @@ fn plate_grid(width: f64, height: f64, cells: usize, max_cells: usize) -> (usize
     let snap = |v: f64, u: f64| ((u * (v / u).round()) as usize).max(u as usize);
     let rows = height / (width / nx0 as f64);
     let u = unit(rows.max(nx0 as f64));
-    let nx = snap(nx0 as f64, u);
+    let mut nx = snap(nx0 as f64, u);
+    // rounding up can pass the cap: step down a unit until the whole grid fits
+    while nx > u as usize && nx * snap(height / (width / nx as f64), u) > max_cells {
+        nx -= u as usize;
+    }
     let cell = width / nx as f64;
     (nx, snap(height / cell, u), cell)
 }
@@ -946,9 +980,6 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     };
 
     let (nx, ny, cell) = plate_grid(width, height, p.cells, limits.max_cells);
-    if nx < 8 {
-        return Err(Failure::input("height_mm", "too tall and narrow for the grid: keep the height under about 150 times the width"));
-    }
     if height / cell < 3.5 {
         return Err(Failure::input("height_mm", "too thin for the grid: the plate needs at least 4 cells across its height (raise cells, or make it taller)"));
     }
@@ -1056,7 +1087,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         return Err(Failure::Cancelled);
     }
     // The edits: material, sketch, extrude, assign. One transaction (undo step).
-    let created_material = ensure_material(host, library, material)?;
+    let (created_material, material_name) = ensure_material(host, library, material)?;
     host.progress(0.85, "Drawing the outline");
     host.run("sketch.create", &json!({ "plane": "XY", "name": format!("{name} outline") }))?;
     for outline in &loops {
@@ -1088,14 +1119,15 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| Failure::Internal("the extrude made no body".into()))?;
-    host.run("material.assign", &json!({ "bodies": [body], "material": material.name }))?;
+    host.run("material.assign", &json!({ "bodies": [body], "material": material_name }))?;
     host.progress(1.0, "Done");
 
     let mut warnings: Vec<String> = Vec::new();
     if (height_used - height).abs() > 0.03 * height {
-        warnings.push(format!("The grid has whole cells in steps of 4, so the plate is {:.1} mm high instead of {height:.1} mm; more cells follow the height more closely.", height_used));
+        warnings.push(format!("The grid has whole cells in steps of 4 to 16, so the plate is {:.1} mm high instead of {height:.1} mm; more cells follow the height more closely.", height_used));
     }
-    if nx < p.cells {
+    // only when the cap made it smaller, not for the rounding to whole steps
+    if nx < p.cells && (p.cells as f64 * p.cells as f64 * height / width) > limits.max_cells as f64 {
         warnings.push(format!("Used {nx} cells across (not {}) so that the grid stays at {} cells.", p.cells, limits.max_cells));
     }
     if !out.converged {
@@ -1158,7 +1190,11 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         "refine": "For a finer, rounder result, run the refine pass: plate_refine (a command-line tool in this repository) with the same values; it solves on the GPU at up to 800 cells across, keeps members at least min_member mm wide, rounds the inside corners (round, mm) and writes a script that builds the body.",
         "dropped_cells": dropped,
         "warnings": warnings,
-        "next": "This is stiffness-optimised only: strength, stress concentrations and buckling are NOT checked. Run stress-check on the new body (fixed: -x, and the load face) before relying on it.",
+        "next": format!("This is stiffness-optimised only: strength, stress concentrations and buckling are NOT checked. {}", match load {
+            LoadCase::Mbb => "The half beam stands on a symmetry plane and a roller, which stress-check holds rigidly: mirror it to the full beam and run stress-check on that, held at its two supports, before relying on it.",
+            LoadCase::Custom => "Run stress-check on the new body, held where the setup holds it and loaded where it is loaded, before relying on it.",
+            _ => "Run stress-check on the new body (fixed: -x, and the load face) before relying on it.",
+        }),
         "method": "2D SIMP topology optimisation (density filter, optimality criteria, multigrid solver) of a plate of one thickness; cells above 0.5 density are material; only what is joined to the fixed edge is kept; where round_mm is set, the inside corners get fillets of that radius (a morphological closing, which only adds material); the cell boundary is smoothed (Taubin's method, the plate's own edges kept straight) and drawn as sketch splines, with straight lines along the plate's edges, then extruded. A design aid, not a certified analysis.",
     }))
 }
@@ -1230,6 +1266,11 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     let sf = check_safety_factor(p.safety_factor)?;
     let hole = in_range("hole_mm", p.hole_mm, 0.5, 50.0)?;
     let sink = in_range("sink_mm", p.sink_mm, hole, 100.0)?;
+    // a 90 degree countersink is (sink - hole) / 2 deep: deeper than the plate, the head cannot sit flush
+    let sink_depth = 0.5 * (sink - hole);
+    if p.plate_thickness_mm.is_finite() && sink_depth >= p.plate_thickness_mm {
+        return Err(Failure::input("sink_mm", format!("the countersink is {sink_depth:.2} mm deep, not less than the {} mm plate: a smaller sink_mm or a thicker plate", p.plate_thickness_mm)));
+    }
     if down + side <= 0.0 {
         return Err(Failure::input("force_down_n", "give a down or a side force"));
     }
@@ -1305,7 +1346,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     }
 
     // The edits, one transaction: material, plate, pad, bars, joints, holes, assign.
-    let created_material = ensure_material(host, library, material)?;
+    let (created_material, material_name) = ensure_material(host, library, material)?;
     let (t, w, h, pad, reach) = (spec.plate_t, spec.plate_w, spec.plate_h, spec.pad, spec.reach);
     host.progress(0.5, "Building the plate and the pad");
     host.run("solid.box", &json!({"length": t, "width": w, "height": h, "corner": [0.0, -0.5 * w, -0.5 * h], "operation": "new", "body_name": name, "name": format!("{name} plate")}))?;
@@ -1339,7 +1380,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     for (k, hh) in holes.iter().enumerate() {
         host.run("solid.hole", &json!({"position": [t, hh[0], hh[1]], "direction": [-1.0, 0.0, 0.0], "diameter": hole, "type": "countersink", "cs_diameter": sink, "cs_angle": 90.0, "targets": [name], "name": format!("{name} hole {k}")}))?;
     }
-    host.run("material.assign", &json!({ "bodies": [name], "material": material.name }))?;
+    host.run("material.assign", &json!({ "bodies": [name], "material": material_name }))?;
     let measured = host.run("inspect.measure", &json!({ "bodies": [name] }))?;
     let volume = measured.get("bodies").and_then(Value::as_array).and_then(|b| b.first()).and_then(|b| b.get("volume_mm3")).and_then(Value::as_f64);
     host.progress(1.0, "Done");
@@ -1746,6 +1787,24 @@ mod tests {
     }
 
     #[test]
+    fn stress_check_gives_no_verdict_for_a_force_through_the_plate() {
+        let mut host = Fake::with_bodies(&["Bar"]);
+        run(&mut host, "apply-material", json!({"material": "aluminium-6061-t6", "body": "Bar"})).unwrap();
+        // 1 N in the plane, 1000 N through it: the in-plane part alone would pass easily
+        let out = run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "force_y": -1, "force_z": -1000, "resolution": 100})).unwrap();
+        assert_eq!(out["passes"], false);
+        assert!(out["verdict"].as_str().unwrap().starts_with("Not checked"), "{}", out["verdict"]);
+    }
+
+    #[test]
+    fn bar_bracket_refuses_a_countersink_deeper_than_the_plate() {
+        let mut host = Fake::default();
+        let err = run(&mut host, "bar-bracket", json!({"plate_thickness_mm": 2.0})).unwrap_err();
+        assert!(format!("{err:?}").contains("countersink"), "{err:?}");
+        assert!(host.features.is_empty());
+    }
+
+    #[test]
     fn stress_check_needs_strength_values_and_one_body() {
         let mut host = Fake::with_bodies(&["Bar"]);
         let err = run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x"})).unwrap_err();
@@ -1947,7 +2006,7 @@ mod tests {
             let (nx, ny, cell) = plate_grid(w, h, c, MAX_PLATE_CELLS);
             assert!(nx >= 1 && nx <= c);
             assert!(nx % 4 == 0 && ny % 4 == 0, "{w}x{h}: {nx} x {ny}");
-            assert!(nx * ny <= MAX_PLATE_CELLS + MAX_PLATE_CELLS / 10, "{w}x{h}: {nx} x {ny}");
+            assert!(nx * ny <= MAX_PLATE_CELLS, "{w}x{h}: {nx} x {ny}");
             assert!(cell > 0.0 && cell.is_finite());
         }
         assert_eq!(plate_grid(200.0, 100.0, 80, MAX_PLATE_CELLS), (80, 40, 2.5));
