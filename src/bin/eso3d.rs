@@ -1795,7 +1795,8 @@ fn run() -> Result<(), String> {
             let plate_sf = sf_of(plate_peak);
             let plate_off = strip > 0.0 && (plate_sf < sf || (two_way && plate_sf > 1.3 * sf && strip > 8.0));
             let stop = round >= rounds || (weak == 0 && !plate_off && (!two_way || slack == 0));
-            let next_strip = if plate_off { (strip * (1.1 * sf / plate_sf).clamp(0.9, 1.6)).clamp(8.0, 40.0) } else { strip };
+            // strips change at most -10 % / +20 % per round: bigger steps made run 13b swing
+            let next_strip = if plate_off { (strip * (1.1 * sf / plate_sf).clamp(0.9, 1.2)).clamp(8.0, 40.0) } else { strip };
             // buckling: Euler load goes with d^4, so a bar below sf grows by (sf / SF)^1/4, and no bar is thinned below that
             let next: Vec<Vec<f64>> = list.iter().zip(&station).zip(&buck).map(|((b, st), bk)| {
                 let floor = if bk.2.is_finite() { (sf / bk.2).powf(0.25).min(1.5) } else { 0.0 };
