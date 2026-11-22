@@ -232,7 +232,8 @@ pub fn voxelize(positions: &[P3], triangles: &[[u32; 3]], h: f64) -> Result<(Gri
         return Err("the mesh is empty or flat".into());
     }
     let n = [0, 1, 2].map(|k| (((c3(&hi, k) - c3(&lo, k)) / h).ceil() as usize).max(1));
-    if n.iter().product::<usize>() > 20_000_000 {
+    // checked: an extent near the f32 limit saturates each count and a plain product wraps in release builds
+    if n.iter().try_fold(1usize, |acc, v| acc.checked_mul(*v)).is_none_or(|c| c > 20_000_000) {
         return Err("too many voxels; use a larger voxel size".into());
     }
     let grid = Grid { origin: lo, h, n };

@@ -283,11 +283,22 @@ pub fn check(input: &Input) -> Result<Output, String> {
                         return Err(format!("{what}: face {} is round but its axis does not run through the plate's thickness", face.name));
                     }
                     let (ca, cb) = (comp(origin, a), comp(origin, b));
+                    // A fillet or half a split hole is only part of the circle: its arc follows from the area, and
+                    // its centroid lies on the arc's middle direction. A whole bore (or no direction) keeps every angle.
+                    let arc = face.area / (thickness * radius);
+                    let (ma, mb) = (comp(&face.centroid, a) - ca, comp(&face.centroid, b) - cb);
+                    let mid = (ma * ma + mb * mb).sqrt();
+                    let cos_limit = if arc.is_finite() && arc < 0.95 * std::f64::consts::TAU && mid > 1e-6 * radius {
+                        (arc / 2.0 + 0.75 * h / radius).min(std::f64::consts::PI).cos()
+                    } else {
+                        -1.0
+                    };
                     for i in 0..=nx {
                         for j in 0..=ny {
                             let (pa, pb) = node_pos(i, j);
                             let dist = ((pa - ca).powi(2) + (pb - cb).powi(2)).sqrt();
-                            if (dist - radius).abs() <= 0.75 * h && node_in_material(i, j) {
+                            let on_arc = cos_limit <= -1.0 || (dist > 0.0 && ((pa - ca) * ma + (pb - cb) * mb) / (dist * mid) >= cos_limit);
+                            if (dist - radius).abs() <= 0.75 * h && on_arc && node_in_material(i, j) {
                                 nodes.push(i * nodes_y + j);
                             }
                         }
@@ -924,6 +935,21 @@ mod tests {
         let out = check(&input).unwrap();
         assert!(out.fixed_nodes >= 8, "{}", out.fixed_nodes);
         assert!(out.converged);
+    }
+
+    #[test]
+    fn part_of_a_circle_selects_only_its_arc() {
+        let ring = |area: f64, centroid: P3| {
+            let mut mesh = box_mesh([100.0, 30.0, 5.0]);
+            mesh.2.push(Face { index: 9, name: "F2:round".into(), centroid, area, geom: FaceGeom::Cylinder { axis: [0.0, 0.0, 1.0], origin: [15.0, 15.0, -200.0], radius: 3.0 } });
+            let mut input = bar_input(&mesh, 100, [0.0, -100.0, 0.0]);
+            input.fixed = "F2:round";
+            check(&input).unwrap().fixed_nodes
+        };
+        let full = ring(std::f64::consts::TAU * 3.0 * 5.0, [15.0, 15.0, 2.5]);
+        // a quarter circle facing +x: centroid r sin(a)/a out from the axis, a = pi/4
+        let quarter = ring(std::f64::consts::FRAC_PI_2 * 3.0 * 5.0, [15.0 + 3.0 * std::f64::consts::FRAC_1_SQRT_2 / std::f64::consts::FRAC_PI_4, 15.0, 2.5]);
+        assert!(quarter >= 2 && 2 * quarter < full, "quarter {quarter}, full {full}");
     }
 
     #[test]
