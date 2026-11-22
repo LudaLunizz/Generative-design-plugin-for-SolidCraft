@@ -485,6 +485,11 @@ mod tests {
         let mut lib = Library::builtin().unwrap();
         for m in lib.materials.iter().filter(|m| matches!(m.family, Family::Polymer)) {
             let s = m.strengths();
+            // moulded plastics have no layers; every printed one carries its across-layer strength
+            if m.designation.contains("moulded") {
+                assert!(s.z_tensile_mpa.is_none(), "{} is moulded but has a layer value", m.id);
+                continue;
+            }
             let z = s.z_tensile_mpa.unwrap_or_else(|| panic!("{} has no across-layer strength", m.id));
             assert!(z > 0.0 && z <= s.tensile_mpa.unwrap(), "{}", m.id);
         }

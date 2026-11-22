@@ -435,6 +435,8 @@ impl BenchParams {
             coarse_budget: 0,
             pad_rows: 0,
             custom: Default::default(),
+            mirror_x: false,
+            mirror_y: false,
         };
         p.check().map_err(|reason| Failure::input("params", reason))?;
         Ok(p)
@@ -794,6 +796,10 @@ pub struct PlateParams {
     /// For load_case "custom": `fixed=bottom,left; load=x:y:fx:fy,...; keep=x0:y0:x1:y1,...;
     /// hole=x:y:d:ring,...` in mm (from the plate's lower-left corner) and N.
     pub setup: String,
+    /// Symmetry the shape keeps whatever the loads: none, left-right, top-bottom or both.
+    pub symmetry: String,
+    /// Safety factor the strength estimate is checked against (stress = yield / safety factor).
+    pub safety_factor: f64,
 }
 
 /// How big a plate run may get: the plugin's limits (fuel and 30 s inside SolidCraft) or larger
@@ -829,6 +835,8 @@ impl Default for PlateParams {
             round_mm: 0.0,
             name: "Optimised plate".into(),
             setup: String::new(),
+            symmetry: "none".into(),
+            safety_factor: 2.0,
         }
     }
 }
@@ -951,6 +959,14 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let share = in_range("volume_share", p.volume_share, 0.1, 0.9)?;
     let radius = in_range("filter_radius", p.filter_radius, 1.0, limits.max_filter)?;
     let round_mm = in_range("round_mm", p.round_mm, 0.0, 10_000.0)?;
+    let needed_sf = in_range("safety_factor", p.safety_factor, 1.0, 10.0)?;
+    let (mirror_x, mirror_y) = match p.symmetry.as_str() {
+        "none" => (false, false),
+        "left-right" => (true, false),
+        "top-bottom" => (false, true),
+        "both" => (true, true),
+        _ => return Err(Failure::input("symmetry", "expected none, left-right, top-bottom or both")),
+    };
     if !(20..=limits.max_across).contains(&p.cells) {
         return Err(Failure::input("cells", format!("expected 20 to {}", limits.max_across)));
     }
@@ -1029,6 +1045,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         coarse_budget: 0,
         pad_rows: 0,
         custom,
+        mirror_x,
+        mirror_y,
     };
     problem.check().map_err(|reason| Failure::input("params", reason))?;
 
@@ -1084,6 +1102,40 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let e_mpa = e_gpa * 1000.0;
     // Custom loads are in N already: compliance / total force is the work-weighted movement.
     let deflection_mm = if load == LoadCase::Custom { solved.compliance / (e_mpa * thickness * custom_force) } else { solved.compliance * force / (e_mpa * thickness) };
+
+    // Strength estimate on the grid: stress at the cell centres of the result, the peak taken away from
+    // point loads and point supports (there a grid stress only grows with refinement).
+    let solid: Vec<bool> = (0..nx * ny).map(|e| mask.get((e / ny) as i64, (e % ny) as i64)).collect();
+    // custom loads are in N already; the built-in cases use a unit force
+    let to_mpa = if load == LoadCase::Custom { 1.0 } else { force } / (thickness * cell);
+    let vm = crate::topo2d::cell_von_mises(&problem, &solved.u, &solid);
+    let singular = problem.singular_cells();
+    let mut counted: Vec<(f64, usize)> = vm
+        .iter()
+        .enumerate()
+        .filter(|&(e, _)| solid.get(e).copied().unwrap_or(false) && !singular.get(e).copied().unwrap_or(false))
+        .map(|(e, v)| (v * to_mpa, e))
+        .collect();
+    counted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let strength = strengths.allowable_mpa(1.0);
+    let strength_estimate = match (counted.last().copied(), strength) {
+        (Some((peak, at)), Some((strength_mpa, based_on))) if peak > 0.0 && solved.converged => {
+            let p99 = counted.get((counted.len() * 99 / 100).min(counted.len() - 1)).map_or(peak, |c| c.0);
+            let sf = strength_mpa / peak;
+            Some((json!({
+                "peak_von_mises_mpa": round(peak, 3),
+                "p99_von_mises_mpa": round(p99, 3),
+                "at_mm": [round(((at / ny) as f64 + 0.5) * cell, 2), round(((at % ny) as f64 + 0.5) * cell, 2)],
+                "strength_mpa": round(strength_mpa, 1),
+                "based_on": based_on,
+                "safety_factor": round(sf, 2),
+                "needed": needed_sf,
+                "passes": sf >= needed_sf,
+                "note": "Plane stress at the cell centres of the optimiser's grid, without the cells within 2.5 cells of a point load or point support: a quick estimate. It reads sharp corners and the ends of a held edge lower than stress-check on its finer grid (120 x 60 cantilever: peak 26 MPa here, 44 MPa in stress-check at the clamped corner; 99th percentile 22 and 21 MPa), so rely on stress-check on the drawn body.",
+            }), sf))
+        }
+        _ => None,
+    };
 
     if host.cancelled() {
         return Err(Failure::Cancelled);
@@ -1143,7 +1195,16 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         warnings.push(format!("{unsolved} of the optimiser's {} stiffness solves did not converge; the shape may be off.", out.history.len()));
     }
     if !solved.converged {
-        warnings.push("The stiffness check of the result did not converge; its deflection is unreliable.".into());
+        warnings.push("The stiffness check of the result did not converge; its deflection and strength estimate are unreliable (no strength estimate given).".into());
+    }
+    if let Some((_, sf)) = &strength_estimate
+        && *sf < needed_sf
+    {
+        // in-plane stress goes with 1 / thickness
+        warnings.push(format!(
+            "Estimated safety factor {sf:.2} is below the {needed_sf} needed: make the plate about {:.1} mm thick, or raise the material share.",
+            thickness * needed_sf / sf
+        ));
     }
     let share_found = mask.count() as f64 / (nx * ny) as f64;
     if (share_found - share).abs() > 0.05 {
@@ -1190,12 +1251,14 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             "solver_converged": solved.converged,
             "note": "Linear elastic plane stress on the grid, the force on one node: a rough figure, and a point load makes it larger than a real load spread over a face.",
         },
+        "strength_estimate": strength_estimate.as_ref().map(|s| s.0.clone()),
+        "symmetry": p.symmetry,
         "filled_diagonal_cells": filled,
         "rounding": { "fillet_mm": round_mm, "cells_added": rounded.saturating_sub(refilled) },
         "refine": "For a finer, rounder result, run the refine pass: plate_refine (a command-line tool in this repository) with the same values; it solves on the GPU at up to 800 cells across, keeps members at least min_member mm wide, rounds the inside corners (round, mm) and writes a script that builds the body.",
         "dropped_cells": dropped,
         "warnings": warnings,
-        "next": format!("This is stiffness-optimised only: strength, stress concentrations and buckling are NOT checked. {}", match load {
+        "next": format!("The shape is optimised for stiffness; its strength is only estimated on the grid and buckling is NOT checked. {}", match load {
             LoadCase::Mbb => "The half beam stands on a symmetry plane and a roller, which stress-check holds rigidly: mirror it to the full beam and run stress-check on that, held at its two supports, before relying on it.",
             LoadCase::Custom => "Run stress-check on the new body, held where the setup holds it and loaded where it is loaded, before relying on it.",
             _ => "Run stress-check on the new body (fixed: -x, and the load face) before relying on it.",
@@ -1955,6 +2018,29 @@ mod tests {
     }
 
     #[test]
+    fn optimise_plate_estimates_strength_and_says_how_thick_to_go() {
+        let sf = |force: f64, needed: f64, symmetry: &str| {
+            let mut p = small_plate();
+            p["force_n"] = json!(force);
+            p["safety_factor"] = json!(needed);
+            p["symmetry"] = json!(symmetry);
+            let out = run(&mut Fake::default(), "optimise-plate", p).unwrap();
+            let s = &out["strength_estimate"];
+            assert_eq!(s["based_on"], "yield_strength");
+            assert_eq!(s["strength_mpa"], 240.0);
+            (s["safety_factor"].as_f64().unwrap(), s["passes"].as_bool().unwrap(), out["warnings"].to_string(), out["symmetry"].clone())
+        };
+        let (a, pass_a, _, _) = sf(500.0, 2.0, "none");
+        let (b, pass_b, warn_b, _) = sf(50_000.0, 2.0, "none");
+        // linear: 100 times the force, a hundredth of the safety factor (to the 2 decimals reported)
+        assert!((a / b / 100.0 - 1.0).abs() < 0.05, "{a} vs {b}");
+        assert!(pass_a && !pass_b);
+        assert!(warn_b.contains("mm thick"), "{warn_b}");
+        let (_, _, _, sym) = sf(500.0, 2.0, "both");
+        assert_eq!(sym, "both");
+    }
+
+    #[test]
     fn optimise_plate_mbb_runs_too() {
         let mut host = Fake::default();
         let mut p = small_plate();
@@ -2005,6 +2091,9 @@ mod tests {
             json!({"name": "a\nb"}),
             json!({"name": "x".repeat(65)}),
             json!({"load_case": "diagonal"}),
+            json!({"symmetry": "diagonal"}),
+            json!({"safety_factor": 0.5}),
+            json!({"safety_factor": 11.0}),
             json!({"load_case": "custom"}),
             json!({"setup": "fixed=left; load=1:1:0:-1"}),
             json!({"load_case": "custom", "setup": "fixed=left"}),

@@ -5,7 +5,8 @@
 # Usage: tests/cli-test.sh   (after ./build.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-pkg=$(pwd)/target/package/gen-design-engine
+root=$(pwd)
+pkg=$root/target/package/gen-design-engine
 [ -f "$pkg/plugin.wasm" ] || { echo "run ./build.sh first" >&2; exit 1; }
 work=$(mktemp -d /tmp/gde-cli-test.XXXXXX)
 trap '[ "${KEEP:-}" ] || rm -rf "$work"' EXIT
@@ -148,7 +149,9 @@ echo "bar-bracket: $(jq -r '.[0].result.summary | "\(.bars) bars of \(.candidate
 rm -rf gen-design-engine
 echo '[{"command":"inspect.measure","params":{}}]' > reopen.json
 solidcraft-cli run reopen.json --in all.sc --results --json-out reopen.out --quiet
-[ "$(jq '[.[0].bodies[] | select(.material | test("Aluminium|Steel|Stainless|Titanium|printed"))] | length' reopen.out)" = "$n" ] \
-  || fail "reopened design lost materials"
+# every library material is still on a body (names from the library, not a guess at the name)
+want_names=$(jq -r '[.materials[].name] | sort | join("|")' "$root/materials/library.json")
+got_names=$(jq -r '[.[0].bodies[].material] | unique | map(select(. != "Default")) | sort | join("|")' reopen.out)
+[ "$got_names" = "$want_names" ] || fail "reopened design lost materials: $(diff <(tr '|' '\n' <<<"$want_names") <(tr '|' '\n' <<<"$got_names") | head -5)"
 echo "saved design reopens without the plugin; all $n materials kept"
 echo "PASS"

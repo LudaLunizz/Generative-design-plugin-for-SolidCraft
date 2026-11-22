@@ -5,7 +5,7 @@ fn main() {
     let a: Vec<f64> = std::env::args().skip(1).filter_map(|v| v.parse().ok()).collect();
     let (vf, elem, rmin, its) = (a.first().copied().unwrap_or(0.3), a.get(1).copied().unwrap_or(10.0), a.get(2).copied().unwrap_or(2.5), a.get(3).copied().unwrap_or(80.0));
     let (nx, ny) = ((5000.0 / elem) as usize, (400.0 / elem) as usize);
-    let p = Problem { nx, ny, volfrac: vf, penal: 3.0, rmin, nu: 0.33, load: LoadCase::TipPad((100.0 / elem) as usize), max_iterations: its as usize, change_tol: 0.01, cg_tol: 1e-6, cg_max: 5000, solver: Solver::Multigrid, beta_final: a.get(4).copied().unwrap_or(16.0), beta_every: 40, tip_rows: 0, coarse_budget: 12_000_000, pad_rows: 0, custom: Default::default() };
+    let p = Problem { nx, ny, volfrac: vf, penal: 3.0, rmin, nu: 0.33, load: LoadCase::TipPad((100.0 / elem) as usize), max_iterations: its as usize, change_tol: 0.01, cg_tol: 1e-6, cg_max: 5000, solver: Solver::Multigrid, beta_final: a.get(4).copied().unwrap_or(16.0), beta_every: 40, tip_rows: 0, coarse_budget: 12_000_000, pad_rows: 0, custom: Default::default(), mirror_x: false, mirror_y: false };
     let out = topo2d::optimise(&p, |_, _| true);
     for (k, i) in out.history.iter().enumerate().filter(|(k, _)| k % 10 == 0 || *k + 1 == out.history.len()) {
         println!("it {k:3} compliance {:.4e} vol {:.3} change {:.3} cg {} ok {}", i.compliance, i.volume, i.change, i.cg_iterations, i.cg_converged);

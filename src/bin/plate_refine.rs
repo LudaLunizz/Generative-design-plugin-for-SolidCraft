@@ -3,25 +3,33 @@
 //! corners rounded. It writes the build steps (sketch, extrude, material) as a script that
 //! `solidcraft-cli run SCRIPT` or the MCP `batch {path}` runs in the open design.
 //!
-//! plate_refine [key=value ...] --out SCRIPT.json
+//! plate_refine [key=value ...] --out SCRIPT.json (an unknown or repeated key is an error)
 //!   width=200 height=100 thickness=10 material=aluminium-6061-t6 load=cantilever share=0.4
 //!   cells=480 iterations=3000 (a limit: the optimiser stops as soon as the design has settled,
 //!   which took 1,340 iterations at 480 x 240 cells)
 //!   min_member=3 (mm; the filter radius, so it holds at any grid)
 //!   round=4 (fillet radius where members meet, mm) force=500
 //!   name="Refined plate"
+//!   setup="fixed=left; load=..." (with load=custom, as in the plugin)
+//!   symmetry=none (or left-right, top-bottom, both)   sf=2 (safety factor for the strength estimate)
 //!   gpu=1 (default; needs a build with --features gpu, else the CPU multigrid is used)
 //!   gpu_max=80 (largest GPU busy share, percent)
 //!
 //! The reply (stdout) is the same JSON report the plugin gives, plus the script's path.
 #![allow(clippy::unwrap_used)] // command-line tool: a failure to write the script is fatal anyway
 
+use generative_design_engine::cli::Args;
 use generative_design_engine::engine::{Failure, Host, Level, PlateLimits, PlateParams, optimise_plate};
 use generative_design_engine::library::Library;
 use generative_design_engine::topo2d::Solver;
 use serde_json::{Value, json};
 
 /// Records the edit commands instead of running them; answers the reads as an empty design.
+const KEYS: &[&str] = &[
+    "width", "height", "thickness", "material", "load", "force", "share", "cells", "iterations", "min_member", "round", "name", "setup",
+    "symmetry", "sf", "gpu", "gpu_max",
+];
+
 struct Recorder {
     steps: Vec<Value>,
     last_progress: f32,
@@ -59,30 +67,37 @@ impl Host for Recorder {
 }
 
 fn main() {
-    let mut kv = std::collections::HashMap::new();
     let mut out = String::from("plate-refine.json");
+    let mut rest = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--out" {
             out = args.next().unwrap_or(out);
-        } else if let Some((k, v)) = a.split_once('=') {
-            kv.insert(k.to_string(), v.to_string());
         } else {
-            eprintln!("unknown argument {a:?} (use key=value or --out FILE)");
-            std::process::exit(2);
+            rest.push(a);
         }
     }
+    let kv = Args::parse(rest, KEYS).unwrap_or_else(|e| {
+        eprintln!("{e} (use key=value or --out FILE)");
+        std::process::exit(2)
+    });
     let num = |k: &str, d: f64| -> f64 {
-        match kv.get(k) {
-            None => d,
-            Some(v) => v.parse().unwrap_or_else(|_| {
-                eprintln!("{k}={v}: not a number");
-                std::process::exit(2)
-            }),
-        }
+        kv.num(k, d).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2)
+        })
     };
     let text = |k: &str, d: &str| kv.get(k).cloned().unwrap_or_else(|| d.to_string());
-    let gpu = num("gpu", 1.0) != 0.0;
+    let whole = |k: &str, d: usize| -> usize {
+        kv.count(k, d).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2)
+        })
+    };
+    let gpu = kv.flag("gpu", true).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
     if gpu && !cfg!(feature = "gpu") {
         eprintln!("gpu=1 needs a build with --features gpu; solving on the CPU");
     }
@@ -97,13 +112,15 @@ fn main() {
         load_case: text("load", "cantilever"),
         force_n: num("force", 500.0),
         volume_share: num("share", 0.4),
-        cells: num("cells", 480.0) as usize,
-        iterations: num("iterations", 3000.0) as usize,
+        cells: whole("cells", 480),
+        iterations: whole("iterations", 3000),
         // The plugin counts the filter in cells; here it is mm, so finer grids keep members printable.
         filter_radius: (num("min_member", 3.0) / (num("width", 200.0) / num("cells", 480.0))).max(1.0),
         round_mm: num("round", 4.0),
         name: text("name", "Refined plate"),
         setup: text("setup", ""),
+        symmetry: text("symmetry", "none"),
+        safety_factor: num("sf", 2.0),
     };
     let limits = PlateLimits {
         max_cells: 400_000,

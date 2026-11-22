@@ -114,7 +114,7 @@
     "handbook-typical": {
       "title": "Typical room-temperature physical values from producer and handbook data (not re-checked against the source in this round)",
       "kind": "public_reference",
-      "reference": "AlSi10Mg E and Poisson ratio: typical cast AlSi10Mg values; Inconel 718: Special Metals data sheet; 17-4 PH: AK Steel / ATI data sheets; A356: ASM Handbook Vol. 2; AM grades use the wrought alloy values (metal AM stiffness is within about 10-15 % of wrought). Re-check before relying on them"
+      "reference": "AlSi10Mg E and Poisson ratio: typical cast AlSi10Mg values; Inconel 718: Special Metals data sheet; 17-4 PH: AK Steel / ATI data sheets; A356: ASM Handbook Vol. 2; AM grades use the wrought alloy values (metal AM stiffness is within about 10-15 % of wrought). Re-check before relying on them; CoCrMo E 210 GPa and nu 0.30, aged maraging 1.2709 E 180 GPa (EOS lists 180 +/- 20 after ageing) and nu 0.30: handbook values, not in the 21 Nov research"
     },
     "bambu-pc": {
       "title": "Bambu Lab PC technical data sheet V2.0: printed specimens, 100% infill",
@@ -135,6 +135,36 @@
       "title": "Bambu Lab PLA-CF technical data sheet: printed specimens, 100% infill",
       "kind": "public_reference",
       "reference": "Bambu Lab PLA-CF TDS (file V3, sheet says V2.0): density 1220 kg/m3; X-Y modulus 2790 MPa, tensile 38 MPa; Z modulus 2160 MPa, tensile 26 MPa"
+    },
+    "matweb-1018": {
+      "title": "AISI 1018 cold drawn typical values (MatWeb); ASTM A108 sets no tensile minimum",
+      "kind": "public_reference",
+      "reference": "MatWeb 'AISI 1018 Steel, cold drawn': yield 370, tensile 440 MPa, elongation 15 %, density 7870 kg/m3, E 200 GPa, nu 0.29, alpha 11.7e-6/K. Typical, not guaranteed"
+    },
+    "astm-f3213": {
+      "title": "ASTM F3213 minimums for cobalt-28 chromium-6 molybdenum made by powder bed fusion",
+      "kind": "public_reference",
+      "reference": "ASTM F3213-17; quoted by Total Materia 3315305 (standard paywalled): yield 450, tensile 655 MPa, elongation 8 % (the same as cast ASTM F75); condition not stated in the open copy"
+    },
+    "eos-ms1": {
+      "title": "EOS MaragingSteel MS1 (1.2709) data sheet, typical values after ageing at 490 C for 6 h",
+      "kind": "public_reference",
+      "reference": "EOS MaragingSteel MS1 material data sheet (EOS M 290): aged yield about 2000, tensile about 2100 MPa, elongation 3-4.5 %, density about 8100 kg/m3; as built E 150 GPa X-Y / 140 GPa Z"
+    },
+    "victrex-450g": {
+      "title": "Victrex PEEK 450G data sheet, injection moulded, unfilled",
+      "kind": "public_reference",
+      "reference": "Victrex PEEK 450G: tensile modulus 4.0 GPa, tensile yield 98 MPa, elongation 25 %, density 1300 kg/m3, CTE 45-55e-6/K below Tg (143 C)"
+    },
+    "basf-ultramid-b3s": {
+      "title": "BASF Ultramid B3S (PA6) data sheet, injection moulded, conditioned (23 C, 50 % RH)",
+      "kind": "public_reference",
+      "reference": "BASF Ultramid B3S: modulus 3.5 GPa dry / 1.2 GPa conditioned, yield 90 MPa dry / 45 MPa conditioned, density 1130 kg/m3, CTE 70-100e-6/K"
+    },
+    "basf-ultramid-a3k": {
+      "title": "BASF Ultramid A3K (PA66) data sheet, injection moulded, conditioned (23 C, 50 % RH)",
+      "kind": "public_reference",
+      "reference": "BASF Ultramid A3K: modulus 3.0 GPa dry / 1.1 GPa conditioned, yield 85 MPa dry / 50 MPa conditioned, density 1130 kg/m3, CTE 98e-6/K"
     }
   },
   "materials": [
@@ -521,6 +551,91 @@
         {"source_id": "bambu-pla-cf", "data": {"kind": "tensile_strength", "pa": 38e6}, "conditions": {"temperature_k": 293.15, "state": "FDM printed, along the layers"}}
       ],
       "across_layers": {"source_id": "bambu-pla-cf", "tensile_pa": 26e6, "young_modulus_pa": 2.16e9}
+    },
+    {
+      "id": "steel-1018-cd",
+      "name": "Steel AISI 1018 (cold drawn)",
+      "color": "#7a7d82",
+      "family": "metal",
+      "designation": "Low-carbon steel AISI/SAE 1018 (close to C15 / 1.0401), cold drawn bar",
+      "notes": "Yield 370 and tensile 440 MPa are TYPICAL values (MatWeb): ASTM A108 sets no tensile minimum, so ask the supplier's certificate for a guaranteed value. Common machining and bar stock; machined parts in generative design tools often default to a plain carbon steel like this.",
+      "properties": [
+        {"source_id": "matweb-1018", "data": {"kind": "density", "kg_m3": 7870.0}, "conditions": {"temperature_k": 293.15, "state": "cold drawn"}},
+        {"source_id": "matweb-1018", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2e11, "poisson_ratio": 0.29}}, "conditions": {"temperature_k": 293.15, "state": "cold drawn"}},
+        {"source_id": "matweb-1018", "data": {"kind": "yield_strength", "pa": 3.7e8}, "conditions": {"temperature_k": 293.15, "state": "cold drawn"}},
+        {"source_id": "matweb-1018", "data": {"kind": "tensile_strength", "pa": 4.4e8}, "conditions": {"temperature_k": 293.15, "state": "cold drawn"}},
+        {"source_id": "matweb-1018", "data": {"kind": "thermal_expansion", "per_k": [1.17e-5, 1.17e-5, 1.17e-5], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "cold drawn"}}
+      ]
+    },
+    {
+      "id": "cocrmo-pbf",
+      "name": "Cobalt-chrome CoCrMo (powder bed printed)",
+      "color": "#8e9196",
+      "family": "metal",
+      "designation": "Cobalt-28 chromium-6 molybdenum (UNS R30075), powder bed fusion",
+      "notes": "Yield 450 and tensile 655 MPa are ASTM F3213 SPECIFICATION MINIMUMS as quoted in the open copy (the same as cast F75; elongation 8 %; the condition is not stated there). Printed and heat treated parts are usually much stronger; use the producer's certificate for more. Density, E and Poisson ratio are handbook values, not re-checked.",
+      "properties": [
+        {"source_id": "handbook-typical", "data": {"kind": "density", "kg_m3": 8300.0}, "conditions": {"temperature_k": 293.15, "state": "PBF"}},
+        {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 2.1e11, "poisson_ratio": 0.3}}, "conditions": {"temperature_k": 293.15, "state": "PBF"}},
+        {"source_id": "astm-f3213", "data": {"kind": "yield_strength", "pa": 4.5e8}, "conditions": {"temperature_k": 293.15, "state": "PBF"}},
+        {"source_id": "astm-f3213", "data": {"kind": "tensile_strength", "pa": 6.55e8}, "conditions": {"temperature_k": 293.15, "state": "PBF"}}
+      ]
+    },
+    {
+      "id": "maraging-1-2709-aged",
+      "name": "Maraging steel 1.2709 (printed, aged)",
+      "color": "#5d6168",
+      "family": "metal",
+      "designation": "Maraging steel 1.2709 (18Ni-300, X3NiCoMoTi18-9-5), powder bed fusion (EOS MS1), aged 490 C / 6 h",
+      "notes": "Yield about 2000 and tensile about 2100 MPa are EOS TYPICAL values after ageing (elongation only 3-4.5 %: brittle compared with other steels). As built it is much weaker (about 1000 MPa) and less stiff (E 150 GPa X-Y, 140 Z). Fatigue: about 650 MPa aged (EOS). E 180 GPa after ageing and the Poisson ratio are handbook values, not re-checked. Tooling inserts and highly loaded small parts.",
+      "properties": [
+        {"source_id": "eos-ms1", "data": {"kind": "density", "kg_m3": 8100.0}, "conditions": {"temperature_k": 293.15, "state": "PBF, aged"}},
+        {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 1.8e11, "poisson_ratio": 0.3}}, "conditions": {"temperature_k": 293.15, "state": "PBF, aged"}},
+        {"source_id": "eos-ms1", "data": {"kind": "yield_strength", "pa": 2e9}, "conditions": {"temperature_k": 293.15, "state": "PBF, aged"}},
+        {"source_id": "eos-ms1", "data": {"kind": "tensile_strength", "pa": 2.1e9}, "conditions": {"temperature_k": 293.15, "state": "PBF, aged"}}
+      ]
+    },
+    {
+      "id": "peek-450g",
+      "name": "PEEK 450G (moulded)",
+      "color": "#b8a27a",
+      "family": "polymer",
+      "designation": "Polyetheretherketone, unfilled, injection moulded (Victrex PEEK 450G)",
+      "notes": "Victrex PEEK 450G data sheet: modulus 4.0 GPa, tensile yield 98 MPa, elongation 25 %. Moulded: printed PEEK is weaker, mostly across the layers. Keeps its strength to about 140 C (Tg 143 C). The sheet gives no Poisson ratio; 0.40 is a generic estimate. Expansion 45-55e-6/K below Tg; 50e-6 used here.",
+      "properties": [
+        {"source_id": "victrex-450g", "data": {"kind": "density", "kg_m3": 1300.0}, "conditions": {"temperature_k": 293.15, "state": "moulded"}},
+        {"source_id": "victrex-450g", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 4e9, "poisson_ratio": 0.4}}, "conditions": {"temperature_k": 293.15, "state": "moulded"}},
+        {"source_id": "victrex-450g", "data": {"kind": "yield_strength", "pa": 9.8e7}, "conditions": {"temperature_k": 293.15, "state": "moulded"}},
+        {"source_id": "victrex-450g", "data": {"kind": "thermal_expansion", "per_k": [5e-5, 5e-5, 5e-5], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "moulded, below Tg"}}
+      ]
+    },
+    {
+      "id": "pa6-moulded-conditioned",
+      "name": "Nylon PA6 (moulded, conditioned)",
+      "color": "#d9d4c7",
+      "family": "polymer",
+      "designation": "Polyamide 6, unfilled, injection moulded (BASF Ultramid B3S), conditioned at 23 C / 50 % RH",
+      "notes": "BASF Ultramid B3S, CONDITIONED values (the state in service): modulus 1.2 GPa, yield 45 MPa. Dry as moulded it is much stiffer and stronger (3.5 GPa, 90 MPa) but nylon takes up water from the air within weeks, so design with these. No Poisson ratio on the sheet; 0.40 is a generic estimate. Expansion 70-100e-6/K.",
+      "properties": [
+        {"source_id": "basf-ultramid-b3s", "data": {"kind": "density", "kg_m3": 1130.0}, "conditions": {"temperature_k": 293.15, "state": "moulded, conditioned"}},
+        {"source_id": "basf-ultramid-b3s", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 1.2e9, "poisson_ratio": 0.4}}, "conditions": {"temperature_k": 293.15, "state": "moulded, conditioned"}},
+        {"source_id": "basf-ultramid-b3s", "data": {"kind": "yield_strength", "pa": 4.5e7}, "conditions": {"temperature_k": 293.15, "state": "moulded, conditioned"}},
+        {"source_id": "basf-ultramid-b3s", "data": {"kind": "thermal_expansion", "per_k": [8.5e-5, 8.5e-5, 8.5e-5], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "moulded"}}
+      ]
+    },
+    {
+      "id": "pa66-moulded-conditioned",
+      "name": "Nylon PA66 (moulded, conditioned)",
+      "color": "#e3dccb",
+      "family": "polymer",
+      "designation": "Polyamide 66, unfilled, injection moulded (BASF Ultramid A3K), conditioned at 23 C / 50 % RH",
+      "notes": "BASF Ultramid A3K, CONDITIONED values (the state in service): modulus 1.1 GPa, yield 50 MPa. Dry as moulded: 3.0 GPa, 85 MPa. No Poisson ratio on the sheet; 0.40 is a generic estimate. Expansion 98e-6/K.",
+      "properties": [
+        {"source_id": "basf-ultramid-a3k", "data": {"kind": "density", "kg_m3": 1130.0}, "conditions": {"temperature_k": 293.15, "state": "moulded, conditioned"}},
+        {"source_id": "basf-ultramid-a3k", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 1.1e9, "poisson_ratio": 0.4}}, "conditions": {"temperature_k": 293.15, "state": "moulded, conditioned"}},
+        {"source_id": "basf-ultramid-a3k", "data": {"kind": "yield_strength", "pa": 5e7}, "conditions": {"temperature_k": 293.15, "state": "moulded, conditioned"}},
+        {"source_id": "basf-ultramid-a3k", "data": {"kind": "thermal_expansion", "per_k": [9.8e-5, 9.8e-5, 9.8e-5], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "moulded"}}
+      ]
     }
   ]
 }
