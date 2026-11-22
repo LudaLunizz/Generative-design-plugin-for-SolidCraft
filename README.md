@@ -72,7 +72,7 @@ imperfections buckles somewhat earlier.
 
 Re-run: `python3 docs/showcase/buckle_beam.py beam.stl out/ 0.5` (cell size in mm; same packages).
 
-Version 0.9.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`); 0.8.0 the same; 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
+Version 0.10.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`); 0.9.0 and 0.8.0 the same; 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
 check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
 0.3.x also ran on 0.43.0.
 
