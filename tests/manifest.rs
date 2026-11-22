@@ -46,7 +46,12 @@ fn every_entry_is_implemented_and_read_entries_only_read() {
     let (m, _) = manifest();
     for e in m["runtime"]["entries"].as_array().unwrap() {
         let name = e["name"].as_str().unwrap();
-        assert!(["apply-material", "bar-bracket", "material-report", "materials", "optimise-plate", "solver-benchmark", "stress-check"].contains(&name), "{name}");
+        let effect = match name {
+            "apply-material" | "bar-bracket" | "optimise-plate" => "edit",
+            "material-report" | "materials" | "solver-benchmark" | "stress-check" => "read",
+            other => panic!("unknown entry {other}"),
+        };
+        assert_eq!(e["effect"], effect, "{name}");
     }
 }
 

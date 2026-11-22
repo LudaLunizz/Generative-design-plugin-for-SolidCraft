@@ -1309,6 +1309,9 @@ mod tests {
     impl Host for Fake {
         type Error = String;
         fn run(&mut self, command: &str, args: &Value) -> Result<Value, Failure<String>> {
+            // SolidCraft refuses a command the manifest does not declare
+            let declared: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+            assert!(declared["runtime"]["commands"].as_array().unwrap().iter().any(|c| c == command), "{command} is not in plugin.json runtime.commands");
             self.calls.push(command.to_string());
             match command {
                 "document.inspect" => Ok(json!({ "bodies": self.bodies.iter().map(|b| b.0.clone()).collect::<Vec<_>>() })),
@@ -1428,6 +1431,35 @@ mod tests {
         assert!(out["printed"].is_null());
         assert!(out["warnings"][0].as_str().unwrap().contains("not checked"), "{}", out["warnings"]);
         assert_eq!(run(&mut Fake::default(), "bar-bracket", json!({})).unwrap()["warnings"], json!([]));
+    }
+
+    /// The README's benchmark: the MBB half beam of Andreassen et al.'s top88 (60 x 20, volume 0.5,
+    /// penalty 3, filter radius 1.5, 200 iterations). The published code's own NumPy port
+    /// (docs/showcase/top88.py) ends at compliance 218.587; this solver must stay within 0.05 %.
+    #[test]
+    fn mbb_benchmark_matches_top88() {
+        let b = BenchParams { nx: 60, ny: 20, iterations: 200, load: "mbb".into(), ..BenchParams::default() };
+        let p = b.problem::<String>().unwrap();
+        let out = crate::topo2d::optimise(&p, |_, _| true);
+        let c = out.history.last().unwrap().compliance;
+        assert!((c / 218.587 - 1.0).abs() < 5e-4, "compliance {c}, top88 218.587");
+    }
+
+    /// The defaults the dialog shows (plugin.json) are the defaults the code uses.
+    #[test]
+    fn schema_defaults_are_the_code_defaults() {
+        let m: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+        let defaults = |entry: &str| -> String {
+            let e = m["runtime"]["entries"].as_array().unwrap().iter().find(|e| e["name"] == entry).unwrap();
+            let props = e["input_schema"]["properties"].as_object().unwrap();
+            let obj: serde_json::Map<String, Value> = props.iter().filter_map(|(k, v)| Some((k.clone(), v.get("default")?.clone()))).collect();
+            Value::Object(obj).to_string()
+        };
+        let same = |entry: &str, from_schema: String, code: String| assert_eq!(from_schema, code, "{entry}: schema defaults differ from Default");
+        same("bar-bracket", format!("{:?}", parse::<BarBracketParams, String>(&defaults("bar-bracket")).unwrap()), format!("{:?}", BarBracketParams::default()));
+        same("optimise-plate", format!("{:?}", parse::<PlateParams, String>(&defaults("optimise-plate")).unwrap()), format!("{:?}", PlateParams::default()));
+        same("stress-check", format!("{:?}", parse::<StressParams, String>(&defaults("stress-check")).unwrap()), format!("{:?}", StressParams::default()));
+        same("solver-benchmark", format!("{:?}", parse::<BenchParams, String>(&defaults("solver-benchmark")).unwrap()), format!("{:?}", BenchParams::default()));
     }
 
     #[test]
