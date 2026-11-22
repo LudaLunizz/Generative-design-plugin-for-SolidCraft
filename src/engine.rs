@@ -50,7 +50,7 @@ pub trait Host {
 pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<String, Failure<H::Error>> {
     let library = Library::builtin().map_err(Failure::Internal)?;
     let result = match entry {
-        "materials" => materials(&library, parse(params)?),
+        "materials" => materials(&library, parse(params)?)?,
         "apply-material" => apply_material(host, &library, parse(params)?)?,
         "material-report" => material_report(host, &library, parse(params)?)?,
         "solver-benchmark" => solver_benchmark(host, parse(params)?)?,
@@ -135,8 +135,8 @@ enum FamilyFilter {
     Polymer,
 }
 
-fn materials(library: &Library, p: MaterialsParams) -> Value {
-    let sf = p.safety_factor.filter(|v| v.is_finite() && (1.0..=10.0).contains(v)).unwrap_or(2.0);
+fn materials<E>(library: &Library, p: MaterialsParams) -> Result<Value, Failure<E>> {
+    let sf = check_safety_factor(p.safety_factor.unwrap_or(2.0))?;
     let rows: Vec<Value> = library
         .materials
         .iter()
@@ -147,7 +147,7 @@ fn materials(library: &Library, p: MaterialsParams) -> Value {
         })
         .map(|m| material_row(library, m, sf))
         .collect();
-    json!({ "safety_factor": sf, "count": rows.len(), "materials": rows })
+    Ok(json!({ "safety_factor": sf, "count": rows.len(), "materials": rows }))
 }
 
 fn material_row(library: &Library, m: &Material, sf: f64) -> Value {
@@ -460,13 +460,29 @@ pub fn bench_report(p: &crate::topo2d::Problem, out: &crate::topo2d::Outcome, pi
     })
 }
 
+/// Cells x iterations one benchmark call may do inside SolidCraft (1e11 fuel, 30 s), measured 22 Nov
+/// 2026 at cg_tol 1e-6: multigrid 160x80x100 fits and 240x80x100 runs out; Jacobi 60x30x100 just fits.
+/// shortcut: a tighter cg_tol than 1e-6 costs more than this counts; measure again if that is needed.
+const MAX_BENCH_WORK_MULTIGRID: usize = 1_500_000;
+const MAX_BENCH_WORK_JACOBI: usize = 150_000;
+/// Cells x repeats of one part (`part`): a set-up costs about 16 000 fuel per cell, the dearest part.
+const MAX_BENCH_PART_WORK: usize = 3_000_000;
+
 fn solver_benchmark<H: Host>(host: &mut H, b: BenchParams) -> Result<Value, Failure<H::Error>> {
     let p = b.problem()?;
+    let cells = p.nx * p.ny;
     if !b.part.is_empty() {
         if !(1..=10_000).contains(&b.repeat) {
             return Err(Failure::input("repeat", "expected 1 to 10000"));
         }
+        if cells.saturating_mul(b.repeat) > MAX_BENCH_PART_WORK {
+            return Err(Failure::input("repeat", format!("nx x ny x repeat is at most {MAX_BENCH_PART_WORK} (more runs out of fuel)")));
+        }
         return crate::topo2d::profile_part(&p, &b.part, b.repeat).map_err(|reason| Failure::input("part", reason));
+    }
+    let max_work = if p.solver == crate::topo2d::Solver::Jacobi { MAX_BENCH_WORK_JACOBI } else { MAX_BENCH_WORK_MULTIGRID };
+    if cells.saturating_mul(p.max_iterations) > max_work {
+        return Err(Failure::input("iterations", format!("nx x ny x iterations is at most {max_work} with this solver (more runs out of fuel in SolidCraft)")));
     }
     let total = p.max_iterations;
     let out = crate::topo2d::optimise(&p, |it, i| {
@@ -549,7 +565,8 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     let rows: Vec<&Value> = measured.get("bodies").and_then(Value::as_array).map(|r| r.iter().collect()).unwrap_or_default();
     let row = match rows.as_slice() {
         [one] => *one,
-        [] => return Err(Failure::input("body", "the design has no bodies")),
+        [] if p.body.trim().is_empty() => return Err(Failure::input("body", "the design has no bodies")),
+        [] => return Err(Failure::input("body", format!("no body named {}", truncate(p.body.trim(), 64)))),
         many => {
             let names: Vec<&str> = many.iter().filter_map(|b| b.get("name").and_then(Value::as_str)).take(10).collect();
             return Err(Failure::input("body", format!("the design has several bodies; name one: {}", names.join(", "))));
@@ -570,11 +587,11 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
                 format!("{body}'s material ({body_material}) has no strength values; apply a library material first, or pick one here"),
             )
         })?;
+        // the same rule as material-report: a name alone is not enough, the measured density must match
         let density = row.get("density_g_cm3").and_then(Value::as_f64);
-        if let (Some(lib), Some(d)) = (entry.density_kg_m3(), density)
-            && (d * 1000.0 - lib).abs() > 1e-6 * lib
-        {
-            return Err(Failure::input("material", format!("{body}'s material is named {} but has other values than the library's; pick one here", entry.name)));
+        let matches = matches!((entry.density_kg_m3(), density), (Some(lib), Some(d)) if (d * 1000.0 - lib).abs() <= 1e-6 * lib);
+        if !matches {
+            return Err(Failure::input("material", format!("{body}'s material is named {} but its values cannot be matched to the library's; pick one here", entry.name)));
         }
         (entry, "the body's material")
     } else {
@@ -619,6 +636,9 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
                 .collect()
         })
         .unwrap_or_default();
+    if triangles.len() > MAX_STRESS_TRIANGLES {
+        return Err(Failure::input("body", format!("{body}'s mesh has {} triangles, more than the {MAX_STRESS_TRIANGLES} the stress check handles; simplify the body", triangles.len())));
+    }
     let faces_json = host.run("model.faces", &json!({ "body": body }))?;
     let p3 = |v: Option<&Value>| -> Option<crate::stress2d::P3> {
         let a = v?.as_array()?;
@@ -715,6 +735,9 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
 /// Most cells the optimiser gets inside the plugin (240 x 120): measured in SolidCraft after speed
 /// round 2, 100 iterations take about 4 s and stay well inside the 1e11 fuel and the 30 s deadline.
 pub const MAX_PLATE_CELLS: usize = 30_000;
+/// Triangles stress-check reads from the body's mesh (the reply and the rasteriser must fit the
+/// plugin's memory).
+const MAX_STRESS_TRIANGLES: usize = 200_000;
 /// Cells x design iterations one call may do: 240 x 120 x 100 uses most of the 1e11 fuel, and 120
 /// iterations at that size run out, so this leaves about a sixth to spare for other shapes.
 pub const MAX_PLATE_WORK: usize = 2_400_000;
@@ -1125,12 +1148,19 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         return Err(Failure::Internal(format!("{} lacks density or elasticity", material.id)));
     };
     let strength = st.yield_mpa.or(st.tensile_mpa).ok_or_else(|| Failure::Internal(format!("{} has no strength", material.id)))?;
+    let mut warnings: Vec<String> = Vec::new();
     let layers = match p.print.as_str() {
         "none" => None,
         "x" | "y" | "z" => {
             let axis = match p.print.as_str() { "x" => 0, "y" => 1, _ => 2 };
-            let z = st.z_tensile_mpa.ok_or_else(|| Failure::input("print", format!("{} has no strength across the layers in the library; use none", material.name)))?;
-            Some((axis, (strength / z).max(1.0)))
+            match st.z_tensile_mpa {
+                Some(z) => Some((axis, (strength / z).max(1.0))),
+                // metals, wrought or powder bed: no across-layer value in the library, so no layer check
+                None => {
+                    warnings.push(format!("{} has no strength across the layers in the library, so the print layers are not checked (as print none).", material.name));
+                    None
+                }
+            }
         }
         _ => return Err(Failure::input("print", "expected none, x, y or z")),
     };
@@ -1226,6 +1256,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         "material_created": created_material,
         "loads": spec.cases.iter().map(|(n, f)| json!({"case": n, "force_n": f.map(|v| round(v, 2))})).collect::<Vec<_>>(),
         "printed": layers.map(|(a, r)| { let axis = ["x", "y", "z"].get(a).copied().unwrap_or("z"); json!({"layers_along": axis, "in_layer_over_across": round(r, 3)}) }),
+        "warnings": warnings,
         "bars": bars,
         "summary": {
             "bars": d.bars.len(), "candidates": d.candidates, "iterations": d.iterations,
@@ -1391,6 +1422,26 @@ mod tests {
             assert!(matches!(run(&mut clean, "bar-bracket", bad.clone()), Err(Failure::Input { .. })), "{bad}");
         }
         assert!(clean.features.is_empty() && clean.materials.is_empty());
+        // a metal with the default print=x: built without the layer check, and it says so
+        let mut metal = Fake::default();
+        let out = run(&mut metal, "bar-bracket", json!({"material": "aluminium-6061-t6"})).unwrap();
+        assert!(out["printed"].is_null());
+        assert!(out["warnings"][0].as_str().unwrap().contains("not checked"), "{}", out["warnings"]);
+        assert_eq!(run(&mut Fake::default(), "bar-bracket", json!({})).unwrap()["warnings"], json!([]));
+    }
+
+    #[test]
+    fn inputs_the_entries_used_to_fix_quietly_are_refused() {
+        let mut host = Fake::default();
+        for sf in [json!(0.5), json!(11)] {
+            assert!(matches!(run(&mut host, "materials", json!({"safety_factor": sf})), Err(Failure::Input { .. })), "{sf}");
+        }
+        assert_eq!(run(&mut host, "materials", json!({})).unwrap()["safety_factor"], 2.0);
+        // more work than the fuel allows is an input error before it starts, not a trap in SolidCraft
+        for (nx, ny, its, solver) in [(240, 80, 100, "multigrid"), (100, 30, 100, "jacobi")] {
+            let r = run(&mut host, "solver-benchmark", json!({"nx": nx, "ny": ny, "iterations": its, "solver": solver}));
+            assert!(matches!(r, Err(Failure::Input { .. })), "{nx}x{ny} {solver}");
+        }
     }
 
     #[test]
