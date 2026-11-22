@@ -48,7 +48,7 @@
 //!                                          times (0 = a round factor so the largest movement is ~8 % of the part; give two
 //!                                          runs the same value to compare), stress colours, the unloaded shape in grey
 //! Stops at the target share or just before the safety factor (away from the load/support zones) drops
-//! below sf, and writes DIR/bracket.stl (voxel faces, wall at x=0, Z up), report.json and heat maps.
+//! below sf, and writes DIR/bracket.stl (voxel faces, wall at x=0, Z up), report.txt and heat maps.
 
 #![allow(clippy::indexing_slicing, clippy::cast_precision_loss)] // command-line tool: indices come from the grid itself
 
@@ -1878,7 +1878,7 @@ fn run() -> Result<(), String> {
     }
     for c in &fin.cases {
         for (ax, name) in [(0, "x"), (1, "y"), (2, "z")] {
-            let (w, hh, rgb) = projection(&grid, &c.vm, ax, c.max_vm_away, 4);
+            let (w, hh, rgb) = projection(&grid, &c.vm, ax, stress_max, 4); // the common scale, as every other picture
             std::fs::write(format!("{out}/{}-along-{name}.png", c.name), png(w, hh, &rgb)).map_err(|e| e.to_string())?;
         }
         rep += &format!("{}: away peak {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm\n", c.name, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.p99_vm, c.max_disp);

@@ -35,13 +35,29 @@ with which SolidCraft version.
 
 ## Conventions
 
-- **No `unwrap`, `expect`, `panic` or indexing in non-test code** (clippy denies
-  them); inputs are treated as hostile.
+- **No `unwrap`, `expect`, `panic` or indexing in non-test library code** (clippy
+  denies them; the command-line tools in `src/bin` and `examples` may allow indexing);
+  inputs are treated as hostile. Command-line tools read their options with `src/cli.rs`,
+  so an unknown key or a bad value is an error.
 - **The version is in `Cargo.toml` and `tools/gen_manifest.py`**; change both.
 - **A material value names its source** in `materials/library.json`. Do not add
   values from memory; cite the standard or datasheet.
 - **GitHub Actions are pinned to a full commit SHA** with the version in a
   comment; Dependabot proposes updates.
+
+## Developer tools
+
+Not part of the plugin; for measuring and checking the solvers by hand.
+
+| File | What it is for |
+|---|---|
+| `examples/bench.rs` | Native run of the solver benchmark, to compare with `tests/bench-wasm.sh` |
+| `examples/bench_parts.rs` | Time of each solver part on its own (perf is not allowed on this setup) |
+| `examples/hole_peak.rs` | Peak stress at a hole against the grid size (Peterson Kt check) |
+| `examples/beam_look.rs`, `examples/beam_prof.rs` | Look at and time one `beam` optimisation |
+| `examples/gpu_probe.rs`, `examples/gpu_check.rs` | GPU adapter and GPU-vs-CPU solve check (`--features gpu`) |
+| `tests/bench-wasm.sh` | Time and fuel of the benchmark inside the installed SolidCraft |
+| `tools/beam_to_script.py` | `beam_opt`'s `design.json` as a SolidCraft command script (`solidcraft-cli run`) |
 
 ## Issues and pull requests
 
