@@ -78,6 +78,20 @@ pub struct Output {
 
 const AXIS: [&str; 3] = ["x", "y", "z"];
 
+/// The share weight of a load node at `p`: on the ring of a hole (`(centre a, centre b, radius)`,
+/// within `band`), cos of the angle between the node's direction from the centre and the force, 0 on the
+/// far side; anywhere else 1.
+fn bearing_weight(p: (f64, f64), holes: &[(f64, f64, f64)], force: (f64, f64), band: f64) -> f64 {
+    let size = (force.0 * force.0 + force.1 * force.1).sqrt();
+    for &(ca, cb, r) in holes {
+        let d = ((p.0 - ca).powi(2) + (p.1 - cb).powi(2)).sqrt();
+        if (d - r).abs() <= band && d > 0.0 && size > 0.0 {
+            return (((p.0 - ca) * force.0 + (p.1 - cb) * force.1) / (d * size)).max(0.0);
+        }
+    }
+    1.0
+}
+
 /// Runs the check. `Err` carries a message for the user.
 pub fn check(input: &Input) -> Result<Output, String> {
     if !(input.e_mpa.is_finite() && input.e_mpa > 0.0) || !(input.nu.is_finite() && (0.0..0.5).contains(&input.nu)) {
@@ -349,9 +363,28 @@ pub fn check(input: &Input) -> Result<Output, String> {
             }
         }
     }
+    // A pin in a hole only bears on the side the force pushes toward: those nodes get cos(angle to the
+    // force) of it (the usual cosine bearing spread), the far side none. Other faces share it evenly.
+    let holes: Vec<(f64, f64, f64)> = resolve_faces(input.load, input.faces, w, &lo, &hi, h, "load")?
+        .iter()
+        .filter_map(|f| match f.geom {
+            FaceGeom::Cylinder { origin, radius, .. } => Some((comp(&origin, a), comp(&origin, b), radius)),
+            _ => None,
+        })
+        .filter(|&(ca, cb, _)| {
+            // a hole, not a boss: no material at the centre
+            let (ci, cj) = (((ca - a0) / h).floor(), ((cb - b0) / h).floor());
+            !(ci >= 0.0 && cj >= 0.0 && (ci as usize) < nx && (cj as usize) < ny && present.get(ci as usize * ny + cj as usize).copied().unwrap_or(false))
+        })
+        .collect();
+    let mut weights: Vec<f64> = load_nodes.iter().map(|&n| bearing_weight(node_pos(n / nodes_y, n % nodes_y), &holes, (fa, fb), 0.75 * h)).collect();
+    if weights.iter().sum::<f64>() <= 0.0 {
+        weights = vec![1.0; load_nodes.len()];
+    }
+    let total_weight: f64 = weights.iter().sum();
     let mut load = vec![0.0; ndof];
-    let share = 1.0 / load_nodes.len() as f64;
-    for n in &load_nodes {
+    for (n, wt) in load_nodes.iter().zip(&weights) {
+        let share = wt / total_weight;
         if let Some(slot) = load.get_mut(2 * n) {
             *slot += fa * share;
         }
@@ -829,6 +862,28 @@ mod tests {
         let (lo, hi) = peaks.iter().fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
         assert!(lo > 0.90 * 48.4 && hi < 1.04 * 48.4, "peaks {peaks:?}");
         assert!(hi - lo < 0.06 * hi, "peak jumps with the hole position: {peaks:?}");
+    }
+
+    #[test]
+    fn a_pin_bears_on_the_side_it_pushes_toward() {
+        let holes = [(0.0, 0.0, 5.0)];
+        let w = |x: f64, y: f64| bearing_weight((x, y), &holes, (3000.0, 0.0), 0.5);
+        assert!((w(5.0, 0.0) - 1.0).abs() < 1e-12);
+        assert_eq!(w(-5.0, 0.0), 0.0);
+        assert!(w(0.0, 5.0).abs() < 1e-12);
+        assert!((w(3.0, 4.0) - 0.6).abs() < 1e-12);
+        assert_eq!(w(50.0, 0.0), 1.0, "a node off the ring keeps an even share");
+        // a lug pulled by its pin: the peak sits in the ligament past the hole, not behind it
+        let (pos, tri) = plate_with_hole_mesh([120.0, 40.0, 5.0], [95.0, 20.0], 5.0, 96);
+        let (_, _, mut faces) = box_mesh([120.0, 40.0, 5.0]);
+        faces.push(Face { index: 9, name: "F7:pin".into(), centroid: [95.0, 20.0, 2.5], area: std::f64::consts::TAU * 5.0 * 5.0, geom: FaceGeom::Cylinder { axis: [0.0, 0.0, 1.0], origin: [95.0, 20.0, 0.0], radius: 5.0 } });
+        let input = Input { positions: &pos, triangles: &tri, faces: &faces, plane: PlaneChoice::Auto, resolution: 240, fixed: "-x", load: "F7:pin", force: [3000.0, 0.0, 0.0], e_mpa: 68_900.0, nu: 0.33 };
+        let out = check(&input).unwrap();
+        assert!(out.converged);
+        assert!(out.max_vm_at[0] > 88.0, "peak at {:?}", out.max_vm_at);
+        // net section 3000 N / (30 mm x 5 mm) = 20 MPa; a pin-loaded lug peaks several times that
+        // (103.6 MPa here; spreading the load over the whole ring gave 40.0 MPa)
+        assert!(out.max_vm > 3.0 * 20.0, "peak {} MPa", out.max_vm);
     }
 
     #[test]

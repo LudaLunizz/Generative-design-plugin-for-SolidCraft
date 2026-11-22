@@ -597,7 +597,8 @@ impl GpuMg {
             // Every step ends in a sync, so pausing here keeps even short stretches under the limit.
             throttle(step_start.elapsed());
             if s_prev[3].sqrt() <= tol * fnorm || s_prev[4] != 0.0 || it >= max {
-                // This step's update has already run; it only lowers the residual further.
+                // This step's update has already run, so the flag describes the residual one step back;
+                // topo2d::solve checks the returned u on the CPU.
                 converged = s_prev[3].sqrt() <= tol * fnorm;
                 break;
             }

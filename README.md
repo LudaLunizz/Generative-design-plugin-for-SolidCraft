@@ -111,7 +111,7 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
   the plate is ignored, with a warning: bending out of the plane is not covered.
 - Checked against beam theory: a 100 x 10 x 5 mm aluminium cantilever under 100 N gives a tip
   deflection of 1.170 mm (theory 1.17) and a peak of 121 MPa (theory 120) in SolidCraft.
-- Limits: linear elastic, small deflections, rigid supports, the load spread evenly; flat parts
+- Limits: linear elastic, small deflections, rigid supports, the load spread evenly (on a hole: over the side a pin bears on); flat parts
   of one thickness (it warns when the outline changes through the thickness or the part is
   thick); peaks at sharp inside corners grow with finer grids (it warns; round the corner, or
   judge by the 99th percentile it also reports). A design check, not a certified analysis.

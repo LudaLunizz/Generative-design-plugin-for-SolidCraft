@@ -1438,7 +1438,17 @@ fn run() -> Result<(), String> {
     if !(0.5..=10.0).contains(&h) || !(0.0..1.0).contains(&target) || !(0.005..=0.3).contains(&step) || tip > by.min(bz) {
         return Err("check voxel (0.5-10), target (0-1), step (0.005-0.3), tip <= base".into());
     }
-    let out = o.get("out").cloned().unwrap_or_else(|| "eso3d-out".into());
+    let out = match o.get("out") {
+        Some(dir) => dir.clone(),
+        None => {
+            // the default folder is shared by every run without out=: never write over an earlier one
+            let dir = "eso3d-out".to_string();
+            if std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()) {
+                return Err(format!("{dir} already holds an earlier run; give out=DIR (or move {dir} away)"));
+            }
+            dir
+        }
+    };
     let m = Library::builtin()?.find(o.get("material").map_or("petg-printed", String::as_str)).ok_or("material not in the library")?.clone();
     let s = m.strengths();
     let (e_gpa, nu) = (s.young_modulus_gpa.ok_or("no stiffness")?, s.poisson_ratio.ok_or("no Poisson ratio")?);
