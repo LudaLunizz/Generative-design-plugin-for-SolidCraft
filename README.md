@@ -39,8 +39,8 @@ supports, aluminium 6061-T6. Peak von Mises away from the pads **5.4 MPa** (safe
 on the 240 MPa minimum yield), 14.4 MPa right at the pads, mid-span moves 61 µm; first yield at
 about 22 kN. The members are used evenly: tension (blue) in the bottom chord and the diagonals
 that run down to it, compression (red) in the top chord and the arch under the load. Solver check
-on a solid bar of the same size: within 6 % (stress) and 4 % (deflection) of beam theory. A flat
-(2D) check: sideways buckling of the thin compression members is not checked.
+on a solid bar of the same size: within 6 % (stress) and 4 % (deflection) of beam theory. This is
+a flat (2D) check; buckling is checked separately below.
 
 ![von Mises stress of the MBB beam](docs/showcase/stress-von-mises.png)
 ![Tension and compression in the MBB beam](docs/showcase/stress-tension-compression.png)
@@ -48,6 +48,29 @@ on a solid bar of the same size: within 6 % (stress) and 4 % (deflection) of bea
 
 Re-run: export the body as STL, then `python3 docs/showcase/stress_beam.py beam.stl out/` (needs
 numpy, scipy, pillow and matplotlib).
+
+**Buckling check of the same beam.** A linear buckling analysis of the same body: in the plane
+(plane stress with the geometric stiffness) and sideways, out of the plate (a thick-plate model
+loaded with the same stresses), the beam ends held upright. Both models match Euler's formula
+within 0.1 % on a pinned 200 x 10 x 10 mm strut; 1.0 mm and 0.5 mm grids give the same numbers.
+
+| What buckles | Load | Times 500 N |
+|---|---|---|
+| Members bending within the plate | 454 kN | 908 |
+| The whole beam tipping sideways, load pad free to slide sideways | **10.3 kN** | **21** |
+| Sideways, load pad held sideways | 56 kN | 113 |
+| (for comparison) first yield, from the stress test | about 22 kN | about 44 |
+
+The thin members do not buckle on their own. What fails first is the whole beam tipping sideways
+(lateral-torsional buckling), at about 10 kN, before the metal yields, unless whatever presses on
+the middle also holds it sideways. These are loads for perfect geometry: a real beam with small
+imperfections buckles somewhat earlier.
+
+![Sideways buckling mode with the load pad free](docs/showcase/buckling-sideways.png)
+![Sideways buckling mode with the load pad held](docs/showcase/buckling-sideways-load-held.png)
+![In-plane buckling mode](docs/showcase/buckling-in-plane.png)
+
+Re-run: `python3 docs/showcase/buckle_beam.py beam.stl out/ 0.5` (cell size in mm; same packages).
 
 Version 0.8.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 26 materials pass SolidCraft's card check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it); 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
 check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
