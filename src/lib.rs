@@ -5,6 +5,7 @@
 //! numbers and are withdrawn until a real solver backs them.
 
 pub mod beam;
+pub mod cli;
 pub mod engine;
 #[cfg(feature = "gpu")]
 pub mod gpu;

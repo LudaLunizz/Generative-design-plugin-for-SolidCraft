@@ -17,8 +17,9 @@
 
 #![allow(clippy::indexing_slicing)] // command-line tool: every index below follows a length check
 
+use generative_design_engine::cli::{self, case, ranged, side};
 use generative_design_engine::library::Library;
-use generative_design_engine::stress3d::{Case, LayerStrengths, across_layers, Region, Setup, analyse_with, png, projection, read_stl, transversely_isotropic_d, tsai_wu_ratio, voxelize};
+use generative_design_engine::stress3d::{LayerStrengths, across_layers, Region, Setup, analyse_with, png, projection, read_stl, transversely_isotropic_d, tsai_wu_ratio, voxelize};
 use serde_json::json;
 use std::time::Instant;
 
@@ -26,28 +27,6 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("stress3d_printed: {e}");
         std::process::exit(2);
-    }
-}
-
-fn numbers(s: &str, n: usize, what: &str) -> Result<Vec<f64>, String> {
-    let v: Result<Vec<f64>, _> = s.split(',').map(|x| x.trim().parse::<f64>()).collect();
-    let v = v.map_err(|_| format!("{what}: numbers separated by commas"))?;
-    if v.len() != n {
-        return Err(format!("{what}: {n} numbers"));
-    }
-    Ok(v)
-}
-
-fn pn(v: String, name: &str) -> Result<f64, String> {
-    v.parse().map_err(|_| format!("{name}: a number"))
-}
-
-fn axis(s: &str) -> Result<usize, String> {
-    match s {
-        "x" => Ok(0),
-        "y" => Ok(1),
-        "z" => Ok(2),
-        _ => Err("axis: x, y or z".into()),
     }
 }
 
@@ -66,35 +45,27 @@ fn run() -> Result<(), String> {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match a.as_str() {
             "--jacobi" => multigrid = false,
-            "--voxel" => voxel = pn(value("--voxel")?, "--voxel")?,
+            "--voxel" => voxel = ranged(&value("--voxel")?, "--voxel", 0.2, 50.0)?,
             "--material" => material = value("--material")?,
             "--fix" => fix = Some(value("--fix")?),
             "--pin" => pin = Some(value("--pin")?),
             "--out" => out = Some(value("--out")?),
-            "--walls" => walls = pn(value("--walls")?, "--walls")?,
-            "--wall-first" => wall_first = pn(value("--wall-first")?, "--wall-first")?,
-            "--wall-step" => wall_step = pn(value("--wall-step")?, "--wall-step")?,
-            "--top-layers" => top_layers = pn(value("--top-layers")?, "--top-layers")?,
-            "--bottom-layers" => bottom_layers = pn(value("--bottom-layers")?, "--bottom-layers")?,
-            "--layer" => layer = pn(value("--layer")?, "--layer")?,
-            "--infill" => infill = pn(value("--infill")?, "--infill")?,
-            "--infill-exp" => infill_exp = pn(value("--infill-exp")?, "--infill-exp")?,
-            "--z-tensile" => z_tensile = Some(pn(value("--z-tensile")?, "--z-tensile")?),
-            "--z-long" => z_long = pn(value("--z-long")?, "--z-long")?,
-            "--z-modulus" => z_modulus = Some(pn(value("--z-modulus")?, "--z-modulus")?),
+            "--walls" => walls = ranged(&value("--walls")?, "--walls", 1.0, 50.0)?,
+            "--wall-first" => wall_first = ranged(&value("--wall-first")?, "--wall-first", 0.05, 5.0)?,
+            "--wall-step" => wall_step = ranged(&value("--wall-step")?, "--wall-step", 0.05, 5.0)?,
+            "--top-layers" => top_layers = ranged(&value("--top-layers")?, "--top-layers", 0.0, 200.0)?,
+            "--bottom-layers" => bottom_layers = ranged(&value("--bottom-layers")?, "--bottom-layers", 0.0, 200.0)?,
+            "--layer" => layer = ranged(&value("--layer")?, "--layer", 0.02, 2.0)?,
+            "--infill" => infill = ranged(&value("--infill")?, "--infill", 0.01, 1.0)?,
+            "--infill-exp" => infill_exp = ranged(&value("--infill-exp")?, "--infill-exp", 1.0, 3.0)?,
+            "--z-tensile" => z_tensile = Some(ranged(&value("--z-tensile")?, "--z-tensile", 0.01, 5000.0)?),
+            "--z-long" => z_long = ranged(&value("--z-long")?, "--z-long", 0.01, 1000.0)?,
+            "--z-modulus" => z_modulus = Some(ranged(&value("--z-modulus")?, "--z-modulus", 0.001, 1000.0)?),
             "--mass-only" => mass_only = true,
-            "--density" => density = pn(value("--density")?, "--density")?,
-            "--case" => {
-                let v = value("--case")?;
-                let parts: Vec<&str> = v.split(':').collect();
-                let (name, force, moment) = match parts.as_slice() {
-                    [n, f] => (n.to_string(), numbers(f, 3, "force")?, vec![0.0; 3]),
-                    [n, f, m] => (n.to_string(), numbers(f, 3, "force")?, numbers(m, 3, "moment")?),
-                    _ => return Err("--case NAME:FX,FY,FZ[:MX,MY,MZ]".into()),
-                };
-                cases.push(Case { name, force: [force[0], force[1], force[2]], moment: [moment[0], moment[1], moment[2]] });
-            }
+            "--density" => density = ranged(&value("--density")?, "--density", 0.01, 25.0)?,
+            "--case" => cases.push(case(&value("--case")?)?),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            s if stl.is_some() => return Err(format!("{s}: one STL file only (or an option without --)")),
             s => stl = Some(s.to_string()),
         }
     }
@@ -109,35 +80,17 @@ fn run() -> Result<(), String> {
     let m = library.find(&material).ok_or(format!("material {material:?} is not in the library"))?;
     let s = m.strengths();
     let (e_gpa, nu) = (s.young_modulus_gpa.ok_or("material has no stiffness")?, s.poisson_ratio.ok_or("material has no Poisson ratio")?);
-    let strength = s.tensile_mpa.or(s.yield_mpa).ok_or("material has no strength")?;
+    let strength = s.yield_mpa.or(s.tensile_mpa).ok_or("material has no strength")?; // as the library and eso3d
     let z_tensile = match z_tensile.or(s.z_tensile_mpa) {
         Some(z) => z,
         None if mass_only => 0.0, // not used: --mass-only stops before the stress check
         None => return Err(format!("{material} has no across-layer strength in the library: give --z-tensile")),
     };
     let fix = fix.unwrap_or_else(|| "zmin".into());
-    let (fix_axis, fix_max) = match fix.as_str() {
-        "xmin" => (0, false),
-        "xmax" => (0, true),
-        "ymin" => (1, false),
-        "ymax" => (1, true),
-        "zmin" => (2, false),
-        "zmax" => (2, true),
-        _ => return Err("--fix: xmin, xmax, ymin, ymax, zmin or zmax".into()),
-    };
+    let (fix_axis, fix_max) = side(&fix)?;
     let pin = pin.unwrap_or_else(|| "x,0,0,1".into());
-    let pp: Vec<&str> = pin.split(',').collect();
-    let [a, c1, c2, r] = pp.as_slice() else { return Err("--pin AXIS,C1,C2,R".into()) };
-    let pa = axis(a)?;
-    let nums = numbers(&format!("{c1},{c2},{r}"), 3, "--pin")?;
-    let mut point = [0.0; 3];
-    let others: Vec<usize> = (0..3).filter(|k| *k != pa).collect();
-    for (k, v) in others.iter().zip(&nums) {
-        point[*k] = *v;
-    }
-    let mut dir = [0.0; 3];
-    dir[pa] = 1.0;
-    let radius = nums[2];
+    let (point, dir, radius) = cli::pin(&pin)?;
+    let pa = dir.iter().position(|d| *d == 1.0).unwrap_or(0);
 
     let t0 = Instant::now();
     let bytes = std::fs::read(&stl).map_err(|e| format!("{stl}: {e}"))?;

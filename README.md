@@ -306,7 +306,8 @@ All views of runs 6 to 11b, the numbers of runs 1 to 11b and the raw reports are
 
 - Inputs are hostile: unknown fields, non-objects, bad numbers, empty/duplicate/oversized body
   names are refused with `invalid-input` before any edit. No unwrap/expect/panic/indexing in
-  non-test code (clippy-denied); `unsafe` only in the generated WIT bindings.
+  non-test library code (clippy-denied; the command-line tools in `src/bin` and `examples` allow
+  indexing and some unwrap); `unsafe` only in the generated WIT bindings.
 - Host errors pass through unchanged, so SolidCraft rolls the transaction back.
 - Cancellation is checked before each edit.
 - Limits: 1e11 fuel, 64 MiB, 30 s (`plugin.json`): inside SolidCraft's default ceilings, so no extra approval.
