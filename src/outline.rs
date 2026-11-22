@@ -516,15 +516,21 @@ fn drop_collinear(points: &[Point], closed: bool) -> Vec<Point> {
     out
 }
 
-/// Whether any two segments of the loops cross (within a loop or between loops). Segments are at
-/// most about a cell long, so a grid of 1-cell buckets finds every candidate pair.
+/// Whether any two segments of the loops cross (within a loop or between loops). Each segment goes into
+/// every 1-cell bucket its bounding box touches, so two crossing segments always share a bucket,
+/// whatever their length (the smoothing offsets make some about 1.4 cells long).
 fn any_crossing(loops: &[Vec<Point>]) -> bool {
     let mut buckets: HashMap<(i64, i64), Vec<(usize, usize)>> = HashMap::new();
     for (l, pts) in loops.iter().enumerate() {
         for k in 0..pts.len() {
             if let (Some(a), Some(b)) = (pts.get(k), pts.get((k + 1) % pts.len())) {
-                let key = (((a.0 + b.0) / 2.0).floor() as i64, ((a.1 + b.1) / 2.0).floor() as i64);
-                buckets.entry(key).or_default().push((l, k));
+                let (x0, x1) = (a.0.min(b.0).floor() as i64, a.0.max(b.0).floor() as i64);
+                let (y0, y1) = (a.1.min(b.1).floor() as i64, a.1.max(b.1).floor() as i64);
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        buckets.entry((x, y)).or_default().push((l, k));
+                    }
+                }
             }
         }
     }
@@ -532,26 +538,18 @@ fn any_crossing(loops: &[Vec<Point>]) -> bool {
         let pts = loops.get(l)?;
         Some((*pts.get(k)?, *pts.get((k + 1) % pts.len())?))
     };
-    for (&(bx, by), list) in &buckets {
-        for &s in list {
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    let Some(other) = buckets.get(&(bx + dx, by + dy)) else { continue };
-                    for &t in other {
-                        if t <= s {
-                            continue;
-                        }
-                        let n = loops.get(s.0).map_or(0, Vec::len);
-                        let neighbours = s.0 == t.0 && (t.1 == (s.1 + 1) % n || s.1 == (t.1 + 1) % n);
-                        if neighbours {
-                            continue;
-                        }
-                        if let (Some((p, q)), Some((r, u))) = (seg(s), seg(t))
-                            && crosses(p, q, r, u)
-                        {
-                            return true;
-                        }
-                    }
+    for list in buckets.values() {
+        for (n_s, &s) in list.iter().enumerate() {
+            for &t in list.iter().skip(n_s + 1) {
+                let n = loops.get(s.0).map_or(0, Vec::len);
+                let neighbours = s.0 == t.0 && (t.1 == (s.1 + 1) % n || s.1 == (t.1 + 1) % n);
+                if s == t || neighbours {
+                    continue;
+                }
+                if let (Some((p, q)), Some((r, u))) = (seg(s), seg(t))
+                    && crosses(p, q, r, u)
+                {
+                    return true;
                 }
             }
         }
@@ -771,6 +769,14 @@ mod tests {
         assert!(any_crossing(&[eight]));
         let square = vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
         assert!(!any_crossing(&[square]));
+    }
+
+    #[test]
+    fn crossing_finds_long_segments_whose_middles_are_buckets_apart() {
+        // middles at (1.1, 0.5) and (3.05, 2.5): two buckets apart in x, yet the segments cross at x 2.13
+        let a = vec![(0.0, 0.5), (2.2, 0.5)];
+        let b = vec![(1.9, 0.0), (4.2, 5.0)];
+        assert!(any_crossing(&[a, b]));
     }
 
     #[test]

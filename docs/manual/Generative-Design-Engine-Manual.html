@@ -18,7 +18,7 @@ p { margin: 5pt 0; }
 ol, ul { margin: 3pt 0 6pt; padding-left: 16pt; }
 </style></head><body>
 <h1>Generative Design Engine: user manual</h1>
-<div class="sub">SolidCraft plugin, version 0.9.0 (tested on SolidCraft 0.45.0). Written 21 Nov 2026, updated the same day for 0.7.0 (material library), 0.7.2 (Tsai-Wu, across-layer stiffness) and 0.8.0 (bar bracket), and on 22 Nov for 0.9.0 (review fixes). This manual covers day-to-day use. The README in the repository has the measurements, the sources and the reasons behind the design.<br>Repository: github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft</div>
+<div class="sub">SolidCraft plugin, version 0.10.0 (tested on SolidCraft 0.45.0). Written 21 Nov 2026, updated the same day for 0.7.0 (material library), 0.7.2 (Tsai-Wu, across-layer stiffness) and 0.8.0 (bar bracket), and on 22 Nov for 0.9.0 (review fixes) and 0.10.0 (custom plate setup, review round 2). This manual covers day-to-day use. The README in the repository has the measurements, the sources and the reasons behind the design.<br>Repository: github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft</div>
 
 <div class="box"><b>In short:</b> the plugin adds seven commands to SolidCraft. With them you put real engineering materials on your bodies, read mass and strength per body, check how much stress a flat part gets under a load, and let the computer design a light plate for you. Next to the plugin there are five command-line tools that do the heavy work (3D parts, finer plates, beams) outside SolidCraft's time limits.</div>
 
@@ -37,8 +37,9 @@ ol, ul { margin: 3pt 0 6pt; padding-left: 16pt; }
 <tr><td><b>Materials</b> (<code>materials</code>)</td><td>read</td><td>The library: every material with stiffness, density and strength, and the allowable stress at your safety factor.</td></tr>
 <tr><td><b>Apply material</b> (<code>apply-material</code>)</td><td>edit</td><td>Puts a library material with its full engineering card in the design and assigns it to one body or to all. One undo step.</td></tr>
 <tr><td><b>Material report</b> (<code>material-report</code>)</td><td>read</td><td>Per body: material, volume, mass, stiffness, yield and tensile strength, allowable stress.</td></tr>
-<tr><td><b>Stress check</b> (<code>stress-check</code>)</td><td>read</td><td>For a flat part: where it is held, where the force pushes, how hard. Gives peak stress and where, safety factor (pass/fail), largest displacement, a text heat map.</td></tr>
-<tr><td><b>Optimise plate</b> (<code>optimise-plate</code>)</td><td>edit</td><td>Designs a light, stiff plate (a cantilever or a beam) with a material share you choose, then draws it as a sketch and extrudes it into a new body with the material on it. One undo step.</td></tr>
+<tr><td><b>Stress check</b> (<code>stress-check</code>)</td><td>read</td><td>For a flat part: where it is held, where the force pushes, how hard. Gives peak stress and where, safety factor (pass/fail; "Not checked" when the solve did not converge, no stress was measured or more than 5 % of the force points through the plate), largest displacement, a text heat map.</td></tr>
+<tr><td><b>Optimise plate</b> (<code>optimise-plate</code>)</td><td>edit</td><td>Designs a light, stiff plate (a cantilever, a beam or your own setup) with a material share you choose, then draws it as a sketch and extrudes it into a new body with the material on it. One undo step.</td></tr>
+<tr><td><b>Bar bracket</b> (<code>bar-bracket</code>)</td><td>edit</td><td>Designs a wall bracket of round bars sized for strength, buckling and (for printed plastics) the layers, and builds it with its countersunk screw holes as a new body. One undo step.</td></tr>
 <tr><td><b>Solver benchmark</b> (<code>solver-benchmark</code>)</td><td>read</td><td>A development tool: runs the optimiser on a test case and reports the work done. You do not need it for design work.</td></tr>
 </table>
 <p>"Read" commands never change the design. "Edit" commands change it as one step, so one <b>Undo</b> removes all of it (sketch, body and material together).</p>

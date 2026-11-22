@@ -517,7 +517,9 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
     let passive = p.passive_cells();
     let void = p.void_cells();
     let n_active = n - void.len();
-    let general = !void.is_empty(); // volume and sensitivities by the general path, not the linear shortcut
+    // volume and sensitivities by the general path, not the linear shortcut: the shortcut counts passive
+    // cells at their filtered density, while stiffness and the reported volume take them as 1
+    let general = !void.is_empty() || !passive.is_empty();
     let mut x = vec![p.volfrac; n];
     for &i in &void {
         if let Some(v) = x.get_mut(i) {
