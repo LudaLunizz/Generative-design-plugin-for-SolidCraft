@@ -36,7 +36,8 @@
 //!                                          volume between its two ends; checked on check_voxel, bars below sf grow
 //!                                          (at most `rounds` times); fillets of `blend` mm, mesh grid bar_res mm
 //!   taper=1                                size every point along a bar on its own (thick roots, thin middles), smoothed
-//!   size=1                                 bars also get thinner where SF > 1.3 x sf (not below min_member); keeps the lightest round that passes
+//!   size=1                                 bars also get thinner where SF > 1.3 x sf (not below min_member), at most
+//!                                          10 % per round; keeps the lightest round that passes (none passes: the closest)
 //!   plate=frame [strip=12] hold=screws     wall plate as pads round screws and bar roots joined by strips; held only at the
 //!                                          screws (default with a frame; hold=wall glues the whole wall face as before;
 //!                                          hold=contact: screws, and the wall face pushes back where the plate presses)
@@ -773,6 +774,12 @@ fn buckling(bars: &[Bar], an: &Analysis, g: &Grid, sol: &[bool], e_mpa: f64, km:
 /// New radii from the stress at every point: thicker where SF < sf, thinner (two_way) where SF > 1.3 sf, never
 /// below r_min; `taper`: every point on its own, then smoothed so the bar has no bulges and no cone steeper than
 /// half its length; else the whole bar by its worst point. Points with no stress measured take their neighbour's.
+/// The weakest safety factor of a round: every bar's strength and buckling, and the plate.
+fn weakest(peak: &[f64], buck: &[(f64, f64, f64)], plate_peak: f64, strength: f64) -> f64 {
+    let sf_of = |v: f64| strength / v.max(1e-12);
+    peak.iter().zip(buck).map(|(p, b)| sf_of(*p).min(b.2)).fold(sf_of(plate_peak), f64::min)
+}
+
 fn resize(bar: &Bar, peak: &[f64], sf: f64, strength: f64, two_way: bool, taper: bool, r_min: f64) -> Vec<f64> {
     let factor = |pk: f64| {
         let s_now = strength / pk.max(1e-12);
@@ -780,7 +787,8 @@ fn resize(bar: &Bar, peak: &[f64], sf: f64, strength: f64, two_way: bool, taper:
         if s_now < sf {
             (sf * pk / strength).cbrt().clamp(1.05, 1.5)
         } else if two_way && s_now > 1.3 * sf {
-            (1.1 * sf * pk / strength).cbrt().clamp(0.7, 0.95)
+            // at most 10 % thinner per round: bigger steps overshoot and the sizing swings (run 13)
+            (1.1 * sf * pk / strength).cbrt().clamp(0.9, 0.95)
         } else {
             1.0
         }
@@ -1724,7 +1732,8 @@ fn run() -> Result<(), String> {
         }
         let mut round = 0;
         type State = (Vec<[[f64; 3]; 3]>, Vec<[f64; 3]>, Vec<[u32; 3]>, Grid, Analysis, Vec<f64>, f64, Vec<Bar>, usize, f64, Vec<(f64, f64, f64)>);
-        let (mut best, mut last): (Option<State>, Option<State>) = (None, None);
+        // no round passing: keep the closest one (highest weakest SF), not simply the last
+        let (mut best, mut closest): (Option<State>, Option<(f64, State)>) = (None, None);
         loop {
             let tris = bar_mesh(&grid, &keep, &list, blend, res, &holes, [hr, sr], xb, strip);
             let (pos, tri) = index(&tris);
@@ -1786,37 +1795,40 @@ fn run() -> Result<(), String> {
             let plate_sf = sf_of(plate_peak);
             let plate_off = strip > 0.0 && (plate_sf < sf || (two_way && plate_sf > 1.3 * sf && strip > 8.0));
             let stop = round >= rounds || (weak == 0 && !plate_off && (!two_way || slack == 0));
-            let next_strip = if plate_off { (strip * (1.1 * sf / plate_sf).clamp(0.8, 1.6)).clamp(8.0, 40.0) } else { strip };
+            let next_strip = if plate_off { (strip * (1.1 * sf / plate_sf).clamp(0.9, 1.6)).clamp(8.0, 40.0) } else { strip };
             // buckling: Euler load goes with d^4, so a bar below sf grows by (sf / SF)^1/4, and no bar is thinned below that
             let next: Vec<Vec<f64>> = list.iter().zip(&station).zip(&buck).map(|((b, st), bk)| {
                 let floor = if bk.2.is_finite() { (sf / bk.2).powf(0.25).min(1.5) } else { 0.0 };
                 resize(b, st, sf, strength, two_way, taper, r_min).iter().zip(&b.r).map(|(n, r)| n.max(r * floor)).collect()
             }).collect();
+            let w = if solved { weakest(&peak, &buck, plate_peak, strength) } else { 0.0 };
             let state = (tris, pos, tri, g, an, peak, plate_peak, list.clone(), round, strip, buck);
             // a round whose solve did not converge (or whose wall contact did not settle) never counts as passing
             if solved && weak == 0 && sf_of(plate_peak) >= sf && best.as_ref().is_none_or(|b| vol < volume(&b.0)) {
                 best = Some(state);
-            } else {
-                last = Some(state);
+            } else if closest.as_ref().is_none_or(|(c, _)| w > *c) {
+                closest = Some((w, state));
             }
             if stop {
                 break;
             }
+            let (before, strip_before): (Vec<Vec<f64>>, f64) = (list.iter().map(|b| b.r.clone()).collect(), strip);
             strip = next_strip;
             for (b, r) in list.iter_mut().zip(next) {
                 b.r = r;
             }
             // a step that changes nothing would repeat the same round
-            if round > 0 && last.as_ref().is_some_and(|l| l.7.iter().zip(&list).all(|(a, b)| a.r == b.r)) && strip == last.as_ref().map_or(strip, |l| l.9) {
+            if round > 0 && list.iter().zip(&before).all(|(b, r)| &b.r == r) && strip == strip_before {
                 break;
             }
             round += 1;
         }
         let passed = best.is_some();
-        let (tris, pos, tri, g, an, peak, plate_peak, list, used, strip, buck) = best.or(last).ok_or("no bar round ran")?;
+        let closest_sf = closest.as_ref().map_or(0.0, |c| c.0);
+        let (tris, pos, tri, g, an, peak, plate_peak, list, used, strip, buck) = best.or(closest.map(|c| c.1)).ok_or("no bar round ran")?;
         std::fs::write(format!("{out}/bars.stl"), tris_stl(&tris)).map_err(|e| e.to_string())?;
         let v = volume(&tris);
-        let mut rep = format!("Round bars from {}: {} pillars, each a round bar of its own voxel volume between its ends (fillets {blend} mm); sizing {} to SF {sf}, {round} rounds, kept round {used}{}\n", from.as_deref().unwrap_or("this run"), list.len(), match (two_way, taper) { (true, true) => "both ways, point by point along each bar (tapered)", (true, false) => "both ways (thinner and thicker)", (false, true) => "only thicker, point by point (tapered)", _ => "only thicker" }, if passed { " (the lightest that passes)" } else { " (NONE PASSED: the last one)" });
+        let mut rep = format!("Round bars from {}: {} pillars, each a round bar of its own voxel volume between its ends (fillets {blend} mm); sizing {} to SF {sf}, {round} rounds, kept round {used}{}\n", from.as_deref().unwrap_or("this run"), list.len(), match (two_way, taper) { (true, true) => "both ways, point by point along each bar (tapered)", (true, false) => "both ways (thinner and thicker)", (false, true) => "only thicker, point by point (tapered)", _ => "only thicker" }, if passed { " (the lightest that passes)".to_string() } else { format!(" (NONE PASSED: the closest one, weakest SF {closest_sf:.1})") });
         rep += &format!("Wall plate: {}, {xb} mm thick; held {}\n", if strip > 0.0 { format!("frame (pads round screws and bar roots, {strip:.1} mm strips)") } else { "full box".into() }, match hold { "wall" => "on the whole wall face", "contact" => "at the screws (the material each screw clamps), and the wall pushes back where the plate presses on it (no friction)", _ => "only at the screws (the material each screw clamps; no wall contact, so on the safe side)" });
         rep += &format!("Loads at the tip: {}\n{}\n", case_list(&cases), print_line(print, strength, z_mpa));
         if creep {
@@ -1970,6 +1982,17 @@ mod tests {
         assert!(round_cone([5.0, 0.0, 0.0], a, b, 2.0, 1.0) < -1.4, "inside");
         // one sphere swallows the other
         assert!((round_cone([0.0, 0.0, 5.0], a, [0.5, 0.0, 0.0], 3.0, 1.0) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn closest_round_and_calm_thinning() {
+        // weakest SF over bar strength, buckling and the plate (47 MPa): bar 1 buckles at SF 3.0
+        let buck = [(10.0, 1e3, 50.0), (-80.0, 240.0, 3.0)];
+        assert!((weakest(&[4.7, 9.4], &buck, 4.7, 47.0) - 3.0).abs() < 1e-12);
+        assert!((weakest(&[4.7, 9.4], &[(0.0, 0.0, f64::INFINITY); 2], 23.5, 47.0) - 2.0).abs() < 1e-12, "the plate");
+        // a bar at SF 47 would ask for (1.1 x 4 / 47)^1/3 = 0.45 of its size; it gets at most 10 % thinner per round
+        let bar = Bar { pts: vec![[0.0; 3], [10.0, 0.0, 0.0]], vol: 0.0, r: vec![5.0, 5.0] };
+        assert!(resize(&bar, &[1.0, 1.0], 4.0, 47.0, true, false, 1.0).iter().all(|r| (r - 4.5).abs() < 1e-12));
     }
 
     #[test]
