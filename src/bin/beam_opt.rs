@@ -7,57 +7,66 @@
 //!   jobs=10 (threads at most; default 10)
 //!   e=68900 nu=0.33 rho=2.70 yield=276 thick=8,10,12,15,20,25,30 weight=1 tol=
 use generative_design_engine::beam::{self, BeamSpec};
+use generative_design_engine::cli::Args;
 use std::io::Write;
 
 /// A cleaned design (solid cells, tip attached) or why the optimiser failed, per volume fraction.
 type Topology = (f64, Result<(Vec<bool>, bool), String>);
 
+const KEYS: &[&str] = &["length", "depth", "tip", "minmember", "elem", "e", "nu", "rho", "yield", "load", "pad", "sf", "lsf", "defl", "rmin", "its", "weight", "gpu", "member", "thick", "vf", "jobs", "tol"];
+
 fn main() {
-    let mut kv = std::collections::HashMap::new();
+    if let Err(e) = run() {
+        eprintln!("beam_opt: {e}");
+        std::process::exit(2);
+    }
+}
+
+fn run() -> Result<(), String> {
     let mut out = String::from("beam-out");
+    let mut rest = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--out" {
-            out = args.next().unwrap_or(out);
-        } else if let Some((k, v)) = a.split_once('=') {
-            kv.insert(k.to_string(), v.to_string());
+            out = args.next().ok_or("--out needs a folder")?;
+        } else {
+            rest.push(a);
         }
     }
-    let num = |k: &str, d: f64| kv.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    let kv = Args::parse(rest, KEYS)?;
+    let num = |k: &str, d: f64| kv.num(k, d);
     let s = BeamSpec {
-        length: num("length", 5000.0),
-        depth: num("depth", 400.0),
-        tip_depth: num("tip", num("depth", 400.0)),
-        min_member_mm: num("minmember", 0.0),
-        elem: num("elem", 10.0),
-        e_mpa: num("e", 68_900.0),
-        nu: num("nu", 0.33),
-        density_g_cm3: num("rho", 2.70),
-        yield_mpa: num("yield", 276.0),
-        load_n: num("load", 98.1),
-        pad_mm: num("pad", 100.0),
-        safety: num("sf", 2.0),
-        buckling_safety: num("lsf", 3.0),
-        max_defl_mm: num("defl", 25.0),
-        rmin_cells: num("rmin", 3.0),
-        iterations: num("its", 80.0) as usize,
-        self_weight: num("weight", 1.0) != 0.0,
-        gpu: num("gpu", 0.0) != 0.0,
-        member_len_mm: num("member", 1.5 * 0.5 * (num("depth", 400.0) + num("tip", num("depth", 400.0)))),
+        length: num("length", 5000.0)?,
+        depth: num("depth", 400.0)?,
+        tip_depth: num("tip", num("depth", 400.0)?)?,
+        min_member_mm: num("minmember", 0.0)?,
+        elem: num("elem", 10.0)?,
+        e_mpa: num("e", 68_900.0)?,
+        nu: num("nu", 0.33)?,
+        density_g_cm3: num("rho", 2.70)?,
+        yield_mpa: num("yield", 276.0)?,
+        load_n: num("load", 98.1)?,
+        pad_mm: num("pad", 100.0)?,
+        safety: num("sf", 2.0)?,
+        buckling_safety: num("lsf", 3.0)?,
+        max_defl_mm: num("defl", 25.0)?,
+        rmin_cells: num("rmin", 3.0)?,
+        iterations: kv.count("its", 80)?,
+        self_weight: kv.flag("weight", true)?,
+        gpu: kv.flag("gpu", false)?,
+        member_len_mm: num("member", 1.5 * 0.5 * (num("depth", 400.0)? + num("tip", num("depth", 400.0)?)?))?,
     };
     if s.gpu && !cfg!(feature = "gpu") {
         eprintln!("gpu=1 needs a build with --features gpu; solving on the CPU");
     }
-    if let Err(e) = s.check() {
-        eprintln!("bad parameters: {e}");
-        std::process::exit(2);
-    }
-    let thick: Vec<f64> = kv.get("thick").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0]);
-    std::fs::create_dir_all(&out).unwrap();
+    s.check().map_err(|e| format!("bad parameters: {e}"))?;
+    let tol = num("tol", 0.7 * s.elem)?; // read now, so a bad value fails before the long run
+    let thick: Vec<f64> = kv.list("thick")?.unwrap_or_else(|| vec![6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0]);
+    std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
     println!("beam {} mm long, {} mm deep at the root, {} at the tip, min member {} mm, cells {} x {} of {} mm, load {} N, deflection <= {} mm, SF {} (stability {})", s.length, s.depth, s.tip_depth, s.min_member_mm, s.nx(), s.ny(), s.elem, s.load_n, s.max_defl_mm, s.safety, s.buckling_safety);
-    let vfs: Vec<f64> = kv.get("vf").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_else(|| vec![0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.22, 0.27, 0.33, 0.40]);
+    let vfs: Vec<f64> = kv.list("vf")?.unwrap_or_else(|| vec![0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.22, 0.27, 0.33, 0.40]);
     // One optimisation per volume fraction, all at once.
-    let jobs = (num("jobs", 10.0) as usize).clamp(1, 10);
+    let jobs = kv.count("jobs", 10)?.clamp(1, 10);
     let mut tops: Vec<Topology> = Vec::new();
     for chunk in vfs.chunks(jobs) {
         let done: Vec<Topology> = std::thread::scope(|sc| {
@@ -94,7 +103,7 @@ fn main() {
         println!("\nno thickness gives a design that is also laterally stable");
         std::process::exit(1);
     };
-    let loops = beam::outline(&d, s.elem, num("tol", 0.7 * s.elem));
+    let loops = beam::outline(&d, s.elem, tol);
     let cells_area = d.solid.iter().filter(|b| **b).count() as f64 * s.elem * s.elem;
     let poly_area: f64 = loops.iter().map(|l| beam::area(l)).sum();
     println!("\nbest: thickness {} mm, {:.2} kg, {} loops, {} vertices, outline area {:+.2} % against the cells", d.thickness, d.mass_kg, loops.len(), loops.iter().map(Vec::len).sum::<usize>(), (poly_area / cells_area - 1.0) * 100.0);
@@ -105,7 +114,8 @@ fn main() {
         "self_weight_n": d.weight_n, "member_width_mm": d.member_width_mm, "member_margin": d.member_margin, "ltb_pcr_n": d.ltb_pcr_n, "outline_area_mm2": poly_area,
         "loops": loops.iter().map(|l| l.iter().map(|(x, y)| [x, y]).collect::<Vec<_>>()).collect::<Vec<_>>(),
     });
-    std::fs::File::create(format!("{out}/design.json")).unwrap().write_all(serde_json::to_string(&json).unwrap().as_bytes()).unwrap();
-    std::fs::write(format!("{out}/design.svg"), beam::svg(&loops, s.length, s.depth)).unwrap();
+    std::fs::File::create(format!("{out}/design.json")).and_then(|mut f| f.write_all(json.to_string().as_bytes())).map_err(|e| format!("{out}/design.json: {e}"))?;
+    std::fs::write(format!("{out}/design.svg"), beam::svg(&loops, s.length, s.depth)).map_err(|e| format!("{out}/design.svg: {e}"))?;
     println!("wrote {out}/design.json and design.svg");
+    Ok(())
 }

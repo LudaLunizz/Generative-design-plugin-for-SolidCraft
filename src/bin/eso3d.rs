@@ -51,6 +51,7 @@
 
 #![allow(clippy::indexing_slicing, clippy::cast_precision_loss)] // command-line tool: indices come from the grid itself
 
+use generative_design_engine::cli::Args;
 use generative_design_engine::library::Library;
 use generative_design_engine::stress3d::{Analysis, Case, Contact, Grid, Region, Setup, analyse, heat, png, printed_stress, projection, read_stl, voxelize};
 use std::collections::HashMap;
@@ -1393,6 +1394,16 @@ fn parse_holes(s: &str) -> Result<Vec<[f64; 2]>, String> {
     }).collect()
 }
 
+/// Every key eso3d takes (the list in the header).
+const KEYS: &[&str] = &[
+    "back", "bar_res", "bars", "base_y", "base_z", "blend", "blur", "buckle_k", "check", "check_voxel", "creep", "creep_modulus", "creep_strength", "deform", "force", "from", "hold", "hole", "holes", "knock", "knot", "loads", "material", "min_member", "out", "pad", "plate", "print", "reach", "rounds", "sf", "side", "sink", "size", "step", "stress_max", "strip", "taper", "target", "tip", "voxel", "z_mpa",
+];
+
+/// The grid as written next to mask.bin: cells per axis and voxel size.
+fn grid_line(g: &Grid) -> String {
+    format!("{}x{}x{} cells of {} mm", g.n[0], g.n[1], g.n[2], g.h)
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("eso3d: {e}");
@@ -1401,13 +1412,12 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let mut o: HashMap<String, String> = HashMap::new();
-    for a in std::env::args().skip(1) {
-        let (k, v) = a.split_once('=').ok_or(format!("{a}: use key=value"))?;
-        o.insert(k.into(), v.into());
-    }
-    let num = |k: &str, d: f64| -> Result<f64, String> { o.get(k).map_or(Ok(d), |v| v.parse().map_err(|_| format!("{k}: a number"))) };
+    let o = Args::parse(std::env::args().skip(1), KEYS)?;
+    let num = |k: &str, d: f64| o.num(k, d);
     let (reach, by, bz, tip, h) = (num("reach", 150.0)?, num("base_y", 80.0)?, num("base_z", 100.0)?, num("tip", 20.0)?, num("voxel", 2.5)?);
+    if ![reach, by, bz, tip].iter().all(|v| *v > 0.0 && *v <= 2000.0) {
+        return Err("reach, base_y, base_z and tip: above 0, at most 2000 mm".into());
+    }
     let (force, side, back, pad) = (num("force", 50.0)?, num("side", 15.0)?, num("back", 6.0)?, num("pad", 8.0)?);
     let (target, step, sf) = (num("target", 0.12)?, num("step", 0.04)?, num("sf", 4.0)?);
     let kmin = (num("min_member", 5.0)? / h).round().max(1.0) as usize;
@@ -1429,6 +1439,9 @@ fn run() -> Result<(), String> {
     }
 
     let n = [(reach / h).round() as usize, (by / h).round() as usize, (bz / h).round() as usize];
+    if n.iter().any(|v| *v < 2) || n.iter().product::<usize>() > 20_000_000 {
+        return Err(format!("the frustum grid {}x{}x{} needs at least 2 cells a side and at most 20 million cells: change voxel=", n[0], n[1], n[2]));
+    }
     let grid = Grid { origin: [0.0, -0.5 * n[1] as f64 * h, -0.5 * n[2] as f64 * h], h, n };
     let mut solid = vec![false; grid.cells()];
     let mut keep = vec![false; grid.cells()];
@@ -1446,7 +1459,7 @@ fn run() -> Result<(), String> {
     let fixed = Region::Side { axis: 0, max: false, depth: 0.5 * h };
     let load = Region::Side { axis: 0, max: true, depth: 0.5 * h };
     let mut cases = load_cases(o.get("loads").map_or("split", String::as_str), force, side, num("knock", 1.0)?)?;
-    let creep = o.get("creep").is_some_and(|v| v != "0");
+    let creep = o.flag("creep", false)?;
     // shortcut: no built-in creep data (the open PETG creep papers could not be read, 21 Nov 2026); add defaults per material once sourced
     let (ks, km) = if creep {
         let need = |k: &str| if o.contains_key(k) { num(k, 0.0) } else { Err(format!("creep=1 needs {k}= (0-1) from the creep data of {}", m.id)) };
@@ -1558,6 +1571,12 @@ fn run() -> Result<(), String> {
         if bytes.len() != grid.cells() {
             return Err("mask.bin does not fit this grid (same reach/base/tip/voxel needed)".into());
         }
+        // the grid it was made on (runs before 22 Nov 2026 have no mask-grid.txt: only the cell count is checked)
+        match std::fs::read_to_string(format!("{dir}/mask-grid.txt")) {
+            Ok(saved) if saved.trim() != grid_line(&grid) => return Err(format!("{dir}/mask.bin was made on grid {}, this run is {}: same reach/base/tip/voxel needed", saved.trim(), grid_line(&grid))),
+            Ok(_) => {}
+            Err(_) => eprintln!("{dir}: no mask-grid.txt (an older run): only the cell count is checked; use the same reach/base_y/base_z/voxel"),
+        }
         solid = bytes.iter().map(|b| *b != 0).collect();
         "smoothing only".to_string()
     } else { loop {
@@ -1620,6 +1639,7 @@ fn run() -> Result<(), String> {
     std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
     std::fs::write(format!("{out}/bracket.stl"), stl(&grid, &solid)).map_err(|e| e.to_string())?;
     std::fs::write(format!("{out}/mask.bin"), solid.iter().map(|v| u8::from(*v)).collect::<Vec<u8>>()).map_err(|e| e.to_string())?;
+    std::fs::write(format!("{out}/mask-grid.txt"), grid_line(&grid) + "\n").map_err(|e| e.to_string())?;
     // the kept plate is whole voxels: every column whose centre lies within `back`
     let xb = (back / h - 0.5).ceil().max(0.0) * h;
     let holes = parse_holes(o.get("holes").map_or("", String::as_str))?;
@@ -1661,16 +1681,16 @@ fn run() -> Result<(), String> {
         print!("{txt}");
         std::fs::write(format!("{out}/screws.txt"), &txt).map_err(|e| e.to_string())?;
     }
-    let (tris, thr, vol) = smooth(&grid, &solid, &keep, num("blur", 2.0)? as usize, &holes, [hr, sr], xb);
+    let (tris, thr, vol) = smooth(&grid, &solid, &keep, o.count("blur", 2)?, &holes, [hr, sr], xb);
     std::fs::write(format!("{out}/bracket-smooth.stl"), tris_stl(&tris)).map_err(|e| e.to_string())?;
     println!("smooth: {} triangles, level {thr:.3}, {:.1} cm3 against {:.1} cm3 as voxels", tris.len(), vol / 1000.0, count as f64 * cell_cm3);
-    if o.get("bars").is_some_and(|v| v != "0") {
+    if o.flag("bars", false)? {
         let reach = n[0] as f64 * h;
         let (mut list, lost) = bars(&grid, &solid, &keep);
         let arms = (0..grid.cells()).filter(|c| solid[*c] && !keep[*c]).count() as f64 * h.powi(3);
         eprintln!("{} pillars from {:.1} cm3 of arms ({:.2} cm3 belongs to none)", list.len(), arms / 1000.0, lost / 1000.0);
-        let taper = o.get("taper").is_some_and(|v| v != "0");
-        let (blend, res, rounds) = (num("blend", 3.0)?, num("bar_res", 0.75)?, num("rounds", 4.0)? as usize);
+        let taper = o.flag("taper", false)?;
+        let (blend, res, rounds) = (num("blend", 3.0)?, num("bar_res", 0.75)?, o.count("rounds", 4)?);
         if !(0.2..=h).contains(&res) || !(0.0..=20.0).contains(&blend) {
             return Err(format!("bar_res 0.2-{h} (the voxel), blend 0-20 mm"));
         }
@@ -1684,7 +1704,7 @@ fn run() -> Result<(), String> {
             eprintln!("knot={knot}: {merged} knots merged, {dropped} bars inside them dropped, {joined} parallel bars joined: {before} -> {} bars", list.len());
         }
         let r0: Vec<f64> = list.iter().map(|b| b.r.first().copied().unwrap_or(0.0)).collect();
-        let two_way = o.get("size").is_some_and(|v| v != "0");
+        let two_way = o.flag("size", false)?;
         let r_min = 0.5 * num("min_member", 5.0)?;
         let frame = o.get("plate").map_or("box", String::as_str);
         let mut strip = match frame {
@@ -2009,6 +2029,22 @@ mod tests {
         assert!(edges.iter().all(|(a, b)| edges.contains(&(*b, *a))), "the mesh has an open edge");
         let tiny = tris.iter().filter(|t| { let c = cross(sub(t[1], t[0]), sub(t[2], t[0])); dot(c, c).sqrt() / 2.0 < 1e-4 }).count();
         assert_eq!(tiny, 0, "slivers");
+    }
+
+    /// The keys the parser takes are the keys the header documents.
+    #[test]
+    fn keys_match_the_header() {
+        let src = include_str!("eso3d.rs");
+        let mut doc: Vec<&str> = src
+            .lines()
+            .filter(|l| l.starts_with("//!"))
+            .flat_map(|l| l.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '=')))
+            .filter_map(|w| w.split_once('=').map(|(k, _)| k).filter(|k| !k.is_empty()))
+            .filter(|k| !["key", "x"].contains(k))
+            .collect();
+        doc.sort_unstable();
+        doc.dedup();
+        assert_eq!(doc, KEYS);
     }
 
     #[test]

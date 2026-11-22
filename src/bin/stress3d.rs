@@ -14,8 +14,9 @@
 
 #![allow(clippy::indexing_slicing)] // command-line tool: every index below follows a length check (numbers() returns exactly n values)
 
+use generative_design_engine::cli::{self, case, ranged, side};
 use generative_design_engine::library::Library;
-use generative_design_engine::stress3d::{Case, Region, Setup, analyse, png, projection, read_stl, voxelize};
+use generative_design_engine::stress3d::{Region, Setup, analyse, png, projection, read_stl, voxelize};
 use serde_json::json;
 use std::time::Instant;
 
@@ -23,23 +24,6 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("stress3d: {e}");
         std::process::exit(2);
-    }
-}
-
-fn numbers(s: &str, n: usize, what: &str) -> Result<Vec<f64>, String> {
-    let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>().map_err(|_| format!("{what}: {x:?} is not a number"))).collect::<Result<_, _>>()?;
-    if v.len() != n || v.iter().any(|x| !x.is_finite()) {
-        return Err(format!("{what}: expected {n} finite numbers"));
-    }
-    Ok(v)
-}
-
-fn axis(s: &str) -> Result<usize, String> {
-    match s {
-        "x" => Ok(0),
-        "y" => Ok(1),
-        "z" => Ok(2),
-        _ => Err(format!("axis {s:?}: expected x, y or z")),
     }
 }
 
@@ -54,23 +38,15 @@ fn run() -> Result<(), String> {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match a.as_str() {
             "--jacobi" => multigrid = false,
-            "--voxel" => voxel = value("--voxel")?.parse().map_err(|_| "--voxel: a number in mm")?,
+            "--voxel" => voxel = ranged(&value("--voxel")?, "--voxel", 0.2, 50.0)?,
             "--material" => material = value("--material")?,
             "--fix" => fix = Some(value("--fix")?),
             "--pin" => pin = Some(value("--pin")?),
             "--out" => out = Some(value("--out")?),
-            "--sf" => sf = value("--sf")?.parse().map_err(|_| "--sf: a number")?,
-            "--case" => {
-                let v = value("--case")?;
-                let parts: Vec<&str> = v.split(':').collect();
-                let (name, force, moment) = match parts.as_slice() {
-                    [n, f] => (n.to_string(), numbers(f, 3, "force")?, vec![0.0; 3]),
-                    [n, f, m] => (n.to_string(), numbers(f, 3, "force")?, numbers(m, 3, "moment")?),
-                    _ => return Err("--case NAME:FX,FY,FZ[:MX,MY,MZ]".into()),
-                };
-                cases.push(Case { name, force: [force[0], force[1], force[2]], moment: [moment[0], moment[1], moment[2]] });
-            }
+            "--sf" => sf = ranged(&value("--sf")?, "--sf", 0.1, 100.0)?,
+            "--case" => cases.push(case(&value("--case")?)?),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            s if stl.is_some() => return Err(format!("{s}: one STL file only (or an option without --)")),
             s => stl = Some(s.to_string()),
         }
     }
@@ -91,28 +67,9 @@ fn run() -> Result<(), String> {
         _ => return Err("material has no strength".into()),
     };
     let fix = fix.ok_or("give --fix")?;
-    let (fix_axis, fix_max) = match fix.as_str() {
-        "xmin" => (0, false),
-        "xmax" => (0, true),
-        "ymin" => (1, false),
-        "ymax" => (1, true),
-        "zmin" => (2, false),
-        "zmax" => (2, true),
-        _ => return Err("--fix: xmin, xmax, ymin, ymax, zmin or zmax".into()),
-    };
+    let (fix_axis, fix_max) = side(&fix)?;
     let pin = pin.ok_or("give --pin")?;
-    let pp: Vec<&str> = pin.split(',').collect();
-    let [a, c1, c2, r] = pp.as_slice() else { return Err("--pin AXIS,C1,C2,R".into()) };
-    let pa = axis(a)?;
-    let nums = numbers(&format!("{c1},{c2},{r}"), 3, "--pin")?;
-    let mut point = [0.0; 3];
-    let others: Vec<usize> = (0..3).filter(|k| *k != pa).collect();
-    for (k, v) in others.iter().zip(&nums) {
-        point[*k] = *v;
-    }
-    let mut dir = [0.0; 3];
-    dir[pa] = 1.0;
-    let radius = nums[2];
+    let (point, dir, radius) = cli::pin(&pin)?;
 
     let t0 = Instant::now();
     let bytes = std::fs::read(&stl).map_err(|e| format!("{stl}: {e}"))?;
