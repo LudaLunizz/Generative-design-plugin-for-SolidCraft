@@ -23,6 +23,89 @@ use generative_design_engine::stress3d::{LayerStrengths, across_layers, Region, 
 use serde_json::json;
 use std::time::Instant;
 
+/// For every cell, the distance (in cells, centre to centre) to the nearest cell without material, where
+/// everything outside the grid counts as without material; 0 for an empty cell. Exact Euclidean distance
+/// transform (Felzenszwalb and Huttenlocher), one pass per axis, so linear in the number of cells.
+fn distance_to_void(n: [usize; 3], solid: &[bool]) -> Vec<f64> {
+    // padded by one empty cell on every side: every line along an axis then has a 0 to measure from
+    let p = n.map(|v| v + 2);
+    let at = |i: usize, j: usize, k: usize| (i * p[1] + j) * p[2] + k;
+    const FAR: f64 = 1e12; // larger than any squared distance, small enough that FAR + q^2 stays exact
+    let mut d = vec![0.0; p[0] * p[1] * p[2]];
+    for i in 0..n[0] {
+        for j in 0..n[1] {
+            for k in 0..n[2] {
+                if solid.get((i * n[1] + j) * n[2] + k).copied().unwrap_or(false) {
+                    d[at(i + 1, j + 1, k + 1)] = FAR;
+                }
+            }
+        }
+    }
+    let longest = p.iter().copied().max().unwrap_or(0);
+    let (mut line, mut out, mut v, mut z) = (vec![0.0; longest], vec![0.0; longest], vec![0usize; longest], vec![0.0; longest + 1]);
+    for axis in 0..3 {
+        let (a, b) = match axis {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        };
+        for x in 0..p[a] {
+            for y in 0..p[b] {
+                let index = |q: usize| {
+                    let mut ijk = [0; 3];
+                    (ijk[axis], ijk[a], ijk[b]) = (q, x, y);
+                    at(ijk[0], ijk[1], ijk[2])
+                };
+                let len = p[axis];
+                for q in 0..len {
+                    line[q] = d[index(q)];
+                }
+                // lower envelope of the parabolas f(r) + (q - r)^2
+                let mut k = 0;
+                v[0] = 0;
+                z[0] = f64::NEG_INFINITY;
+                z[1] = f64::INFINITY;
+                for q in 1..len {
+                    let qf = q as f64;
+                    // z[0] is minus infinity, so k never drops below 0
+                    let s = loop {
+                        let r = v[k] as f64;
+                        let s = ((line[q] + qf * qf) - (line[v[k]] + r * r)) / (2.0 * qf - 2.0 * r);
+                        if s > z[k] {
+                            break s;
+                        }
+                        k -= 1;
+                    };
+                    k += 1;
+                    v[k] = q;
+                    z[k] = s;
+                    z[k + 1] = f64::INFINITY;
+                }
+                let mut k = 0;
+                for (q, o) in out.iter_mut().enumerate().take(len) {
+                    while z[k + 1] < q as f64 {
+                        k += 1;
+                    }
+                    let r = q as f64 - v[k] as f64;
+                    *o = r * r + line[v[k]];
+                }
+                for q in 0..len {
+                    d[index(q)] = out[q];
+                }
+            }
+        }
+    }
+    let mut result = vec![0.0; n[0] * n[1] * n[2]];
+    for i in 0..n[0] {
+        for j in 0..n[1] {
+            for k in 0..n[2] {
+                result[(i * n[1] + j) * n[2] + k] = d[at(i + 1, j + 1, k + 1)].sqrt();
+            }
+        }
+    }
+    result
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("stress3d_printed: {e}");
@@ -116,7 +199,8 @@ fn run() -> Result<(), String> {
     let is_solid = |i: i64, j: i64, k: i64| -> bool {
         i >= 0 && j >= 0 && k >= 0 && (i as usize) < nx && (j as usize) < ny && (k as usize) < nz && solid[grid.cell_index(i as usize, j as usize, k as usize)]
     };
-    let reach = ((wall_mm + h) / h).ceil() as i64 + 1;
+    // distance from each cell to the nearest surface: one linear pass, not a cube search per cell
+    let void_dist = distance_to_void(grid.n, &solid);
     let up = (top_mm / h).ceil().max(1.0) as i64 + 1;
     let down = (bottom_mm / h).ceil().max(1.0) as i64 + 1;
     let e_core = infill.powf(infill_exp);
@@ -133,17 +217,7 @@ fn run() -> Result<(), String> {
                     continue;
                 }
                 let c = grid.cell_index(i as usize, j as usize, k as usize);
-                let mut dmin = f64::INFINITY;
-                for di in -reach..=reach {
-                    for dj in -reach..=reach {
-                        for dk in -reach..=reach {
-                            let d = ((di * di + dj * dj + dk * dk) as f64).sqrt() * h;
-                            if d < dmin && !is_solid(i + di, j + dj, k + dk) {
-                                dmin = d;
-                            }
-                        }
-                    }
-                }
+                let dmin = void_dist[c] * h;
                 let mut cv = if dmin.is_finite() { ((wall_mm - (dmin - h).max(0.0)) / h).clamp(0.0, 1.0) } else { 0.0 };
                 if let Some(s_up) = (1..=up).find(|d| !is_solid(i, j, k + d)) {
                     cv = cv.max(((top_mm - (s_up - 1) as f64 * h) / h).clamp(0.0, 1.0));
@@ -305,4 +379,38 @@ fn run() -> Result<(), String> {
         println!("written: {dir}/report.json and {} heat maps", 3 * result.cases.len());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn distance_to_void_matches_brute_force() {
+        let n = [7usize, 9, 6];
+        // an uneven solid: a block with a notch and a hollow, plus a loose cell
+        let solid: Vec<bool> = (0..n[0] * n[1] * n[2])
+            .map(|c| {
+                let (i, j, k) = (c / (n[1] * n[2]), (c / n[2]) % n[1], c % n[2]);
+                (i + 2 * j + 3 * k) % 11 != 0 && !(i == 3 && j == 4 && k == 3) && (j < 7 || i == 0)
+            })
+            .collect();
+        let d = distance_to_void(n, &solid);
+        for (c, got) in d.iter().enumerate() {
+            let (i, j, k) = ((c / (n[1] * n[2])) as i64, ((c / n[2]) % n[1]) as i64, (c % n[2]) as i64);
+            let mut best = f64::INFINITY;
+            for a in -1..=n[0] as i64 {
+                for b in -1..=n[1] as i64 {
+                    for e in -1..=n[2] as i64 {
+                        let inside = a >= 0 && b >= 0 && e >= 0 && a < n[0] as i64 && b < n[1] as i64 && e < n[2] as i64;
+                        if !inside || !solid[((a as usize) * n[1] + b as usize) * n[2] + e as usize] {
+                            best = best.min((((a - i).pow(2) + (b - j).pow(2) + (e - k).pow(2)) as f64).sqrt());
+                        }
+                    }
+                }
+            }
+            assert!((got - best).abs() < 1e-9, "cell {c}: {got} vs {best}");
+        }
+    }
 }

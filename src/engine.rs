@@ -754,7 +754,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         "solver": { "cg_iterations": out.cg_iterations, "converged": out.converged },
         "warnings": out.warnings,
         "picture": if p.picture { json!(out.picture) } else { Value::Null },
-        "method": "2D plane stress on a grid through the part's plane: linear elastic, small deflections, rigid supports, the load spread evenly over the load face. The peak is read at the surface of the part (a plane fitted to the stress of the cells next to an edge, evaluated on the edge), so it does not depend on where a round edge falls on the grid. A design check, not a certified analysis.",
+        "method": "2D plane stress on a grid through the part's plane: linear elastic, small deflections, rigid supports, the load spread evenly over the load face (on a hole: over the side the force pushes toward, as a pin bears). The peak is read at the surface of the part (a plane fitted to the stress of the cells next to an edge, evaluated on the edge), so it does not depend on where a round edge falls on the grid. A design check, not a certified analysis.",
     }))
 }
 
@@ -1386,6 +1386,15 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     host.progress(1.0, "Done");
 
     let worst = |f: &dyn Fn(&crate::truss::Bar) -> f64| d.bars.iter().map(f).fold(f64::INFINITY, f64::min);
+    // the sizing stops after a fixed number of rounds; in a truss that is not settled, forces move between bars
+    let below = d.bars.iter().filter(|b| b.sf_strength.min(b.sf_buckling) < 0.995 * sf).count();
+    if below > 0 {
+        warnings.push(format!(
+            "The bar sizing did not fully settle: {below} bar(s) end below the safety factor {sf} (lowest {:.2} strength, {:.2} buckling); check those bars before printing.",
+            worst(&|b| b.sf_strength),
+            worst(&|b| b.sf_buckling)
+        ));
+    }
     let bars: Vec<Value> = d.bars.iter().enumerate().map(|(i, b)| json!({
         "bar": i, "from": node(b.a).map(|v| round(v, 2)), "to": node(b.b).map(|v| round(v, 2)),
         "diameter_mm": round(b.d, 2), "length_mm": round(b.length, 1),
@@ -1545,6 +1554,27 @@ mod tests {
 
     fn run(host: &mut Fake, entry: &str, params: Value) -> Result<Value, Failure<String>> {
         execute(host, entry, &params.to_string()).map(|s| serde_json::from_str(&s).unwrap())
+    }
+
+    /// Every entry the manifest marks `read` runs to the end calling only commands that read.
+    #[test]
+    fn read_entries_only_call_read_commands() {
+        const READS: [&str; 5] = ["document.inspect", "inspect.measure", "material.list", "model.faces", "model.mesh"];
+        let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+        let reads: Vec<&str> = manifest["runtime"]["entries"].as_array().unwrap().iter().filter(|e| e["effect"] == "read").map(|e| e["name"].as_str().unwrap()).collect();
+        assert!(reads.len() >= 4, "{reads:?}");
+        for entry in reads {
+            let params = match entry {
+                "materials" | "material-report" => json!({}),
+                "stress-check" => json!({"fixed": "-x", "load": "+x", "force_y": -100, "material": "steel-s235jr", "resolution": 50}),
+                "solver-benchmark" => json!({"nx": 40, "ny": 20, "iterations": 5}),
+                other => panic!("new read entry {other}: add its parameters here"),
+            };
+            let mut host = Fake::with_bodies(&["Bar"]);
+            run(&mut host, entry, params).unwrap_or_else(|e| panic!("{entry}: {e:?}"));
+            let edits: Vec<&String> = host.calls.iter().filter(|c| !READS.contains(&c.as_str())).collect();
+            assert!(edits.is_empty(), "{entry} called {edits:?}");
+        }
     }
 
     #[test]

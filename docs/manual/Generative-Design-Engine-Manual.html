@@ -88,7 +88,7 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <table>
 <tr><th>Field</th><th>Meaning</th></tr>
 <tr><td>Fixed faces</td><td>Where the part is held. See "naming faces" below. Several with commas.</td></tr>
-<tr><td>Load faces</td><td>Where the force acts. The force is spread evenly over them.</td></tr>
+<tr><td>Load faces</td><td>Where the force acts. The force is spread evenly over them; on a hole it goes to the side the force pushes toward, as a pin bears on it.</td></tr>
 <tr><td>Force X / Y / Z</td><td>The force in newtons (default 100 N down along −Y). 1 kg weighs about 9.81 N.</td></tr>
 <tr><td>Body</td><td>The body to check; empty when the design has only one.</td></tr>
 <tr><td>Material</td><td>"The body's own material" (default) or any library material, to try another without changing the body.</td></tr>

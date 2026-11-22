@@ -375,9 +375,17 @@ pub fn solve(s: &System, start: Option<Vec<f64>>, clock: &dyn Fn() -> f64) -> An
     if p.solver == Solver::Gpu
         && let Some(g) = crate::gpu::solve_shared(s.nx, s.ny, s.nu, s.modulus, &s.fixed, f, start.as_deref(), settings, s.cg_tol, s.cg_max)
     {
+        // The GPU judges convergence on the residual before its last update; one matrix product on the
+        // CPU checks the u it returns instead (CG does not promise that the last update lowered it).
+        let fine = Level { nx: s.nx, ny: s.ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(s.nu)), modulus: s.modulus.to_vec() }, fixed: s.fixed.clone() };
+        let mut ku = vec![0.0; f.len()];
+        fine.apply(&g.u, &mut ku);
+        let free = |v: &mut dyn Iterator<Item = f64>| v.zip(&s.fixed).filter(|(_, fx)| !**fx).map(|(x, _)| x * x).sum::<f64>().sqrt();
+        let residual = free(&mut f.iter().zip(&ku).map(|(a, b)| a - b));
+        let converged = residual <= s.cg_tol * free(&mut f.iter().copied());
         let t2 = clock();
         let compliance = dot(f, &g.u);
-        return Analysis { u: g.u, compliance, cg_iterations: g.iterations, converged: g.converged, levels: g.levels, setup_s: 0.0, solve_s: t2 - t0 };
+        return Analysis { u: g.u, compliance, cg_iterations: g.iterations, converged, levels: g.levels, setup_s: 0.0, solve_s: t2 - t0 };
     }
     let fine = Level { nx: s.nx, ny: s.ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(s.nu)), modulus: s.modulus.to_vec() }, fixed: s.fixed.clone() };
     let mut u = start.filter(|v| v.len() == f.len()).unwrap_or_else(|| vec![0.0; f.len()]);
