@@ -125,13 +125,15 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <tr><td>Material</td><td>6061-T6</td><td>Library material put on the new body.</td></tr>
 <tr><td>Load case</td><td>cantilever</td><td><b>Cantilever</b>: left edge fixed, load at the right middle (a shelf bracket). <b>MBB half beam</b>: half of a beam on two supports, load at the top left (the other half is its mirror). <b>Custom</b>: your own held edges, loads, solid areas and holes, written in Setup.</td></tr>
 <tr><td>Setup</td><td>(empty)</td><td>Only for Custom. Parts separated by <code>;</code>, items by <code>,</code>, numbers by <code>:</code>, in mm from the plate&#39;s lower-left corner: <code>fixed=bottom,left</code> (held edges: bottom, top, left, right); <code>load=x:y:fx:fy</code> (a force in N on the nearest grid point; the Force field is not used); <code>keep=x0:y0:x1:y1</code> (a rectangle that stays solid); <code>hole=x:y:d:ring</code> (a hole of diameter d that stays empty, with a solid ring around it). Example: <code>fixed=bottom; load=22:51:0:-1, 88.5:51:0:-1; keep=0:48:103.5:51; hole=15.5:6:3.4:1.5</code>. A keep area or ring that ends up not joined to a held edge is dropped, with a warning.</td></tr>
-<tr><td>Force</td><td>500 N</td><td>Only used for the deflection estimate. The shape does not depend on it.</td></tr>
+<tr><td>Force</td><td>500 N</td><td>Used for the deflection and strength estimates. The shape does not depend on it.</td></tr>
 <tr><td>Material share</td><td>0.4</td><td>0.1 to 0.9: how much of the rectangle stays. Lower = lighter but bendier.</td></tr>
 <tr><td>Cells across the width</td><td>80</td><td>20 to 240. More = finer detail, longer run. Rounded to a multiple of 4.</td></tr>
 <tr><td>Design iterations</td><td>60</td><td>10 to 150. More = a cleaner design.</td></tr>
 <tr><td>Smallest member</td><td>2 cells</td><td>1 to 4. Larger gives fewer, thicker members.</td></tr>
 <tr><td>Corner rounding</td><td>0 mm</td><td>Fillet radius where members meet. Only adds material (a few per cent), never thins a member. Holes narrower than the fillet close, except the holes you set in Setup: those always stay open.</td></tr>
 <tr><td>Body name</td><td>Optimised plate</td><td>Must not exist yet in the design.</td></tr>
+<tr><td>Symmetry</td><td>none</td><td><b>Left-right</b>, <b>top-bottom</b> or <b>both</b>: the shape stays mirrored about the middle of the plate, whatever the loads. The keep areas and holes of a custom setup are not mirrored.</td></tr>
+<tr><td>Safety factor needed</td><td>2</td><td>1 to 10. The strength estimate of the result is checked against yield (or tensile strength) divided by this.</td></tr>
 </table>
 <h3>Size limits (SolidCraft gives a plugin 30 s)</h3>
 <ul>
@@ -141,8 +143,8 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <li>For finer or rounder plates, use the <b>refine pass</b> <code>plate_refine</code> (section 9). The reply points to it.</li>
 </ul>
 <h3>What you get</h3>
-<p>A sketch of closed smooth outlines (splines; the plate's own edges stay straight), an extrude, and the material on the body. The reply gives mass, number of outlines and holes, and a rough deflection at the load point.</p>
-<div class="box"><b>Stiffness only.</b> The optimiser does not check strength, stress concentrations, buckling or whether it can be made. Always run the <b>stress check</b> on the new body afterwards.</div>
+<p>A sketch of closed smooth outlines (splines; the plate's own edges stay straight), an extrude, and the material on the body. The reply gives mass, number of outlines and holes, a rough deflection at the load point and a <b>strength estimate</b>: the peak and 99th-percentile stress for your force, the safety factor and whether it reaches the one you need. Below it, a warning says how thick the plate should be.</p>
+<div class="box"><b>An estimate, not the check.</b> The strength estimate works on the optimiser's coarse grid and leaves out the spots right at a point load or point support. It reads sharp corners and the ends of a held edge lower than the stress check (a 120 × 60 plate: 26 MPa here, 44 MPa in the stress check at the clamped corner). Buckling and whether it can be made are not checked. Always run the <b>stress check</b> on the new body afterwards.</div>
 
 <h3>Bar bracket (round bars)</h3>
 <p><b>bar-bracket</b> designs a wall bracket made of round bars and builds it in your design. Give the reach (wall to the far face of the load pad), the wall plate's size, the screw holes (<code>y:z</code> in mm, several with commas), what hangs on it (down) and how hard it may be pushed sideways, a knock factor, the material, the safety factor, the thinnest bar you can print and which way the layers stack when you print it. A material with no strength across the layers in the library (the metals) is built without the layer check, and the result says so in its warnings.</p>
@@ -240,6 +242,12 @@ solidcraft-cli run refine.json        # or ask Claude: MCP batch {"path": ...}</
 <tr><td><code>pa12-mjf</code></td><td>Nylon PA12, MJF</td><td>HP 3D HR PA 12 data sheet</td></tr>
 <tr><td><code>petg-cf-printed</code></td><td>PETG-CF, printed</td><td>Bambu Lab PETG-CF V2.0</td></tr>
 <tr><td><code>pla-cf-printed</code></td><td>PLA-CF, printed</td><td>Bambu Lab PLA-CF data sheet</td></tr>
+<tr><td><code>steel-1018-cd</code></td><td>Steel AISI 1018, cold drawn</td><td>MatWeb typical: 370 / 440 MPa (no specification minimum)</td></tr>
+<tr><td><code>cocrmo-pbf</code></td><td>Cobalt-chrome CoCrMo, powder bed</td><td>ASTM F3213 minimums: 450 / 655 MPa</td></tr>
+<tr><td><code>maraging-1-2709-aged</code></td><td>Maraging steel 1.2709, printed, aged</td><td>EOS MS1 typical: about 2000 / 2100 MPa; brittle (3-4.5 % elongation)</td></tr>
+<tr><td><code>peek-450g</code></td><td>PEEK 450G, moulded</td><td>Victrex data sheet: yield 98 MPa, 4.0 GPa</td></tr>
+<tr><td><code>pa6-moulded-conditioned</code></td><td>Nylon PA6, moulded, conditioned</td><td>BASF Ultramid B3S: yield 45 MPa, 1.2 GPa (in service; dry 90 MPa)</td></tr>
+<tr><td><code>pa66-moulded-conditioned</code></td><td>Nylon PA66, moulded, conditioned</td><td>BASF Ultramid A3K: yield 50 MPa, 1.1 GPa (in service; dry 85 MPa)</td></tr>
 </table>
 <p><b>For printed parts:</b> the library holds the strength <b>along</b> the layers. Across the layers (Z) a print is much weaker: PLA 38, PETG 30, ABS 32, ASA 31, PAHT-CF 47, PA12 SLS 42, PC 56, PETG-CF 38, PLA-CF 26 MPa (PA12 MJF is about the same both ways, 48 MPa). If your part is pulled apart across its layers, use a higher safety factor or turn the part on the print bed. Each plastic is one brand; other brands differ. PAHT-CF that has taken up moisture is weaker than its card.</p>
 <p><b>For printed metals:</b> the values are the ASTM acceptance minimums for the named heat treatment (for example T6 or HIP). The standards say these are not design allowables; real parts are usually stronger, but a rough as-built surface roughly halves the fatigue strength. Machine or polish surfaces that see repeated loads.</p>
