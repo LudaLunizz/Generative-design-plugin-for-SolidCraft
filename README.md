@@ -92,7 +92,7 @@ command and field, a worked example, the command-line tools, limits and troubles
 | `gen-design-engine.apply-material` | edit | Creates the chosen library material in the design (once, with its full engineering card) and assigns it to a body (empty = every body; scripts may pass a `bodies` list). One undo step. |
 | `gen-design-engine.material-report` | read | Per body: material, volume, mass, stiffness, yield/tensile strength and the allowable stress at a safety factor. |
 | `gen-design-engine.stress-check` | read | Plane-stress analysis of a flat body: fixed faces, load faces and a force in N; gives peak von Mises stress and where, the safety factor against the material's strength (pass/fail), the largest displacement, and a text heat map. |
-| `gen-design-engine.optimise-plate` | edit | Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads, solid areas and holes) for stiffness at a chosen material share, then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Reports mass, outlines, holes and a rough load-point deflection. |
+| `gen-design-engine.optimise-plate` | edit | Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads, solid areas and holes) for stiffness at a chosen material share, then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes. Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield). |
 | `gen-design-engine.bar-bracket` | edit | Designs a wall bracket of round bars: a ground structure of candidate bars from the plate to a load pad, a minimum-compliance layout over the load cases (down with the side load both ways, times a knock factor), every kept bar sized for strength (with the print layers) and Euler buckling, never under the thinnest printable bar. Builds plate, pad, bars (cylinders), ball joints and countersunk screw holes as one body with the library material, in one undo step. Reports every bar's force, diameter and safety factors. The plate, pad and joints are not checked: run a 3D check on the exported STL. |
 | `gen-design-engine.materials` | read | Lists the library with its values. Runs no app commands. |
 | `gen-design-engine.solver-benchmark` | read | Runs the 2D SIMP optimiser on a test case and reports the work done (development tool). |
@@ -135,9 +135,21 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
   outlines touch, a gentler pass is used (down to the plain stair-step midpoints).
 - It is checked in SolidCraft: the extruded solid has the same volume as the optimiser's own area,
   and one undo removes sketch, body and material assignment.
-- **Stiffness only.** Strength, stress concentrations, buckling and manufacturability are not
-  checked. Run `stress-check` on the new body before relying on it. The deflection figure is a
-  rough estimate (a force on one grid node).
+- **Symmetry** (`symmetry`, since 0.11): `left-right`, `top-bottom` or `both` keeps the shape
+  mirrored about the middle of the plate whatever the loads, as the symmetry planes of other
+  generative design tools. The optimiser averages each cell's sensitivity with its mirror images,
+  so every update stays symmetric (tested on a cantilever loaded at one end only). Keep areas and
+  holes of a custom setup are not mirrored.
+- **Strength estimate** (since 0.11): the reply gives the peak and 99th-percentile von Mises
+  stress of the result for the given force, the safety factor against yield (or tensile strength)
+  and whether it reaches `safety_factor` (default 2). Below it, a warning gives the thickness
+  that would reach it (in-plane stress goes with 1 / thickness). Cells within 2.5 cells of a point
+  load or point support are left out (there a grid stress only grows with refinement). It is an
+  estimate on the optimiser's grid: tested against beam theory within 3 %, but it reads sharp
+  corners and the ends of a held edge lower than `stress-check` (120 x 60 cantilever, 40 cells:
+  peak 26 MPa here, 44 MPa in `stress-check` at the clamped corner; 99th percentile 22 and 21
+  MPa). Run `stress-check` on the new body before relying on it. Buckling and manufacturability are
+  not checked; the deflection figure is a rough estimate (a force on one grid node).
 - The force changes the deflection estimate, not the shape: one linear material and one load.
 - **Corner rounding** (`round_mm`, since 0.6): a fillet of that radius where members meet. It
   only adds material (a few per cent), so no member gets thinner; holes narrower than the fillet
@@ -178,6 +190,18 @@ report says how much stress a material may take, not how much the part gets.
 | `pa12-mjf` | Nylon PA12 (MJF printed, HP) | HP 3D HR PA 12 data sheet |
 | `petg-cf-printed` | PETG-CF (3D printed, Bambu Lab) | Bambu Lab PETG-CF data sheet V2.0 |
 | `pla-cf-printed` | PLA-CF (3D printed, Bambu Lab) | Bambu Lab PLA-CF data sheet |
+| `steel-1018-cd` | Steel AISI 1018 (cold drawn) | MatWeb typical (370 / 440 MPa; ASTM A108 sets no tensile minimum) |
+| `cocrmo-pbf` | Cobalt-chrome CoCrMo (powder bed printed) | ASTM F3213 minimums as quoted (450 / 655 MPa), handbook E and density |
+| `maraging-1-2709-aged` | Maraging steel 1.2709 (printed, aged) | EOS MS1 typical after ageing (about 2000 / 2100 MPa), handbook E 180 GPa |
+| `peek-450g` | PEEK 450G (moulded) | Victrex PEEK 450G data sheet (yield 98 MPa, 4.0 GPa) |
+| `pa6-moulded-conditioned` | Nylon PA6 (moulded, conditioned) | BASF Ultramid B3S, conditioned (yield 45 MPa, 1.2 GPa) |
+| `pa66-moulded-conditioned` | Nylon PA66 (moulded, conditioned) | BASF Ultramid A3K, conditioned (yield 50 MPa, 1.1 GPa) |
+
+The last six (0.11, issue #120) are materials other generative design tools ship (a plain carbon
+steel for milling, cobalt-chrome and maraging steel for metal printing, moulded PEEK and nylons)
+with numbers from the materials research of 21 Nov 2026. The moulded plastics have no across-layer
+values (they have no layers). Nylons are the **conditioned** values (23 °C, 50 % humidity), the
+state they reach in service; dry as moulded they are about three times as stiff.
 
 Every property names its source in the card; SolidCraft shows them as "source review required".
 **Checked on 19 Nov 2026 (0.4.0):** the metal values against public data sheets (ASM data via
@@ -334,6 +358,13 @@ All views of runs 6 to 11b, the numbers of runs 1 to 11b and the raw reports are
 - Host errors pass through unchanged, so SolidCraft rolls the transaction back.
 - Cancellation is checked before each edit.
 - Limits: 1e11 fuel, 64 MiB, 30 s (`plugin.json`): inside SolidCraft's default ceilings, so no extra approval.
+- `plugin.json` may be up to 64 KiB since SolidCraft 0.45.0 (16 KiB before; the generator and
+  `tests/manifest.rs` check it). With 32 materials it is about 18 KiB, so it needs 0.45.0.
+- The command-line tools refuse an unknown or repeated `key=` (also `plate_refine` since 0.11), so
+  a typo never falls back to a default silently.
+- eso3d's SolidCraft script (`bars-solidcraft.json`) keeps sweep fit points at least 4 bar radii
+  apart (since 0.11): closer points made SolidCraft's sweep fail ("control net doubles back", run
+  13c). Run 13c's 13 bars now build into one closed body of 69.9 cm³.
 - The component imports only `craft:plugin` interfaces (no WASI); `build.sh` refuses anything else.
 
 ## SolidCraft 0.42 notes
