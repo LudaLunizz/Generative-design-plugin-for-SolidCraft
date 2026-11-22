@@ -1,8 +1,6 @@
-//! Generative Design Engine: a SolidCraft command plugin (`craft:plugin@0.1.0`, `commands@0.1`).
-//!
-//! Version 0.2 ships the engineering material library and a per-body material report. The
-//! generative design (topology optimization) and stress analysis entries of 0.1 returned made-up
-//! numbers and are withdrawn until a real solver backs them.
+//! Generative Design Engine: a SolidCraft command plugin (`craft:plugin@0.1.0`, `commands@0.1`):
+//! the material library, material reports, a plane-stress check, a plate optimiser and a bar-bracket
+//! designer (`engine`, the plugin entries), plus the 3D solvers the command-line tools in `src/bin` use.
 
 pub mod beam;
 pub mod cli;

@@ -58,7 +58,7 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <p>On Linux the plugin folder is <code>~/.local/share/solidcraft/plugins/gen-design-engine</code> (also since SolidCraft 0.44, where the app ID changed).</p>
 
 <h2>3. Where to find it in SolidCraft</h2>
-<p>Checked in SolidCraft 0.45.0. All seven commands are buttons in the <b>Plugins</b> group at the right end of the <b>Model</b> tab, each labelled with its command name: <code>apply-material</code>, <code>material-report</code>, <code>materials</code>, <code>stress-check</code>, <code>optimise-plate</code>, <code>solver-benchmark</code>. Hover over a button for "Generative Design Engine · <i>name</i>". Clicking the word <b>Plugins</b> under the group opens the Plugins menu with the same list.</p>
+<p>Checked in SolidCraft 0.45.0. All seven commands are buttons in the <b>Plugins</b> group at the right end of the <b>Model</b> tab, each labelled with its command name: <code>apply-material</code>, <code>material-report</code>, <code>materials</code>, <code>stress-check</code>, <code>optimise-plate</code>, <code>bar-bracket</code>, <code>solver-benchmark</code>. Hover over a button for "Generative Design Engine · <i>name</i>". Clicking the word <b>Plugins</b> under the group opens the Plugins menu with the same list.</p>
 <p>Version 0.6.0 and older asked for places on the Manage and Inspect tabs; SolidCraft then labelled the Model-tab buttons "Manage" and "Inspect" instead of their names. Since 0.6.1 the plugin asks for no tab, so the buttons show their names and the commands appear only on the Model tab.</p>
 <ul>
 <li>Each command opens a form drawn from the plugin's field list. Most fields have a default; some have a short help text (hover over it). Fixed faces and Load faces in the stress check have no default and must be filled in.</li>
@@ -157,7 +157,7 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 </ol>
 
 <h2>8. Using it from Claude, MCP or a script</h2>
-<p>Since SolidCraft 0.45 the installed plugin's commands are also <b>MCP tools</b>. Claude sees them as <code>gen-design-engine_materials</code>, <code>_apply-material</code>, <code>_material-report</code>, <code>_stress-check</code>, <code>_optimise-plate</code>, <code>_solver-benchmark</code> on the <code>solidcraft</code> server. You can just ask: "put PETG on the bracket and stress-check it with 50 N down at +x".</p>
+<p>Since SolidCraft 0.45 the installed plugin's commands are also <b>MCP tools</b>. Claude sees them as <code>gen-design-engine_materials</code>, <code>_apply-material</code>, <code>_material-report</code>, <code>_stress-check</code>, <code>_optimise-plate</code>, <code>_bar-bracket</code>, <code>_solver-benchmark</code> on the <code>solidcraft</code> server. You can just ask: "put PETG on the bracket and stress-check it with 50 N down at +x".</p>
 <p>In a script or <code>batch</code>, the command is <code>plugin.run</code>:</p>
 <pre>{"command": "plugin.run",
  "params": {"path": "gen-design-engine", "entry": "stress-check",
