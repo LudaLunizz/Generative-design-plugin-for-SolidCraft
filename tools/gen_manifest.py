@@ -6,7 +6,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 lib = json.loads((ROOT / "materials" / "library.json").read_text(encoding="utf-8"))
 one_of = [{"const": m["id"], "title": m["name"]} for m in lib["materials"]]
@@ -83,6 +83,11 @@ manifest = {
                      {"const": "none", "title": "None"}, {"const": "left-right", "title": "Left-right mirror"},
                      {"const": "top-bottom", "title": "Top-bottom mirror"}, {"const": "both", "title": "Both"}],
                               "description": "The shape stays mirrored whatever the loads"},
+                 "build_direction": {"type": "string", "title": "Build direction", "default": "none", "oneOf": [
+                     {"const": "none", "title": "None (no printing limit)"}, {"const": "up", "title": "Up (baseplate at the bottom edge)"},
+                     {"const": "down", "title": "Down (baseplate at the top edge)"}, {"const": "left", "title": "Left (baseplate at the right edge)"},
+                     {"const": "right", "title": "Right (baseplate at the left edge)"}],
+                              "description": "The way the part grows from its baseplate when printed standing in the sketch plane; no wall then leans more than 45 degrees and nothing floats. Not with a mirror plane across it"},
                  "safety_factor": {"type": "number", "title": "Safety factor needed", "default": 2.0, "minimum": 1.0, "maximum": 10.0,
                                    "description": "The result's strength estimate is checked against yield (or tensile) / this"}}}},
             {"name": "bar-bracket", "effect": "edit",

@@ -106,6 +106,7 @@ impl BeamSpec {
             custom: Default::default(),
             mirror_x: false,
             mirror_y: false,
+            build: crate::overhang::Build::None,
         };
         p.check()?;
         Ok(p)
