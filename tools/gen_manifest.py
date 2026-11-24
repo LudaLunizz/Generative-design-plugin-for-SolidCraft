@@ -111,6 +111,9 @@ manifest = {
                      {"const": "z", "title": "Along Z (upright)"}, {"const": "none", "title": "Not printed (same in every direction)"}]},
                  "grid": {"type": "integer", "title": "Nodes per side", "default": 3, "minimum": 2, "maximum": 4},
                  "layers": {"type": "integer", "title": "Node layers", "default": 3, "minimum": 1, "maximum": 4},
+                 "sizing": {"type": "string", "title": "Bar sizing", "default": "gradient", "oneOf": [
+                     {"const": "gradient", "title": "Gradient (lightest bars that meet strength and buckling; falls back to fully stressed)"},
+                     {"const": "fsd", "title": "Fully stressed design (each bar to its own force)"}]},
                  "name": {"type": "string", "title": "Body name", "default": "Bar bracket"}}}},
             {"name": "solver-benchmark", "effect": "read",
              "input_schema": {"type": "object", "properties": {

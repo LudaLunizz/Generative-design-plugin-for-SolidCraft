@@ -1292,6 +1292,9 @@ pub struct BarBracketParams {
     pub print: String,
     pub grid: usize,
     pub layers: usize,
+    /// How the bars are sized: "gradient" (strength and buckling constraints, load shifting counted; the
+    /// fully stressed design stays as fallback) or "fsd" (fully stressed design only).
+    pub sizing: String,
     pub name: String,
 }
 
@@ -1315,6 +1318,7 @@ impl Default for BarBracketParams {
             print: "x".into(),
             grid: 3,
             layers: 3,
+            sizing: "gradient".into(),
             name: "Bar bracket".into(),
         }
     }
@@ -1382,6 +1386,11 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     } else {
         cases.push(("down".to_string(), [0.0, 0.0, -down * knock]));
     }
+    let gradient_sizing = match p.sizing.as_str() {
+        "gradient" => true,
+        "fsd" => false,
+        _ => return Err(Failure::input("sizing", "gradient or fsd")),
+    };
     let spec = Spec {
         reach: p.reach_mm,
         plate_w: p.plate_width_mm,
@@ -1399,6 +1408,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         layers_n: p.layers,
         holes: holes.clone(),
         hole_clear: 0.5 * sink + 4.0,
+        gradient: gradient_sizing,
     };
     crate::truss::check(&spec).map_err(|reason| Failure::input("params", reason))?;
     if holes.iter().any(|h| h[0].abs() > 0.5 * spec.plate_w - 0.5 * sink || h[1].abs() > 0.5 * spec.plate_h - 0.5 * sink) {
@@ -1515,9 +1525,11 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
             "body_volume_mm3": volume.map(|v| round(v, 0)),
             "mass_g": volume.map(|v| round(v * density * 1e-6, 1)),
             "pieces": pieces.len(), "joined": joined, "separate": tools.len(),
+            "sizing": d.sizing, "fsd_bar_volume_mm3": round(d.fsd_volume, 0), "gradient_rounds": d.gradient_iterations,
+            "gradient_saving_percent": round(100.0 * (1.0 - d.bar_volume / d.fsd_volume.max(1e-30)), 2),
         },
         "next": "The bars are checked as a pin-jointed truss: only push and pull along each bar, every bar buckling over its full length. The plate, the pad and the joints themselves are NOT checked; for a 3D check of the whole part export it as STL and run stress3d or eso3d check=.",
-        "method": "Ground structure (a grid of nodes on the plate's front face, layers of grids shrinking towards the pad, one node at the pad, every pair as a candidate bar), minimum-compliance layout over the load cases (optimality criteria), bars that carry next to nothing dropped and bars in line merged, then every bar sized to its strength (with the print layers) and Euler buckling under the worst case, never under the smallest diameter. A design aid, not a certified analysis.",
+        "method": "Ground structure (a grid of nodes on the plate's front face, layers of grids shrinking towards the pad, one node at the pad, every pair as a candidate bar), minimum-compliance layout over the load cases (optimality criteria), bars that carry next to nothing dropped and bars in line merged, then every bar sized to its strength (with the print layers) and Euler buckling under the worst case, never under the smallest diameter (fully stressed design); with sizing gradient, a second pass minimises the bar volume with a strength and a buckling constraint per bar and load case, the load that moves between bars counted (adjoint sensitivities, convex approximation), and keeps the result only when it meets every limit and is lighter. A design aid, not a certified analysis.",
     }))
 }
 

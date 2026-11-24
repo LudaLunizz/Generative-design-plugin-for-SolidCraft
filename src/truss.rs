@@ -16,6 +16,8 @@
 
 use std::f64::consts::PI;
 
+mod gradient;
+
 /// What to design.
 #[derive(Clone, Debug)]
 pub struct Spec {
@@ -44,6 +46,9 @@ pub struct Spec {
     /// Screw holes on the plate (y, z) and the clear radius round each, where no bar may start.
     pub holes: Vec<[f64; 2]>,
     pub hole_clear: f64,
+    /// Size the bars by gradient (strength and buckling constraints, load shifting counted) after the fully
+    /// stressed design, keeping it when the gradient result is not safe or not lighter.
+    pub gradient: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +78,12 @@ pub struct Design {
     pub iterations: usize,
     /// Pairs of bars that still cross without a joint (0 unless a joint there made the truss unsolvable).
     pub crossings: usize,
+    /// How the bars were sized: "gradient" or "fsd" (fully stressed design).
+    pub sizing: &'static str,
+    /// Bar volume of the fully stressed design, mm3 (what the gradient sizing is measured against).
+    pub fsd_volume: f64,
+    /// Gradient iterations used (0 when it was not run or not kept).
+    pub gradient_iterations: usize,
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -409,7 +420,14 @@ fn evaluate(s: &Spec, nodes: &[[f64; 3]], held: &[bool], tip: usize, list: &[(us
     let floor_area = PI * s.d_min * s.d_min / 4.0;
     let mut area = vec![floor_area; list.len()];
     let (_, iterations) = size(s, nodes, held, tip, list, &mut area, floor_area, 60)?;
-    let bars3: Vec<(usize, usize, f64)> = list.iter().zip(&area).map(|(&(a, b), &ar)| (a, b, ar)).collect();
+    let (bars, tip_moves) = bars_from_area(s, nodes, held, tip, list, &area)?;
+    Some((bars, tip_moves, iterations))
+}
+
+/// The bars of `list` with these areas, solved under every load case: forces, safety factors, tip moves.
+/// None when it cannot be solved or is a mechanism.
+fn bars_from_area(s: &Spec, nodes: &[[f64; 3]], held: &[bool], tip: usize, list: &[(usize, usize)], area: &[f64]) -> Option<(Vec<Bar>, Vec<f64>)> {
+    let bars3: Vec<(usize, usize, f64)> = list.iter().zip(area).map(|(&(a, b), &ar)| (a, b, ar)).collect();
     let mut forces = vec![Vec::new(); list.len()];
     let mut tip_moves = Vec::new();
     for (_, load) in &s.cases {
@@ -426,7 +444,7 @@ fn evaluate(s: &Spec, nodes: &[[f64; 3]], held: &[bool], tip: usize, list: &[(us
     }
     let bars = list
         .iter()
-        .zip(&area)
+        .zip(area)
         .zip(forces)
         .map(|((&(a, b), &ar), fs)| {
             let dv = sub(nodes[b], nodes[a]);
@@ -440,7 +458,7 @@ fn evaluate(s: &Spec, nodes: &[[f64; 3]], held: &[bool], tip: usize, list: &[(us
             Bar { a, b, d, length: l, forces: fs, sf_strength, sf_buckling }
         })
         .collect();
-    Some((bars, tip_moves, iterations))
+    Some((bars, tip_moves))
 }
 
 /// Designs the truss.
@@ -495,10 +513,33 @@ pub fn design(s: &Spec) -> Result<Design, String> {
             None => break,
         }
     }
+    let volume_of = |bars: &[Bar]| bars.iter().map(|b| PI * b.d * b.d / 4.0 * b.length).sum::<f64>();
+    // what the fully stressed design weighs once its diameters are separated, as the result's own bars are
+    let separated_volume = |bars: &[Bar]| {
+        let mut separated = bars.to_vec();
+        separate_diameters(&nodes, &mut separated);
+        volume_of(&separated)
+    };
+    let fsd_volume = separated_volume(&bars);
+    let (mut sizing, mut gradient_iterations) = ("fsd", 0);
+    if s.gradient {
+        let start: Vec<f64> = bars.iter().map(|b| PI * b.d * b.d / 4.0).collect();
+        if let Some((area, its)) = gradient::refine(s, &nodes, &held, tip, &list, &start)
+            && let Some((g_bars, g_moves)) = bars_from_area(s, &nodes, &held, tip, &list, &area)
+            // the same check the fully stressed design passes, and only when it is lighter
+            && g_bars.iter().all(|b| b.sf_strength >= s.sf * 0.999 && b.sf_buckling >= s.sf * 0.999)
+            && separated_volume(&g_bars) < fsd_volume * (1.0 - 1e-6)
+            // a thicker bar must not run into another one: the crossings were joined above, so none may be new
+            && crossing_pairs(&nodes, &g_bars).len() <= crossing_pairs(&nodes, &bars).len()
+        {
+            (bars, tip_moves) = (g_bars, g_moves);
+            (sizing, gradient_iterations) = ("gradient", its);
+        }
+    }
     let crossings = crossing_pairs(&nodes, &bars).len();
     separate_diameters(&nodes, &mut bars);
-    let bar_volume = bars.iter().map(|b| PI * b.d * b.d / 4.0 * b.length).sum();
-    Ok(Design { nodes, held, tip, bars, tip_moves, bar_volume, candidates: pairs.len(), iterations: it1 + it2, crossings })
+    let bar_volume = volume_of(&bars);
+    Ok(Design { nodes, held, tip, bars, tip_moves, bar_volume, candidates: pairs.len(), iterations: it1 + it2, crossings, sizing, fsd_volume, gradient_iterations })
 }
 
 /// Shortest distance between the segments p0-p1 and q0-q1.
@@ -638,6 +679,7 @@ mod tests {
             layers_n: 3,
             holes: vec![[-6.5, 41.0], [-6.5, -41.0]],
             hole_clear: 9.2,
+            gradient: false,
         }
     }
 
@@ -676,6 +718,37 @@ mod tests {
         let h = 0.5f64.sqrt();
         assert!((layer_factor(&r, [h, h, 0.0], true) - 2.0).abs() < 1e-12);
         assert!((layer_factor(&r, [h, h, 0.0], false) - 3f64.sqrt()).abs() < 1e-12);
+    }
+
+    fn heavy() -> Spec {
+        Spec { cases: vec![("a".into(), [0.0, 60.0, -300.0]), ("b".into(), [0.0, -60.0, -300.0])], d_min: 2.0, ..spec() }
+    }
+
+    /// The gradient sizing keeps every limit the fully stressed design keeps, on the same bars, and is
+    /// lighter where the bars are above the smallest diameter.
+    #[test]
+    fn gradient_sizing_is_lighter_and_as_safe() {
+        let sp = heavy();
+        let fsd = design(&Spec { gradient: false, ..sp.clone() }).unwrap();
+        let grad = design(&Spec { gradient: true, ..sp.clone() }).unwrap();
+        assert_eq!(fsd.sizing, "fsd");
+        assert_eq!(grad.sizing, "gradient", "this load has bars above the floor, so there is something to save");
+        assert!(grad.gradient_iterations > 1);
+        assert_eq!(grad.bars.len(), fsd.bars.len());
+        assert!((grad.fsd_volume - fsd.bar_volume).abs() < 1e-6 * fsd.bar_volume, "it reports what the fully stressed design weighed");
+        assert!(grad.bar_volume < fsd.bar_volume * 0.995, "{} against {}", grad.bar_volume, fsd.bar_volume);
+        for b in &grad.bars {
+            assert!(b.d >= sp.d_min - 1e-9);
+            assert!(b.sf_strength >= sp.sf * 0.999 && b.sf_buckling >= sp.sf * 0.999, "bar {}-{}: SF {} / {}", b.a, b.b, b.sf_strength, b.sf_buckling);
+        }
+    }
+
+    /// With every bar at the smallest diameter there is nothing to save: the result is the fully stressed one.
+    #[test]
+    fn gradient_sizing_keeps_the_fully_stressed_design_when_it_cannot_win() {
+        let (a, b) = (design(&Spec { gradient: false, ..spec() }).unwrap(), design(&Spec { gradient: true, ..spec() }).unwrap());
+        assert_eq!(b.sizing, "fsd");
+        assert_eq!(a.bars, b.bars);
     }
 
     #[test]
