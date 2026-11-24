@@ -129,6 +129,24 @@ jq -e '.[1].bodies[0] | .bbox.min[0] >= -0.01 and .bbox.min[1] >= -0.01 and .bbo
 jq -e '(.[3].bodies // .[3]) | tostring | contains("Optimised plate") | not' plate.out >/dev/null || fail "undo left the plate behind: $(jq -c '.[3]' plate.out)"
 echo "optimise-plate: $(jq -r '.[0].result.design | "\(.outlines) outlines, \(.mass_g) g, share \(.volume_share_found)"' plate.out), solid $got mm3 = optimiser $want mm3; one undo removes it"
 
+# 5b2. The same plate with a build direction: drawn as the optimiser says, self-supporting on the
+# grid (a few cells may remain after smoothing), and one undo removes it.
+{
+  echo '['
+  run_step optimise-plate '{"width_mm":120,"height_mm":60,"thickness_mm":8,"cells":40,"iterations":40,"build_direction":"up"}'; echo ','
+  echo '{"command":"inspect.measure","params":{}},'
+  echo '{"command":"edit.undo","params":{}},'
+  echo '{"command":"document.inspect","params":{"bodies":"names","timeline":false}}'
+  echo ']'
+} > plate-up.json
+solidcraft-cli run plate-up.json --results --json-out plate-up.out --quiet || fail "optimise-plate (build up) run failed: $(head -c 3000 plate-up.out 2>/dev/null)"
+want=$(jq -r '.[0].result.design.volume_mm3' plate-up.out)
+got=$(jq -r '.[1].bodies[0].volume_mm3' plate-up.out)
+python3 -I -c "import sys; w,g=$want,$got; sys.exit(0 if abs(g-w)/w < 0.01 else 1)" || fail "build-up plate volume $got mm3, optimiser says $want"
+jq -e '.[0].result.overhang | .build_direction == "up" and .limit_deg == 45 and .unsupported_cells <= 2' plate-up.out >/dev/null || fail "build-up plate still needs support: $(jq -c '.[0].result.overhang' plate-up.out)"
+jq -e '(.[3].bodies // .[3]) | tostring | contains("Optimised plate") | not' plate-up.out >/dev/null || fail "undo left the build-up plate behind"
+echo "optimise-plate with build direction up: $(jq -r '.[0].result.overhang | "\(.unsupported_cells) cells need support"' plate-up.out), solid $got mm3 = optimiser $want mm3; one undo removes it"
+
 # 5c. bar-bracket in the real app: a body of bars, joints, plate, pad and holes, every bar at SF 4 for
 # strength and buckling, in one undo step. Pieces that would run past the 30 s plugin limit come back as
 # separate bodies with a ready Combine; after it there is one closed body.
