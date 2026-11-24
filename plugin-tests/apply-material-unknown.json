@@ -1,0 +1,1 @@
+{"entry":"apply-material","description":"A material that is not in the library is refused, nothing changes.","design":"bar.sc","params":{"material":"unobtainium"},"expect":{"error":"any","message":"not in the library"}}

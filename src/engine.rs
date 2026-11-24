@@ -1416,41 +1416,68 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     // The edits, one transaction: material, plate, pad, bars, joints, holes, assign.
     let (created_material, material_name) = ensure_material(host, library, material)?;
     let (t, w, h, pad, reach) = (spec.plate_t, spec.plate_w, spec.plate_h, spec.pad, spec.reach);
-    host.progress(0.5, "Building the plate and the pad");
+    host.progress(0.5, "Building the plate, its screw holes and the pad");
+    // The screw holes go into the bare plate (cheap); the pad does not touch the plate.
     host.run("solid.box", &json!({"length": t, "width": w, "height": h, "corner": [0.0, -0.5 * w, -0.5 * h], "operation": "new", "body_name": name, "name": format!("{name} plate")}))?;
-    host.run("solid.box", &json!({"length": pad, "width": pad, "height": pad, "corner": [reach - pad, -0.5 * pad, -0.5 * pad], "operation": "join", "targets": [name], "name": format!("{name} pad")}))?;
-    let node = |i: usize| d.nodes.get(i).copied().unwrap_or([0.0; 3]);
-    let total = d.bars.len().max(1);
-    for (i, b) in d.bars.iter().enumerate() {
-        if host.cancelled() {
-            return Err(Failure::Cancelled);
-        }
-        host.progress(0.55 + 0.3 * i as f32 / total as f32, &format!("Bar {} of {total}", i + 1));
-        let (a, z) = (node(b.a), node(b.b));
-        let axis = [z[0] - a[0], z[1] - a[1], z[2] - a[2]];
-        host.run("solid.cylinder", &json!({"diameter": round(b.d, 3), "height": round(b.length, 3), "base": a.map(|v| round(v, 4)), "axis": axis.map(|v| round(v, 6)), "operation": "join", "targets": [name], "name": format!("{name} bar {i}")}))?;
-    }
-    // a ball at each joint, as thick as its thickest bar, so the bars meet in solid material
-    let mut joint = vec![0.0f64; d.nodes.len()];
-    for b in &d.bars {
-        for n in [b.a, b.b] {
-            if let Some(j) = joint.get_mut(n) {
-                *j = j.max(b.d);
-            }
-        }
-    }
-    for (k, (n, dj)) in d.nodes.iter().zip(&joint).enumerate() {
-        if *dj > 0.0 {
-            host.run("solid.sphere", &json!({"diameter": round(*dj, 3), "center": n.map(|v| round(v, 4)), "operation": "join", "targets": [name], "name": format!("{name} joint {k}")}))?;
-        }
-    }
-    host.progress(0.9, "Screw holes");
     for (k, hh) in holes.iter().enumerate() {
         host.run("solid.hole", &json!({"position": [t, hh[0], hh[1]], "direction": [-1.0, 0.0, 0.0], "diameter": hole, "type": "countersink", "cs_diameter": sink, "cs_angle": 90.0, "targets": [name], "name": format!("{name} hole {k}")}))?;
     }
-    host.run("material.assign", &json!({ "bodies": [name], "material": material_name }))?;
+    host.run("solid.box", &json!({"length": pad, "width": pad, "height": pad, "corner": [reach - pad, -0.5 * pad, -0.5 * pad], "operation": "join", "targets": [name], "name": format!("{name} pad")}))?;
+    let node = |i: usize| d.nodes.get(i).copied().unwrap_or([0.0; 3]);
+    let pieces = bar_bracket_pieces(&d, t, pad);
+    // Each join costs more as the body grows (seconds each on SolidCraft 0.47), and a plugin call may run
+    // 30 s: join while the time spent stays in budget, then make the rest separate bodies for one Combine.
+    let mut spent_ms = 0.0;
+    let mut joined = 0usize;
+    let mut tools: Vec<String> = Vec::new();
+    let total = pieces.len().max(1);
+    for (i, piece) in pieces.iter().enumerate() {
+        if host.cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        host.progress(0.55 + 0.4 * i as f32 / total as f32, &format!("Piece {} of {total}", i + 1));
+        let join = tools.is_empty() && spent_ms < JOIN_BUDGET_MS && joined < JOIN_MAX_PIECES;
+        let mut args = piece.args.clone();
+        if let Some(o) = args.as_object_mut() {
+            if join {
+                o.insert("operation".into(), json!("join"));
+                o.insert("targets".into(), json!([name]));
+            } else {
+                let part = format!("{name} part {}", tools.len() + 1);
+                o.insert("operation".into(), json!("new"));
+                o.insert("body_name".into(), json!(part));
+                tools.push(part);
+            }
+            o.insert("name".into(), json!(format!("{name} {}", piece.label)));
+        }
+        let out = host.run(piece.command, &args)?;
+        if join {
+            joined += 1;
+            // the host reports each feature's time; without it, count a join as a second
+            spent_ms += out.get("ms").or_else(|| out.get("result").and_then(|r| r.get("ms"))).and_then(Value::as_f64).unwrap_or(1000.0);
+        }
+    }
+    let mut all_bodies = vec![name.clone()];
+    all_bodies.extend(tools.iter().cloned());
+    host.run("material.assign", &json!({ "bodies": all_bodies, "material": material_name }))?;
     let measured = host.run("inspect.measure", &json!({ "bodies": [name] }))?;
-    let volume = measured.get("bodies").and_then(Value::as_array).and_then(|b| b.first()).and_then(|b| b.get("volume_mm3")).and_then(Value::as_f64);
+    let volume = if tools.is_empty() {
+        measured.get("bodies").and_then(Value::as_array).and_then(|b| b.first()).and_then(|b| b.get("volume_mm3")).and_then(Value::as_f64)
+    } else {
+        None
+    };
+    let combine = (!tools.is_empty()).then(|| {
+        warnings.push(format!(
+            "{} of {} pieces are separate bodies ({name} part 1..{}): joining them all would run past SolidCraft's 30 s plugin limit. Join them with one Combine: target {name}, tools the parts, operation join (the \"combine\" field of this result has it ready to run).",
+            tools.len(),
+            pieces.len(),
+            tools.len()
+        ));
+        json!({"command": "solid.combine", "params": {"target": name, "tools": tools, "operation": "join", "touching": "one_body"}})
+    });
+    if d.crossings > 0 {
+        warnings.push(format!("{} pair(s) of bars cross without a joint (a joint there left the truss unsolvable); they fuse where they cross, which the truss check does not count.", d.crossings));
+    }
     host.progress(1.0, "Done");
 
     let worst = |f: &dyn Fn(&crate::truss::Bar) -> f64| d.bars.iter().map(f).fold(f64::INFINITY, f64::min);
@@ -1477,6 +1504,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         "loads": spec.cases.iter().map(|(n, f)| json!({"case": n, "force_n": f.map(|v| round(v, 2))})).collect::<Vec<_>>(),
         "printed": layers.map(|(a, r)| { let axis = ["x", "y", "z"].get(a).copied().unwrap_or("z"); json!({"layers_along": axis, "in_layer_over_across": round(r, 3)}) }),
         "warnings": warnings,
+        "combine": combine,
         "bars": bars,
         "summary": {
             "bars": d.bars.len(), "candidates": d.candidates, "iterations": d.iterations,
@@ -1486,10 +1514,77 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
             "bar_volume_mm3": round(d.bar_volume, 0),
             "body_volume_mm3": volume.map(|v| round(v, 0)),
             "mass_g": volume.map(|v| round(v * density * 1e-6, 1)),
+            "pieces": pieces.len(), "joined": joined, "separate": tools.len(),
         },
         "next": "The bars are checked as a pin-jointed truss: only push and pull along each bar, every bar buckling over its full length. The plate, the pad and the joints themselves are NOT checked; for a 3D check of the whole part export it as STL and run stress3d or eso3d check=.",
         "method": "Ground structure (a grid of nodes on the plate's front face, layers of grids shrinking towards the pad, one node at the pad, every pair as a candidate bar), minimum-compliance layout over the load cases (optimality criteria), bars that carry next to nothing dropped and bars in line merged, then every bar sized to its strength (with the print layers) and Euler buckling under the worst case, never under the smallest diameter. A design aid, not a certified analysis.",
     }))
+}
+
+
+/// Above this much join time the remaining bar-bracket pieces become separate bodies (of the 30 s limit).
+const JOIN_BUDGET_MS: f64 = 10_000.0;
+/// At most this many joins in one call, whatever the host reports.
+const JOIN_MAX_PIECES: usize = 40;
+
+/// One bar or joint of a bar bracket, as the solid command that makes it (operation and names added later).
+struct Piece {
+    command: &'static str,
+    args: Value,
+    label: String,
+}
+
+/// The bars and joints of a truss as solids that join cleanly: bar ends on the plate run into the plate,
+/// bars to the tip run into the pad (no end face flat on a face), and each free node gets a ball 1.2 times
+/// its thickest bar (a ball exactly as thick touches the bar all round, which kernels refuse).
+fn bar_bracket_pieces(d: &crate::truss::Design, plate_t: f64, pad: f64) -> Vec<Piece> {
+    let node = |i: usize| d.nodes.get(i).copied().unwrap_or([0.0; 3]);
+    let held = |i: usize| d.held.get(i).copied().unwrap_or(false);
+    let mut out = Vec::new();
+    for (i, b) in d.bars.iter().enumerate() {
+        let (mut a, mut z) = (node(b.a), node(b.b));
+        let l = b.length.max(1e-9);
+        let u = [(z[0] - a[0]) / l, (z[1] - a[1]) / l, (z[2] - a[2]) / l];
+        let side = (1.0 - u[0] * u[0]).max(0.0).sqrt();
+        let ux = u[0].abs().max(0.05);
+        // into the plate: half its thickness deep (x), never out of its back face
+        let into_plate = (0.5 * plate_t / ux).min(0.9 * plate_t / ux);
+        // into the pad: half its size deep, the end staying inside its sides
+        let into_pad = (0.5 * pad / ux).min(if side > 1e-9 { 0.4 * pad / side } else { f64::INFINITY });
+        if held(b.a) {
+            a = [a[0] - u[0] * into_plate, a[1] - u[1] * into_plate, a[2] - u[2] * into_plate];
+        }
+        if held(b.b) {
+            z = [z[0] + u[0] * into_plate, z[1] + u[1] * into_plate, z[2] + u[2] * into_plate];
+        }
+        if b.b == d.tip {
+            z = [z[0] + u[0] * into_pad, z[1] + u[1] * into_pad, z[2] + u[2] * into_pad];
+        }
+        if b.a == d.tip {
+            a = [a[0] - u[0] * into_pad, a[1] - u[1] * into_pad, a[2] - u[2] * into_pad];
+        }
+        let axis = [z[0] - a[0], z[1] - a[1], z[2] - a[2]];
+        let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        out.push(Piece {
+            command: "solid.cylinder",
+            args: json!({"diameter": round(b.d, 3), "height": round(len, 3), "base": a.map(|v| round(v, 4)), "axis": axis.map(|v| round(v, 6))}),
+            label: format!("bar {i}"),
+        });
+    }
+    let mut thickest = vec![0.0f64; d.nodes.len()];
+    for b in &d.bars {
+        for n in [b.a, b.b] {
+            if let Some(j) = thickest.get_mut(n) {
+                *j = j.max(b.d);
+            }
+        }
+    }
+    for (k, (n, dj)) in d.nodes.iter().zip(&thickest).enumerate() {
+        if *dj > 0.0 && !held(k) && k != d.tip {
+            out.push(Piece { command: "solid.sphere", args: json!({"diameter": round(1.2 * dj, 3), "center": n.map(|v| round(v, 4))}), label: format!("joint {k}") });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1507,6 +1602,7 @@ mod tests {
         lines: Vec<Value>,
         extrudes: Vec<Value>,
         features: Vec<Value>,
+        feature_ms: Option<f64>,
     }
 
     impl Fake {
@@ -1602,7 +1698,7 @@ mod tests {
                     if args["operation"] == "new" {
                         self.bodies.push((args["body_name"].as_str().unwrap().to_string(), 50_000.0, "Default".to_string()));
                     }
-                    Ok(json!({}))
+                    Ok(self.feature_ms.map_or(json!({}), |ms| json!({ "ms": ms })))
                 }
                 "solid.extrude" => {
                     self.extrudes.push(args.clone());
@@ -1654,10 +1750,33 @@ mod tests {
         assert!(out["summary"]["lowest_sf_strength"].as_f64().unwrap() >= 3.99 && out["summary"]["lowest_sf_buckling"].as_f64().unwrap() >= 3.99);
         let count = |c: &str| host.features.iter().filter(|f| f["command"] == c).count();
         assert_eq!((count("solid.box"), count("solid.cylinder"), count("solid.hole")), (2, n, 2));
-        assert!(count("solid.sphere") >= 2);
-        // the first box makes the body, everything else joins it
+        assert!(count("solid.sphere") >= 1);
+        // plate first (new body), then its holes, then the pad joins it
         assert_eq!(host.features[0]["args"]["operation"], "new");
-        assert!(host.features[1..].iter().filter(|f| f["command"] != "solid.hole").all(|f| f["args"]["operation"] == "join" && f["args"]["targets"] == json!(["Bar bracket"])));
+        assert!(host.features[1..3].iter().all(|f| f["command"] == "solid.hole"));
+        assert_eq!(host.features[3]["args"]["operation"], "join");
+        // pieces join while the (fake) host's time stays in budget: the fake reports no time, so a second each
+        let pieces = &host.features[4..];
+        let joined = pieces.iter().take_while(|f| f["args"]["operation"] == "join" && f["args"]["targets"] == json!(["Bar bracket"])).count();
+        let parts: Vec<&str> = pieces[joined..].iter().map(|f| f["args"]["body_name"].as_str().unwrap()).collect();
+        assert!(pieces[joined..].iter().all(|f| f["args"]["operation"] == "new"));
+        assert_eq!(joined, 10, "join budget 10 s at 1 s a piece");
+        assert_eq!(out["summary"]["joined"], joined);
+        assert_eq!(out["summary"]["separate"], parts.len());
+        assert_eq!(out["combine"]["params"]["tools"], json!(parts));
+        assert_eq!(out["combine"]["params"]["target"], "Bar bracket");
+        assert!(out["summary"]["mass_g"].is_null(), "no mass before the Combine");
+        // bar ends never sit flat on the plate's front face (x = 5) or the pad's back face (x = 130)
+        for f in pieces.iter().filter(|f| f["command"] == "solid.cylinder") {
+            let (a, ax) = (&f["args"]["base"], &f["args"]["axis"]);
+            for x in [a[0].as_f64().unwrap(), a[0].as_f64().unwrap() + ax[0].as_f64().unwrap()] {
+                assert!((x - 5.0).abs() > 0.1 && (x - 130.0).abs() > 0.1, "bar end at x {x}");
+            }
+        }
+        // a fast host: everything joins, nothing to combine
+        let mut fast = Fake { feature_ms: Some(50.0), ..Default::default() };
+        let quick = run(&mut fast, "bar-bracket", json!({})).unwrap();
+        assert!(quick["combine"].is_null() && quick["summary"]["separate"] == 0 && quick["summary"]["mass_g"].as_f64().unwrap() > 0.0, "{}", quick["summary"]);
         assert!(host.bodies.iter().any(|b| b.0 == "Bar bracket" && b.2 == "PETG (3D printed, generic)") || host.bodies.iter().any(|b| b.0 == "Bar bracket"));
         assert_eq!(out["printed"]["layers_along"], "x");
         // refused before any edit
@@ -1671,7 +1790,7 @@ mod tests {
         let out = run(&mut metal, "bar-bracket", json!({"material": "aluminium-6061-t6"})).unwrap();
         assert!(out["printed"].is_null());
         assert!(out["warnings"][0].as_str().unwrap().contains("not checked"), "{}", out["warnings"]);
-        assert_eq!(run(&mut Fake::default(), "bar-bracket", json!({})).unwrap()["warnings"], json!([]));
+        assert_eq!(run(&mut Fake { feature_ms: Some(50.0), ..Default::default() }, "bar-bracket", json!({})).unwrap()["warnings"], json!([]));
     }
 
     /// The README's benchmark: the MBB half beam of Andreassen et al.'s top88 (60 x 20, volume 0.5,

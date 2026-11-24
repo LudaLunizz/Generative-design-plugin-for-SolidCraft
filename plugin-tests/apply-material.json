@@ -1,0 +1,1 @@
+{"entry":"apply-material","description":"Steel on a bare bar: the material is made and assigned (7.85 g/cm3, 5000 mm3 = 39.25 g).","design":"bar.sc","params":{"material":"steel-s235jr","body":"Bar"},"expect":{"reply":{"result":{"created":true}},"model":{"body_count":1,"total":{"volume_mm3":5000}}}}

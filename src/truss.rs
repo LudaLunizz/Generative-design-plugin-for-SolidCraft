@@ -71,6 +71,8 @@ pub struct Design {
     pub bar_volume: f64,
     pub candidates: usize,
     pub iterations: usize,
+    /// Pairs of bars that still cross without a joint (0 unless a joint there made the truss unsolvable).
+    pub crossings: usize,
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -444,7 +446,7 @@ fn evaluate(s: &Spec, nodes: &[[f64; 3]], held: &[bool], tip: usize, list: &[(us
 /// Designs the truss.
 pub fn design(s: &Spec) -> Result<Design, String> {
     check(s)?;
-    let (nodes, held, tip, pairs) = ground(s);
+    let (mut nodes, mut held, tip, pairs) = ground(s);
     if !held.iter().any(|h| *h) {
         return Err("every plate node is next to a screw hole: make the plate bigger or the holes' clear radius smaller".into());
     }
@@ -474,8 +476,143 @@ pub fn design(s: &Spec) -> Result<Design, String> {
             _ => break,
         }
     }
+    // bars that cross without a joint fuse into each other in the printed part, which a pin-jointed truss
+    // does not count, and the solid is one CAD kernels struggle to join: make each crossing a joint (both
+    // bars split there) and size again
+    for _ in 0..4 {
+        let pairs_x = crossing_pairs(&nodes, &bars);
+        if pairs_x.is_empty() {
+            break;
+        }
+        let (more_nodes, split) = split_crossings(&nodes, &list, &pairs_x, 0.5 * s.d_min);
+        let mut held2 = held.clone();
+        held2.resize(more_nodes.len(), false);
+        match evaluate(s, &more_nodes, &held2, tip, &split) {
+            Some((b, m, it)) => {
+                (nodes, held, list, bars, tip_moves) = (more_nodes, held2, split, b, m);
+                it2 += it;
+            }
+            None => break,
+        }
+    }
+    let crossings = crossing_pairs(&nodes, &bars).len();
+    separate_diameters(&nodes, &mut bars);
     let bar_volume = bars.iter().map(|b| PI * b.d * b.d / 4.0 * b.length).sum();
-    Ok(Design { nodes, held, tip, bars, tip_moves, bar_volume, candidates: pairs.len(), iterations: it1 + it2 })
+    Ok(Design { nodes, held, tip, bars, tip_moves, bar_volume, candidates: pairs.len(), iterations: it1 + it2, crossings })
+}
+
+/// Shortest distance between the segments p0-p1 and q0-q1.
+fn segment_distance(p0: [f64; 3], p1: [f64; 3], q0: [f64; 3], q1: [f64; 3]) -> f64 {
+    closest(p0, p1, q0, q1).0
+}
+
+/// The segments' closest points: (distance, s along p0-p1, t along q0-q1), s and t in 0..1.
+fn closest(p0: [f64; 3], p1: [f64; 3], q0: [f64; 3], q1: [f64; 3]) -> (f64, f64, f64) {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (d1, d2, r) = (sub(p1, p0), sub(q1, q0), sub(p0, q0));
+    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (c, b) = (dot(d1, r), dot(d1, d2));
+    let denom = a * e - b * b;
+    let mut s = if denom > 1e-12 * a * e { ((b * f - c * e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+    let mut t = (b * s + f) / e;
+    if t < 0.0 {
+        t = 0.0;
+        s = (-c / a).clamp(0.0, 1.0);
+    } else if t > 1.0 {
+        t = 1.0;
+        s = ((b - c) / a).clamp(0.0, 1.0);
+    }
+    let pc = [p0[0] + d1[0] * s, p0[1] + d1[1] * s, p0[2] + d1[2] * s];
+    let qc = [q0[0] + d2[0] * t, q0[1] + d2[1] * t, q0[2] + d2[2] * t];
+    (norm(sub(pc, qc)), s, t)
+}
+
+/// Do bars i and j touch away from a shared node: they share no node and come closer than their radii.
+fn bars_cross(nodes: &[[f64; 3]], p: &Bar, q: &Bar) -> bool {
+    let shared = p.a == q.a || p.a == q.b || p.b == q.a || p.b == q.b;
+    !shared && segment_distance(nodes[p.a], nodes[p.b], nodes[q.a], nodes[q.b]) < 0.5 * (p.d + q.d)
+}
+
+/// Pairs of bars that cross without a joint.
+fn crossing_pairs(nodes: &[[f64; 3]], bars: &[Bar]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for i in 0..bars.len() {
+        for j in i + 1..bars.len() {
+            if bars_cross(nodes, &bars[i], &bars[j]) {
+                out.push((i, j));
+            }
+        }
+    }
+    out
+}
+
+/// Each crossing pair becomes a joint: a node half way between the bars' closest points, both bars
+/// split there. A bar crossed twice is split at its first crossing only (the next round takes the rest).
+fn split_crossings(nodes: &[[f64; 3]], list: &[(usize, usize)], crossings: &[(usize, usize)], merge: f64) -> (Vec<[f64; 3]>, Vec<(usize, usize)>) {
+    let mut nodes = nodes.to_vec();
+    let mut used = vec![false; list.len()];
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for &(i, j) in crossings {
+        if used[i] || used[j] {
+            continue;
+        }
+        let ((a1, b1), (a2, b2)) = (list[i], list[j]);
+        let (_, s, t) = closest(nodes[a1], nodes[b1], nodes[a2], nodes[b2]);
+        // a crossing right at a bar's end would make a zero-length bar: leave that pair alone
+        if !(0.02..=0.98).contains(&s) || !(0.02..=0.98).contains(&t) {
+            continue;
+        }
+        let at = |a: [f64; 3], b: [f64; 3], f: f64| [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+        let (p, q) = (at(nodes[a1], nodes[b1], s), at(nodes[a2], nodes[b2], t));
+        let m = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), 0.5 * (p[2] + q[2])];
+        // several pairs often cross at one point (symmetric X bracing): they share one joint
+        let k = match (0..nodes.len()).find(|&n| norm(sub(nodes[n], m)) < merge) {
+            Some(n) if ![a1, b1, a2, b2].contains(&n) => n,
+            Some(_) => continue,
+            None => {
+                nodes.push(m);
+                nodes.len() - 1
+            }
+        };
+        used[i] = true;
+        used[j] = true;
+        for (a, b) in [(a1, k), (k, b1), (a2, k), (k, b2)] {
+            out.push((a.min(b), a.max(b)));
+        }
+    }
+    out.extend(list.iter().zip(&used).filter(|(_, u)| !**u).map(|(p, _)| *p));
+    out.sort_unstable();
+    out.dedup();
+    (nodes, out)
+}
+
+/// Bars that meet (at a node or crossing) get diameters at least 0.1 mm apart, rounded up only: two
+/// equal round bars whose axes meet have a self-crossing intersection curve, which CAD kernels handle
+/// badly. The safety factors are scaled to the thicker bars (strength with the area, buckling with d^4).
+fn separate_diameters(nodes: &[[f64; 3]], bars: &mut [Bar]) {
+    const STEP: f64 = 0.1;
+    for i in 0..bars.len() {
+        let d0 = bars[i].d;
+        let mut d = d0;
+        loop {
+            let clash = (0..i).any(|j| {
+                let (p, q) = (&bars[i], &bars[j]);
+                let meet = p.a == q.a || p.a == q.b || p.b == q.a || p.b == q.b || segment_distance(nodes[p.a], nodes[p.b], nodes[q.a], nodes[q.b]) < 0.5 * (d + q.d) + 1.0;
+                meet && (d - q.d).abs() < 0.999 * STEP
+            });
+            if !clash {
+                break;
+            }
+            d += STEP;
+        }
+        if d > d0 {
+            let b = &mut bars[i];
+            let k = d / d0;
+            b.d = d;
+            b.sf_strength *= k * k;
+            b.sf_buckling *= k.powi(4);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -596,5 +733,29 @@ mod tests {
         assert!(design(&Spec { cases: vec![], ..spec() }).is_err());
         assert!(design(&Spec { pad: 200.0, ..spec() }).is_err());
         assert!(design(&Spec { hole_clear: 100.0, ..spec() }).is_err(), "every plate node next to a hole");
+    }
+
+    /// The default bracket: no two bars cross without a joint, and bars that meet differ by 0.1 mm or more.
+    #[test]
+    fn bars_do_not_cross_and_meeting_bars_differ() {
+        for reach in [100.0, 130.0, 150.0, 160.0, 200.0] {
+            let d = design(&Spec { reach, ..spec() }).unwrap();
+            assert_eq!(d.crossings, 0, "reach {reach}");
+            assert!(crossing_pairs(&d.nodes, &d.bars).is_empty());
+            for (i, p) in d.bars.iter().enumerate() {
+                for q in &d.bars[..i] {
+                    if p.a == q.a || p.a == q.b || p.b == q.a || p.b == q.b {
+                        assert!((p.d - q.d).abs() > 0.099, "reach {reach}: bars at a node {} and {}", p.d, q.d);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn segment_distance_is_exact() {
+        assert!((segment_distance([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, -1.0, 2.0], [0.5, 1.0, 2.0]) - 2.0).abs() < 1e-12);
+        assert!((segment_distance([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]) - 1.0).abs() < 1e-12);
+        assert!(segment_distance([0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) < 1e-12);
     }
 }
