@@ -1,0 +1,1 @@
+{"entry":"stress-check","description":"A 100 mm aluminium cantilever, 100 N at the free end: the solver converges.","design":"bar-6061.sc","params":{"fixed":"-x","load":"+x","force_y":-100,"resolution":120,"picture":false},"expect":{"reply":{"result":{"solver":{"converged":true}}},"model":{"body_count":1}}}

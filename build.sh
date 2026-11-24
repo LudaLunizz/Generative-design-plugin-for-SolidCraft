@@ -22,6 +22,8 @@ if wasm-tools component wit "$stage/plugin.wasm" | grep -E '^\s*import ' | grep 
   exit 1
 fi
 cp plugin.json README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+# test cases for `solidcraft-cli plugin test` (SolidCraft 0.47+), one per entry or more
+cp -r plugin-tests "$stage/tests"
 zip_path="dist/gen-design-engine-$version.zip"
 rm -f "$zip_path"
 (cd target/package && zip -qr -X "../../$zip_path" gen-design-engine)

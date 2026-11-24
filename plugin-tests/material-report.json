@@ -1,0 +1,1 @@
+{"entry":"material-report","description":"The report of an aluminium bar: allowable stress from the yield strength.","design":"bar-6061.sc","params":{"safety_factor":2},"expect":{"reply":{"result":{"bodies":[{"body":"Bar","material":"Aluminium 6061-T6","allowable_mpa":120.0}]}}}}

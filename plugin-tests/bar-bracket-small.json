@@ -1,0 +1,1 @@
+{"entry":"bar-bracket","description":"A short bracket (reach 120 mm): every piece joins in the call, one body, nothing to combine.","params":{"reach_mm":120},"expect":{"reply":{"result":{"combine":null,"summary":{"separate":0}}},"model":{"body_count":1}}}

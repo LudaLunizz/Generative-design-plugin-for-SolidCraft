@@ -1,0 +1,1 @@
+{"entry":"solver-benchmark","description":"A small benchmark: every solve converges.","params":{"nx":40,"ny":20,"iterations":10,"picture":false},"expect":{"reply":{"result":{"all_solves_converged":true}}}}

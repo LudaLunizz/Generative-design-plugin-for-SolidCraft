@@ -1,0 +1,1 @@
+{"entry":"optimise-plate","description":"The manual example of a custom setup with a hole that stays open.","params":{"load_case":"custom","width_mm":103.5,"height_mm":51,"thickness_mm":5,"material":"petg-printed","setup":"fixed=left; load=103.5:25:0:-20; hole=20:25:6:4","cells":60,"round_mm":1},"expect":{"model":{"body_count":1}}}

@@ -1,0 +1,1 @@
+{"entry":"optimise-plate","description":"A small cantilever plate: one closed body.","params":{"width_mm":120,"height_mm":60,"thickness_mm":8,"cells":40,"iterations":30},"expect":{"model":{"body_count":1}}}

@@ -1,0 +1,1 @@
+{"entry":"bar-bracket","description":"The default bracket (reach 150 mm) builds within the time limit; on a slow kernel some pieces are left as bodies for one Combine.","params":{},"expect":{"reply":{"result":{"summary":{"lowest_sf_buckling":4.0}}}}}

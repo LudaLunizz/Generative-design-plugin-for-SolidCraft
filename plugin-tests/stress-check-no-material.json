@@ -1,0 +1,1 @@
+{"entry":"stress-check","description":"A body without a material and no material picked: refused, says why.","design":"bar.sc","params":{"fixed":"-x","load":"+x","force_y":-100},"expect":{"error":"any","message":"has no strength values"}}

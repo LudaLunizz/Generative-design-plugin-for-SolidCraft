@@ -129,21 +129,36 @@ jq -e '.[1].bodies[0] | .bbox.min[0] >= -0.01 and .bbox.min[1] >= -0.01 and .bbo
 jq -e '(.[3].bodies // .[3]) | tostring | contains("Optimised plate") | not' plate.out >/dev/null || fail "undo left the plate behind: $(jq -c '.[3]' plate.out)"
 echo "optimise-plate: $(jq -r '.[0].result.design | "\(.outlines) outlines, \(.mass_g) g, share \(.volume_share_found)"' plate.out), solid $got mm3 = optimiser $want mm3; one undo removes it"
 
-# 5c. bar-bracket in the real app: a closed body of bars, joints, plate, pad and holes, every bar at SF 4
-# for strength and buckling, in one undo step.
+# 5c. bar-bracket in the real app: a body of bars, joints, plate, pad and holes, every bar at SF 4 for
+# strength and buckling, in one undo step. Pieces that would run past the 30 s plugin limit come back as
+# separate bodies with a ready Combine; after it there is one closed body.
 {
   echo '['
   run_step bar-bracket '{}'; echo ','
-  echo '{"command":"inspect.measure","params":{}},'
+  echo '{"command":"document.inspect","params":{"bodies":"names","timeline":false}},'
   echo '{"command":"edit.undo","params":{}},'
-  echo '{"command":"document.inspect","params":{"bodies":"names","timeline":false}}'
+  echo '{"command":"document.inspect","params":{"bodies":"names","timeline":false}},'
+  echo '{"command":"edit.redo","params":{}}'
   echo ']'
 } > bars.json
-solidcraft-cli run bars.json --results --json-out bars.out --quiet || fail "bar-bracket run failed: $(head -c 3000 bars.out 2>/dev/null)"
+solidcraft-cli run bars.json --results --json-out bars.out --save bars.sc --quiet || fail "bar-bracket run failed: $(head -c 3000 bars.out 2>/dev/null)"
 jq -e '.[0].result.summary | .lowest_sf_strength >= 3.99 and .lowest_sf_buckling >= 3.99' bars.out >/dev/null || fail "bar SF: $(jq -c '.[0].result.summary' bars.out)"
-jq -e '.[1].bodies | length == 1 and .[0].closed and .[0].bbox.min[0] > -0.01 and .[0].bbox.max[0] < 150.01 and .[0].material == "PETG (3D printed, generic)"' bars.out >/dev/null || fail "bar body: $(jq -c '.[1].bodies' bars.out)"
 jq -e '(.[3].bodies // .[3]) | tostring | contains("Bar bracket") | not' bars.out >/dev/null || fail "undo left the bracket behind"
-echo "bar-bracket: $(jq -r '.[0].result.summary | "\(.bars) bars of \(.candidates), \(.mass_g) g, SF \(.lowest_sf_strength) / \(.lowest_sf_buckling), tip \(.tip_moves_mm) mm"' bars.out); one undo removes it"
+combine=$(jq -c '.[0].result.combine' bars.out)
+if [ "$combine" != null ]; then
+  jq -nc --argjson c "$combine" '[$c]' > combine.json
+  solidcraft-cli run combine.json --in bars.sc --save bars.sc --results --json-out combine.out --quiet || fail "Combine of the bar-bracket parts failed: $(head -c 2000 combine.out)"
+fi
+echo '[{"command":"inspect.measure","params":{}}]' > barsm.json
+solidcraft-cli run barsm.json --in bars.sc --results --json-out barsm.out --quiet
+jq -e '.[0].bodies | length == 1 and .[0].closed and .[0].bbox.min[0] > -0.01 and .[0].bbox.max[0] < 150.01 and .[0].material == "PETG (3D printed, generic)"' barsm.out >/dev/null || fail "bar body: $(jq -c '.[0].bodies | map({name, closed, material})' barsm.out)"
+echo "bar-bracket: $(jq -r '.[0].result.summary | "\(.bars) bars of \(.candidates), \(.joined) of \(.pieces) pieces joined in the call, SF \(.lowest_sf_strength) / \(.lowest_sf_buckling), tip \(.tip_moves_mm) mm"' bars.out); $([ "$combine" != null ] && echo "Combine joined the rest; ")one closed body; one undo removes it"
+
+# 5d. SolidCraft's own test runner on the package's test cases (tests/*.json), every entry covered.
+if solidcraft-cli plugin test --help >/dev/null 2>&1 || solidcraft-cli 2>&1 | grep -q "plugin test"; then
+  solidcraft-cli plugin test gen-design-engine --require-cases > plugin-test.out 2>&1 || fail "plugin test: $(cat plugin-test.out)"
+  echo "plugin test: $(tail -n 1 plugin-test.out)"
+fi
 
 # 6. The saved design reopens and keeps its materials with no plugin present.
 rm -rf gen-design-engine
