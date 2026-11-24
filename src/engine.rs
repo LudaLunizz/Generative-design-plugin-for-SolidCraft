@@ -437,6 +437,7 @@ impl BenchParams {
             custom: Default::default(),
             mirror_x: false,
             mirror_y: false,
+            build: crate::overhang::Build::None,
         };
         p.check().map_err(|reason| Failure::input("params", reason))?;
         Ok(p)
@@ -798,6 +799,10 @@ pub struct PlateParams {
     pub setup: String,
     /// Symmetry the shape keeps whatever the loads: none, left-right, top-bottom or both.
     pub symmetry: String,
+    /// Printing limit: the way the part grows from its baseplate, as drawn in the sketch: none, up
+    /// (baseplate along the bottom edge), down, left (baseplate along the right edge) or right. With
+    /// one set, no wall leans more than 45 degrees from that direction and nothing floats.
+    pub build_direction: String,
     /// Safety factor the strength estimate is checked against (stress = yield / safety factor).
     pub safety_factor: f64,
 }
@@ -836,6 +841,7 @@ impl Default for PlateParams {
             name: "Optimised plate".into(),
             setup: String::new(),
             symmetry: "none".into(),
+            build_direction: "none".into(),
             safety_factor: 2.0,
         }
     }
@@ -967,6 +973,10 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         "both" => (true, true),
         _ => return Err(Failure::input("symmetry", "expected none, left-right, top-bottom or both")),
     };
+    let build = crate::overhang::Build::parse(&p.build_direction).ok_or_else(|| Failure::input("build_direction", "expected none, up, down, left or right"))?;
+    if (build.along_y() && mirror_y) || (build.along_x() && mirror_x) {
+        return Err(Failure::input("build_direction", "a mirror plane across the build direction cannot be printed: pick another symmetry, or a build direction along the mirror plane"));
+    }
     if !(20..=limits.max_across).contains(&p.cells) {
         return Err(Failure::input("cells", format!("expected 20 to {}", limits.max_across)));
     }
@@ -1002,10 +1012,19 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if !crate::mg2d::coarsest_is_direct_for(nx, ny) {
         return Err(Failure::input("height_mm", "too tall and narrow for the solver: make the plate wider compared with its height, or lower the cells"));
     }
-    if nx * ny * p.iterations > limits.max_work {
+    // the layer filter of a build direction runs inside every volume trial of every iteration: 1.5 to 1.7 times the
+    // time measured natively, counted double here so the fuel (a sixth spare at the limit) still holds
+    let weight = if build == crate::overhang::Build::None { 1 } else { 2 };
+    if nx * ny * p.iterations * weight > limits.max_work {
         return Err(Failure::input(
             "iterations",
-            format!("{nx} x {ny} cells times {} iterations is more work than this run allows ({} cell-iterations at most): lower the iterations or the cells", p.iterations, limits.max_work),
+            format!(
+                "{nx} x {ny} cells times {} iterations{} is more work than this run allows ({} cell-iterations at most): lower the iterations or the cells{}",
+                p.iterations,
+                if weight > 1 { " (counted double with a build direction)" } else { "" },
+                limits.max_work,
+                if weight > 1 { ", or drop the build direction" } else { "" }
+            ),
         ));
     }
     let height_used = ny as f64 * cell;
@@ -1047,6 +1066,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         custom,
         mirror_x,
         mirror_y,
+        build,
     };
     problem.check().map_err(|reason| Failure::input("params", reason))?;
 
@@ -1206,6 +1226,18 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             thickness * needed_sf / sf
         ));
     }
+    // Printing check of the finished shape: solid cells with nothing solid under them (45 degrees, as
+    // the optimiser limited it). The outline smoothing and the fillets can still leave a few.
+    let unsupported = (build != crate::overhang::Build::None).then(|| crate::overhang::Overhang::new(nx, ny, build, vec![crate::overhang::Kind::Free; nx * ny]).unsupported(&solid));
+    if let Some(u) = unsupported
+        && u > 0
+    {
+        warnings.push(format!(
+            "{u} solid cells ({:.1} mm of cell width) still have nothing under them for the build direction {}: lower round_mm, raise the cells, or print this part with a little support.",
+            u as f64 * cell,
+            build.name()
+        ));
+    }
     let share_found = mask.count() as f64 / (nx * ny) as f64;
     if (share_found - share).abs() > 0.05 {
         warnings.push(format!("The result holds {:.0} % of the cells, the target was {:.0} %.", share_found * 100.0, share * 100.0));
@@ -1253,6 +1285,14 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         },
         "strength_estimate": strength_estimate.as_ref().map(|s| s.0.clone()),
         "symmetry": p.symmetry,
+        "build_direction": p.build_direction,
+        "overhang": unsupported.map(|u| json!({
+            "build_direction": build.name(),
+            "limit_deg": 45,
+            "unsupported_cells": u,
+            "self_supporting": u == 0,
+            "note": "Limit of 45 degrees from the build direction on square cells, measured on the grid before the outline is smoothed; the baseplate is the whole edge the part grows from. Printing orientation also changes strength (layers are weaker across), which this limit does not model.",
+        })),
         "filled_diagonal_cells": filled,
         "rounding": { "fillet_mm": round_mm, "cells_added": rounded.saturating_sub(refilled) },
         "refine": "For a finer, rounder result, run the refine pass: plate_refine (a command-line tool in this repository) with the same values; it solves on the GPU at up to 800 cells across, keeps members at least min_member mm wide, rounds the inside corners (round, mm) and writes a script that builds the body.",
@@ -1263,7 +1303,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             LoadCase::Custom => "Run stress-check on the new body, held where the setup holds it and loaded where it is loaded, before relying on it.",
             _ => "Run stress-check on the new body (fixed: -x, and the load face) before relying on it.",
         }),
-        "method": "2D SIMP topology optimisation (density filter, optimality criteria, multigrid solver) of a plate of one thickness; cells above 0.5 density are material; only what is joined to the fixed edge is kept; where round_mm is set, the inside corners get fillets of that radius (a morphological closing, which only adds material); the cell boundary is smoothed (Taubin's method, the plate's own edges kept straight) and drawn as sketch splines, with straight lines along the plate's edges, then extruded. A design aid, not a certified analysis.",
+        "method": "2D SIMP topology optimisation (density filter, optimality criteria, multigrid solver) of a plate of one thickness; with a build direction set, a layer filter limits overhangs to 45 degrees (a cell can only be as dense as the densest of the three cells under it); cells above 0.5 density are material; only what is joined to the fixed edge is kept; where round_mm is set, the inside corners get fillets of that radius (a morphological closing, which only adds material); the cell boundary is smoothed (Taubin's method, the plate's own edges kept straight) and drawn as sketch splines, with straight lines along the plate's edges, then extruded. A design aid, not a certified analysis.",
     }))
 }
 
@@ -2146,6 +2186,42 @@ mod tests {
         let mut bad = small_plate();
         bad["round_mm"] = json!(-1.0);
         assert!(run(&mut Fake::default(), "optimise-plate", bad).is_err());
+    }
+
+    #[test]
+    fn optimise_plate_limits_overhangs_for_a_build_direction() {
+        let mut free = small_plate();
+        free["iterations"] = json!(30);
+        let a = run(&mut Fake::default(), "optimise-plate", free.clone()).unwrap();
+        assert!(a["overhang"].is_null(), "no build direction, no report");
+        assert_eq!(a["build_direction"], "none");
+        for dir in ["up", "right"] {
+            let mut p = free.clone();
+            p["build_direction"] = json!(dir);
+            let b = run(&mut Fake::default(), "optimise-plate", p).unwrap();
+            assert_eq!(b["overhang"]["build_direction"], dir);
+            assert_eq!(b["overhang"]["limit_deg"], 45);
+            let loose = b["overhang"]["unsupported_cells"].as_u64().unwrap();
+            assert!(loose <= 2, "{dir}: {loose} cells still need support: {}", b["warnings"]);
+        }
+        // the layer filter slows every iteration, so the same grid and iterations that pass freely can be too much
+        // 240 x 120 x 50 = 1.44 million cell-iterations pass freely (not run here) and are double with a build direction
+        const _: () = assert!(240 * 120 * 50 <= MAX_PLATE_WORK && 240 * 120 * 50 * 2 > MAX_PLATE_WORK);
+        let big = json!({"cells": 240, "iterations": 50, "width_mm": 240.0, "height_mm": 120.0, "thickness_mm": 8.0, "build_direction": "up"});
+        let refused = run(&mut Fake::default(), "optimise-plate", big).unwrap_err();
+        assert!(format!("{refused:?}").contains("counted double"), "{refused:?}");
+        let mut bad = free.clone();
+        bad["build_direction"] = json!("sideways");
+        assert!(run(&mut Fake::default(), "optimise-plate", bad).is_err());
+        let mut clash = free.clone();
+        clash["build_direction"] = json!("up");
+        clash["symmetry"] = json!("top-bottom");
+        let e = run(&mut Fake::default(), "optimise-plate", clash).unwrap_err();
+        assert!(format!("{e:?}").contains("build_direction"), "{e:?}");
+        let mut fine = free;
+        fine["build_direction"] = json!("up");
+        fine["symmetry"] = json!("left-right");
+        assert!(run(&mut Fake::default(), "optimise-plate", fine).is_ok());
     }
 
     #[test]

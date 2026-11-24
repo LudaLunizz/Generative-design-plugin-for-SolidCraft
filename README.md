@@ -72,7 +72,7 @@ imperfections buckles somewhat earlier.
 
 Re-run: `python3 docs/showcase/buckle_beam.py beam.stl out/ 0.5` (cell size in mm; same packages).
 
-Version 0.12.0 is tested with **SolidCraft 0.47.0** (`tests/cli-test.sh` as below; the bar bracket now sizes its bars by gradient first, and the run passes with it). Version 0.11.1 is tested with **SolidCraft 0.47.0** (`tests/cli-test.sh` as below, the bar bracket after its Combine, plus `solidcraft-cli plugin test --require-cases` on the 11 cases in `plugin-tests/`). Version 0.11.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 32 materials pass SolidCraft's card check and are kept after reopening; optimise-plate's strength estimate compared with stress-check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`); on 0.47.0 its bar bracket fails (the kernel refuses some bar joins, issue #123); 0.10.2, 0.10.1, 0.10.0, 0.9.0 and 0.8.0 the same; 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
+Version 0.13.0 (build direction) has passed the unit tests, clippy and the WebAssembly build but not yet a run inside SolidCraft. Version 0.12.0 is tested with **SolidCraft 0.47.0** (`tests/cli-test.sh` as below; the bar bracket now sizes its bars by gradient first, and the run passes with it). Version 0.11.1 is tested with **SolidCraft 0.47.0** (`tests/cli-test.sh` as below, the bar bracket after its Combine, plus `solidcraft-cli plugin test --require-cases` on the 11 cases in `plugin-tests/`). Version 0.11.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 32 materials pass SolidCraft's card check and are kept after reopening; optimise-plate's strength estimate compared with stress-check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`); on 0.47.0 its bar bracket fails (the kernel refuses some bar joins, issue #123); 0.10.2, 0.10.1, 0.10.0, 0.9.0 and 0.8.0 the same; 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
 check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
 0.3.x also ran on 0.43.0.
 
@@ -92,7 +92,7 @@ command and field, a worked example, the command-line tools, limits and troubles
 | `gen-design-engine.apply-material` | edit | Creates the chosen library material in the design (once, with its full engineering card) and assigns it to a body (empty = every body; scripts may pass a `bodies` list). One undo step. |
 | `gen-design-engine.material-report` | read | Per body: material, volume, mass, stiffness, yield/tensile strength and the allowable stress at a safety factor. |
 | `gen-design-engine.stress-check` | read | Plane-stress analysis of a flat body: fixed faces, load faces and a force in N; gives peak von Mises stress and where, the safety factor against the material's strength (pass/fail), the largest displacement, and a text heat map. |
-| `gen-design-engine.optimise-plate` | edit | Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads, solid areas and holes) for stiffness at a chosen material share, then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes. Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield). |
+| `gen-design-engine.optimise-plate` | edit | Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads, solid areas and holes) for stiffness at a chosen material share, then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes and an optional printing limit (build direction, 45 degree overhangs). Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield). |
 | `gen-design-engine.bar-bracket` | edit | Designs a wall bracket of round bars: a ground structure of candidate bars from the plate to a load pad, a minimum-compliance layout over the load cases (down with the side load both ways, times a knock factor), every kept bar sized for strength (with the print layers) and Euler buckling, never under the thinnest printable bar. The bars are first sized one by one to their own force (fully stressed design); with `sizing` set to `gradient` (the default) a second pass then minimises the bar volume with a strength and an Euler buckling constraint per bar and load case, counting the load that moves between bars when one gets thinner (adjoint sensitivities, convex approximation), and keeps its result only when every limit holds and it is lighter. The result reports the sizing used and the saving. Bars that cross become a joint (both split there); bars that meet differ in diameter by at least 0.1 mm (rounded up). Builds plate, countersunk screw holes, pad, bars (cylinders, ends run into plate and pad) and ball joints with the library material, in one undo step. A big bracket that would run past SolidCraft's 30 s plugin limit comes back partly as separate bodies with a ready `combine` (one `solid.combine` makes one body). Reports every bar's force, diameter and safety factors. The plate, pad and joints are not checked: run a 3D check on the exported STL. |
 | `gen-design-engine.materials` | read | Lists the library with its values. Runs no app commands. |
 | `gen-design-engine.solver-benchmark` | read | Runs the 2D SIMP optimiser on a test case and reports the work done (development tool). |
@@ -140,6 +140,27 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
   generative design tools. The optimiser averages each cell's sensitivity with its mirror images,
   so every update stays symmetric (tested on a cantilever loaded at one end only). Keep areas and
   holes of a custom setup are not mirrored.
+- **Printing limit** (`build_direction`, since 0.13): `up`, `down`, `left` or `right` is the way
+  the part grows from its baseplate when it is printed standing in the sketch plane (`up`: baseplate
+  along the bottom edge; `left`: along the right edge). No wall then leans more than 45 degrees from
+  that direction and nothing floats, on the engine's square cells. It is a layer-by-layer filter
+  after Langelaar (2016): in each layer a cell can only be as dense as the densest of the three
+  cells under it (smooth maximum and minimum, so there is a gradient), swept from the baseplate up
+  inside every iteration and differentiated exactly (adjoint sweep, checked against finite
+  differences). It sits after the projection and before the stiffness, so the optimiser designs
+  the part as printed; void cells count as empty and a passive pad as solid support. Why this and
+  not a gradient-form constraint (Kumar and Fernandez, Qian): those need a general constraint
+  optimiser (MMA, which the engine does not have), and their authors say they do not guarantee a
+  self-supporting part; the filter needs no extra constraint and does. Measured on the default
+  cantilever (80 x 40 cells, 60 iterations, native): free 87.9, `up` or `down` 113.5 and 114.2
+  (the load hangs from the fixed edge, so the arms must climb), `left` 88.2, `right` 89.1
+  (compliance, grid units); the free design needs support for 70 cells in the up direction, the
+  constrained one for 0. Cost: 1.5 to 1.7 times the run time. Limits: 45 degrees only (other angles
+  need non-square cells), no mirror plane across the build direction (refused), and the reply's
+  `overhang.unsupported_cells` is counted on the grid before the outline is smoothed, so fillets
+  (`round_mm`) and smoothing can leave a few (a warning says so). Printing orientation also
+  changes strength (layers are weaker across), which this does not model. Research:
+  `Overhang and Build-Direction Constraint in the Optimiser, November 2026`.
 - **Strength estimate** (since 0.11): the reply gives the peak and 99th-percentile von Mises
   stress of the result for the given force, the safety factor against yield (or tensile strength)
   and whether it reaches `safety_factor` (default 2). Below it, a warning gives the thickness

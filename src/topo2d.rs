@@ -12,6 +12,8 @@
 //! Everything is bounded by `Problem::check`; nothing here panics on any input that passes it.
 
 use crate::mg2d::{Cells, Hierarchy, Level, Settings, cell_dofs};
+pub use crate::overhang::Build;
+use crate::overhang::{Kind, Overhang};
 
 /// One element's 8x8 stiffness for Young's modulus 1, in DOF order
 /// (n0x, n0y, n1x, n1y, n2x, n2y, n3x, n3y) with nodes counter-clockwise from bottom-left.
@@ -122,6 +124,9 @@ pub struct Problem {
     /// (left-right mirror) and of the height (top-bottom). Kept and empty cells are not mirrored.
     pub mirror_x: bool,
     pub mirror_y: bool,
+    /// Printing limit: the part grows from a baseplate on one edge and nothing may hang over
+    /// (45 degrees), see [`crate::overhang`]. `Build::None` leaves the design free.
+    pub build: Build,
 }
 
 pub const MAX_ELEMENTS: usize = 250_000;
@@ -146,6 +151,9 @@ impl Problem {
         range(self.beta_final, 0.0, 64.0, "beta_final")?;
         if self.tip_rows > self.ny {
             return Err("tip_rows: at most ny".into());
+        }
+        if (self.build.along_y() && self.mirror_y) || (self.build.along_x() && self.mirror_x) {
+            return Err("build: a symmetry plane across the build direction cannot be printed (the two halves would grow in opposite directions); mirror across it only when the baseplate is on a side edge".into());
         }
         if self.beta_every == 0 {
             return Err("beta_every: expected at least 1".into());
@@ -690,6 +698,30 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         }
         d
     };
+    // Printing limit: the layer filter after projection and overrides (void and passive cells are
+    // forced inside its sweep too, so a passive pad carries what grows from it).
+    let am = (p.build != Build::None).then(|| {
+        let mut kind = vec![Kind::Free; n];
+        for &i in &void {
+            if let Some(k) = kind.get_mut(i) {
+                *k = Kind::Void;
+            }
+        }
+        for &i in &passive {
+            if let Some(k) = kind.get_mut(i) {
+                *k = Kind::Passive;
+            }
+        }
+        Overhang::new(p.nx, p.ny, p.build, kind)
+    });
+    // What gets printed: the physical design, then the layer filter when a build direction is set.
+    let printed = |phys: &[f64], beta: f64| -> Vec<f64> {
+        let d = physical(phys, beta);
+        match &am {
+            Some(a) => a.forward(&d),
+            None => d,
+        }
+    };
     let mut beta = 0.0;
     let mut rho: Vec<f64>;
     for it in 0..p.max_iterations {
@@ -699,7 +731,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         let penal = if p.beta_final > 0.0 { (1.0 + (p.penal - 1.0) * it as f64 / penal_ramp as f64).min(p.penal) } else { p.penal };
         beta = if p.beta_final > 0.0 && it >= penal_ramp { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) } else { 0.0 };
         let (mut drho, dv_it): (Vec<f64>, Vec<f64>);
-        let sharp = beta > 0.0 || general;
+        let sharp = beta > 0.0 || general || am.is_some();
         if beta > 0.0 {
             let pr: Vec<(f64, f64)> = phys.iter().map(|v| project(*v, beta)).collect();
             rho = pr.iter().map(|a| a.0).collect();
@@ -724,14 +756,26 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
                 *v = 0.0;
             }
         }
-        dv_it = if sharp {
+        // the printed density: the design after the layer filter (the same cells without a build direction)
+        let printed_rho: Vec<f64> = match &am {
+            Some(a) => a.forward(&rho),
+            None => Vec::new(),
+        };
+        dv_it = if let Some(a) = &am {
+            // volume sensitivity through the layer filter: its adjoint applied to ones
+            let through = a.backward(&rho, &printed_rho, &vec![1.0; n]);
+            let mut d = filter.backward(&through.iter().zip(&drho).map(|(g, r)| g * r).collect::<Vec<f64>>());
+            p.symmetrise(&mut d);
+            d
+        } else if sharp {
             let mut d = filter.backward(&drho);
             p.symmetrise(&mut d);
             d
         } else {
             Vec::new()
         };
-        let mut modulus: Vec<f64> = rho.iter().map(|d| EMIN + d.powf(penal) * (E0 - EMIN)).collect();
+        let stiff: &[f64] = if am.is_some() { &printed_rho } else { &rho };
+        let mut modulus: Vec<f64> = stiff.iter().map(|d| EMIN + d.powf(penal) * (E0 - EMIN)).collect();
         // A large void area at 1e-9 makes the solve very ill-conditioned (minutes per design);
         // a stiffer void, still a million times softer than the part, solves in a few steps.
         for &i in &void {
@@ -754,12 +798,18 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
                 for (row, ui) in ke.iter().zip(&ue) {
                     ce += ui * row.iter().zip(&ue).map(|(k, uj)| k * uj).sum::<f64>();
                 }
-                let d = rho.get(e).copied().unwrap_or(0.0);
+                let d = stiff.get(e).copied().unwrap_or(0.0);
+                // with a build direction the slope is taken with respect to the printed density; the layer
+                // filter's adjoint and the projection slope follow below
+                let slope = if am.is_some() { 1.0 } else { drho.get(e).copied().unwrap_or(1.0) };
                 if let Some(slot) = dc.get_mut(e) {
-                    *slot = -penal * d.powf(penal - 1.0) * (E0 - EMIN) * ce * drho.get(e).copied().unwrap_or(1.0);
+                    *slot = -penal * d.powf(penal - 1.0) * (E0 - EMIN) * ce * slope;
                 }
                 e += 1;
             }
+        }
+        if let Some(a) = &am {
+            dc = a.backward(&rho, &printed_rho, &dc).iter().zip(&drho).map(|(g, r)| g * r).collect();
         }
         let tu = clock();
         phases.sensitivity_s += tu - ts;
@@ -790,22 +840,9 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
                     *slot = 1.0;
                 }
             }
-            if beta > 0.0 {
-                // Projected: not linear in x, one filter pass per trial.
-                let mut f = filter.forward(xnew);
-                for v in f.iter_mut() {
-                    *v = project(*v, beta).0;
-                }
-                for &i in &void {
-                    if let Some(v) = f.get_mut(i) {
-                        *v = 0.0;
-                    }
-                }
-                for &i in &passive {
-                    if let Some(v) = f.get_mut(i) {
-                        *v = 1.0;
-                    }
-                }
+            if beta > 0.0 || am.is_some() {
+                // Projected, or through the layer filter: not linear in x, one filter pass per trial.
+                let f = printed(&filter.forward(xnew), beta);
                 f.iter().sum::<f64>()
             } else if general {
                 // Linear: the free cells' filtered volume is x . dv_free.
@@ -854,7 +891,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         phases.update_s += clock() - tu;
         let iteration = Iteration {
             compliance: a.compliance,
-            volume: physical(&phys, beta).iter().sum::<f64>() / n_active as f64,
+            volume: printed(&phys, beta).iter().sum::<f64>() / n_active as f64,
             change,
             cg_iterations: a.cg_iterations,
             cg_converged: a.converged,
@@ -872,7 +909,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
             break;
         }
     }
-    let density = physical(&phys, beta);
+    let density = printed(&phys, beta);
     Outcome { density, history, converged, cancelled, phases }
 }
 
@@ -955,6 +992,7 @@ pub fn ascii(density: &[f64], nx: usize, ny: usize, max_cols: usize) -> Vec<Stri
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
+    use crate::overhang::{Kind, Overhang};
 
     fn beam(nx: usize, ny: usize) -> Problem {
         Problem {
@@ -978,6 +1016,7 @@ mod tests {
             custom: Custom::default(),
             mirror_x: false,
             mirror_y: false,
+            build: Build::None,
         }
     }
 
@@ -1145,6 +1184,50 @@ mod tests {
         }
         assert_eq!(out.density[void[0]], 0.0);
         assert_eq!(out.density[void[1]], 0.0);
+    }
+
+    #[test]
+    fn every_build_direction_gives_a_self_supporting_design() {
+        let free = Problem { max_iterations: 50, volfrac: 0.4, ..beam(40, 20) };
+        let reference = optimise(&free, |_, _| true);
+        let c_free = reference.history.last().unwrap().compliance;
+        let loose_free = Overhang::new(40, 20, Build::Up, vec![Kind::Free; 800]).unsupported(&reference.density.iter().map(|&d| d >= 0.5).collect::<Vec<bool>>());
+        assert!(loose_free > 10, "the free design has overhangs to remove: {loose_free}");
+        for build in [Build::Up, Build::Down, Build::Left, Build::Right] {
+            let p = Problem { build, ..free.clone() };
+            let o = optimise(&p, |_, _| true);
+            let c = o.history.last().unwrap().compliance;
+            assert!(o.history.iter().all(|i| i.compliance.is_finite() && i.compliance > 0.0), "{build:?}: compliance must stay positive (a negative stiffness slipped in)");
+            let solid: Vec<bool> = o.density.iter().map(|&d| d >= 0.5).collect();
+            let loose = Overhang::new(40, 20, build, vec![Kind::Free; 800]).unsupported(&solid);
+            assert!(loose <= 2, "{build:?}: {loose} cells still need support");
+            // the limit costs stiffness, but not an order of magnitude on this beam
+            assert!(c >= c_free * 0.95 && c < c_free * 3.0, "{build:?}: compliance {c} against {c_free} free");
+            let volume: f64 = o.density.iter().sum::<f64>() / 800.0;
+            assert!((volume - 0.4).abs() < 0.02, "{build:?}: volume {volume}");
+        }
+    }
+
+    #[test]
+    fn build_direction_keeps_a_tapered_design_with_a_solid_pad_standing() {
+        // void cells above the taper and a passive pad at the tip take part in the layer sweep
+        let p = Problem { load: LoadCase::TipPad(4), tip_rows: 6, beta_final: 4.0, beta_every: 10, max_iterations: 40, volfrac: 0.4, build: Build::Up, ..beam(40, 12) };
+        let o = optimise(&p, |_, _| true);
+        assert!(o.history.iter().all(|i| i.compliance.is_finite() && i.compliance > 0.0));
+        for c in p.void_cells() {
+            assert_eq!(o.density.get(c).copied().unwrap_or(1.0), 0.0, "void cell {c}");
+        }
+        for c in p.passive_cells() {
+            assert_eq!(o.density.get(c).copied().unwrap_or(0.0), 1.0, "pad cell {c}");
+        }
+    }
+
+    #[test]
+    fn a_mirror_plane_across_the_build_direction_is_refused() {
+        assert!(Problem { build: Build::Up, mirror_y: true, ..beam(20, 10) }.check().is_err());
+        assert!(Problem { build: Build::Right, mirror_x: true, ..beam(20, 10) }.check().is_err());
+        assert!(Problem { build: Build::Up, mirror_x: true, ..beam(20, 10) }.check().is_ok(), "left-right mirror along an upward build is fine");
+        assert!(Problem { build: Build::None, mirror_x: true, mirror_y: true, ..beam(20, 10) }.check().is_ok());
     }
 
     #[test]
