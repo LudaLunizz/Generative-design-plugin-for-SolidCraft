@@ -62,7 +62,9 @@ manifest = {
                      {"const": "xy", "title": "XY (thickness along Z)"}, {"const": "xz", "title": "XZ (thickness along Y)"},
                      {"const": "yz", "title": "YZ (thickness along X)"}]},
                  "resolution": {"type": "integer", "title": "Cells along the longer side", "default": 240, "minimum": 10, "maximum": 400},
-                 "picture": {"type": "boolean", "title": "Text heat map", "default": True}}}},
+                 "picture": {"type": "boolean", "title": "Text heat map", "default": True},
+                 "verify": {"type": "boolean", "title": "Verify with the grid", "default": False,
+                            "description": "Also solve at half the resolution: the reply says converged only when peak stress and displacement settle (5 % / 2 %); else no verdict"}}}},
             {"name": "optimise-plate", "effect": "edit",
              "input_schema": {"type": "object", "properties": {
                  "width_mm": {"type": "number", "title": "Width", "unit": "mm", "default": 200, "minimum": 1, "maximum": 10000,

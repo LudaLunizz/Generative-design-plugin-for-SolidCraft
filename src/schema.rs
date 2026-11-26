@@ -45,6 +45,7 @@ pub const FIELDS: &[Field] = &[
     Field { entry: "stress-check", name: "plane", kind: Kind::Choice(&["auto", "xy", "xz", "yz"]) },
     Field { entry: "stress-check", name: "resolution", kind: Kind::Integer { min: 10, max: 400 } },
     Field { entry: "stress-check", name: "picture", kind: Kind::Bool },
+    Field { entry: "stress-check", name: "verify", kind: Kind::Bool },
     Field { entry: "optimise-plate", name: "width_mm", kind: Kind::Number { min: 1.0, max: 10000.0 } },
     Field { entry: "optimise-plate", name: "height_mm", kind: Kind::Number { min: 1.0, max: 10000.0 } },
     Field { entry: "optimise-plate", name: "thickness_mm", kind: Kind::Number { min: 0.1, max: 1000.0 } },
