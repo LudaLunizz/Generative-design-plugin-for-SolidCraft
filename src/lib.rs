@@ -13,6 +13,7 @@ pub mod mg2d;
 pub mod mg3d;
 pub mod outline;
 pub mod overhang;
+pub mod schema;
 pub mod stress2d;
 pub mod stress3d;
 pub mod topo2d;

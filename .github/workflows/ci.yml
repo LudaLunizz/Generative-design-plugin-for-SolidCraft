@@ -27,10 +27,10 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo install wasm-tools --locked --version 1.263.0
       - run: ./build.sh
-      # build.sh regenerates plugin.json and the README header (version from Cargo.toml, material
-      # count from the library); a commit that changed either source without committing the result fails here
-      - name: plugin.json and the README header are up to date
-        run: git diff --exit-code plugin.json README.md
+      # build.sh regenerates plugin.json, src/schema.rs (the same field ranges for the engine) and the
+      # README header; a commit that changed a source without committing the result fails here
+      - name: plugin.json, src/schema.rs and the README header are up to date
+        run: git diff --exit-code plugin.json src/schema.rs README.md
 
   gpu:
     name: GPU feature builds
