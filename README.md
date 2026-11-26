@@ -110,7 +110,15 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
 - The plate's plane is across its thinnest direction unless chosen. The force's part through
   the plate is ignored, with a warning: bending out of the plane is not covered.
 - Checked against beam theory: a 100 x 10 x 5 mm aluminium cantilever under 100 N gives a tip
-  deflection of 1.170 mm (theory 1.17) and a peak of 121 MPa (theory 120) in SolidCraft.
+  deflection of 1.170 mm (theory 1.17) and a peak of 119.5 MPa (theory 120) in SolidCraft 0.48.
+- Clamped edges: where a flat support meets a free edge (the corners of a clamped edge) the stress
+  is singular, so the surface peak there grows with every finer grid (that cantilever: 118.5, 123.4,
+  125.9, 139.9 MPa at 120, 200, 240, 400 cells). The verdict's peak is read beyond r and 2r of those
+  corners and extrapolated back to them, 2 P(r) - P(2r), with r = 0.6 x the support face's length in
+  the plane (6 mm here, as in hot-spot methods): 118.4, 119.0, 119.5, 119.2 MPa at the same grids.
+  The singular value stays in the reply as `singular_peak_mpa`, and `peak_read` says how the peak
+  was read. A support on a hole keeps the plain surface peak (the concentration beside a pin hole is
+  real).
 - Limits: linear elastic, small deflections, rigid supports, the load spread evenly (on a hole: over the side a pin bears on); flat parts
   of one thickness (it warns when the outline changes through the thickness or the part is
   thick); peaks at sharp inside corners grow with finer grids (it warns; round the corner, or
@@ -119,9 +127,9 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
   `verification` says `converged` only when the largest displacement moves at most 2 % and the peak
   stress at most 5 % between the two; otherwise `unverifiable`, with the reason, and the verdict is
   "Not checked" (no pass, no fail). It costs about a quarter of the first solve. Example: the
-  cantilever above, clamped along a whole edge, settles at 120 cells but not at 400, because the
-  clamped corners are a stress singularity (peak 118.6, 125.5, 138.1 MPa at 120, 240, 400 cells,
-  while the displacement settles within 0.1 %).
+  cantilever above settles at 120 cells and finer (peak change 4.0 %, 1.5 %, 0.9 %, 0.2 % at 120,
+  200, 240, 400 cells), not at 40 or 80 cells, where the displacement still moves more than 2 %.
+  (Before the clamped-edge peak was extrapolated, it never settled: the singular corner value grew.)
 
 ### Plate optimiser
 
@@ -173,10 +181,11 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
   and whether it reaches `safety_factor` (default 2). Below it, a warning gives the thickness
   that would reach it (in-plane stress goes with 1 / thickness). Cells within 2.5 cells of a point
   load or point support are left out (there a grid stress only grows with refinement). It is an
-  estimate on the optimiser's grid: tested against beam theory within 3 %, but it reads sharp
-  corners and the ends of a held edge lower than `stress-check` (120 x 60 cantilever, 40 cells:
-  peak 26 MPa here, 44 MPa in `stress-check` at the clamped corner; 99th percentile 22 and 21
-  MPa). Run `stress-check` on the new body before relying on it. Buckling and manufacturability are
+  estimate on the optimiser's grid: tested against beam theory within 3 %, but it can differ from
+  `stress-check`, which reads round edges at the surface and extrapolates the peak to the corners of a
+  held edge (120 x 60 cantilever, 500 N, in SolidCraft 0.48: peak 16.6 MPa here, 13.9 MPa in
+  `stress-check`; 99th percentile 10.0 and 9.8 MPa). Run `stress-check` on the new body before
+  relying on it. Buckling and manufacturability are
   not checked; the deflection figure is a rough estimate (a force on one grid node).
 - The force changes the deflection estimate, not the shape: one linear material and one load.
 - **Corner rounding** (`round_mm`, since 0.6): a fillet of that radius where members meet. It

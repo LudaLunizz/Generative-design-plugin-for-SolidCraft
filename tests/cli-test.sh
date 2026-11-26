@@ -88,9 +88,14 @@ echo "bad input refused: $(grep -hos 'not in the library[^;]*' bad.err bad.out |
 } > stress.json
 solidcraft-cli run stress.json --results --json-out stress.out --quiet || fail "stress run failed: $(head -c 2000 stress.out 2>/dev/null)"
 p99=$(jq -r '.[2].result.p99_von_mises_mpa' stress.out); disp=$(jq -r '.[2].result.max_displacement_mm' stress.out)
+peak=$(jq -r '.[2].result.max_von_mises_mpa' stress.out); singular=$(jq -r '.[2].result.singular_peak_mpa' stress.out)
 python3 -I -c "import sys; sys.exit(0 if 100 <= $p99 <= 135 and 1.11 <= $disp <= 1.20 else 1)" \
   || fail "cantilever off beam theory (120 MPa, 1.17 mm): p99 $p99 MPa, tip $disp mm"
-echo "stress check: cantilever p99 $p99 MPa (beam theory 120), tip $disp mm (1.17); $(jq -r '.[2].result.verdict' stress.out)"
+# the clamped corners are singular: the verdict's peak is extrapolated to them and must sit at beam theory
+python3 -I -c "import sys; sys.exit(0 if 116 <= $peak <= 124 else 1)" \
+  || fail "cantilever peak off beam theory (120 MPa): $peak MPa (singular corner value $singular)"
+jq -e '.[2].result.peak_read.method == "extrapolated to the edge of a support"' stress.out >/dev/null || fail "peak not extrapolated: $(jq -c '.[2].result.peak_read' stress.out)"
+echo "stress check: cantilever peak $peak MPa, p99 $p99 MPa (beam theory 120; singular corner $singular), tip $disp mm (1.17); $(jq -r '.[2].result.verdict' stress.out)"
 {
   echo '['
   echo '{"command":"solid.box","params":{"length":100,"width":30,"height":5,"body_name":"Plate"}},'

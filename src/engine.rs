@@ -906,6 +906,11 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         "safety_factor_found": if found_sf.is_finite() { json!(round(found_sf, 3)) } else { Value::Null },
         "max_von_mises_mpa": round(out.max_vm, 3),
         "max_von_mises_at_mm": pt(out.max_vm_at),
+        "peak_read": match out.peak_read {
+            crate::stress2d::PeakRead::Surface => json!({ "method": "surface" }),
+            crate::stress2d::PeakRead::Extrapolated { r_mm } => json!({ "method": "extrapolated to the edge of a support", "r_mm": round(r_mm, 3) }),
+        },
+        "singular_peak_mpa": out.singular_peak.map(|v| round(v, 3)),
         "p99_von_mises_mpa": round(out.p99_vm, 3),
         "max_displacement_mm": round(out.max_disp, 5),
         "max_displacement_at_mm": pt(out.max_disp_at),
@@ -918,7 +923,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         "warnings": out.warnings,
         "verification": verification,
         "picture": if p.picture { json!(out.picture) } else { Value::Null },
-        "method": "2D plane stress on a grid through the part's plane: linear elastic, small deflections, rigid supports, the load spread evenly over the load face (on a hole: over the side the force pushes toward, as a pin bears). The peak is read at the surface of the part (a plane fitted to the stress of the cells next to an edge, evaluated on the edge), so it does not depend on where a round edge falls on the grid. A design check, not a certified analysis.",
+        "method": "2D plane stress on a grid through the part's plane: linear elastic, small deflections, rigid supports, the load spread evenly over the load face (on a hole: over the side the force pushes toward, as a pin bears). The peak is read at the surface of the part (a plane fitted to the stress of the cells next to an edge, evaluated on the edge), so it does not depend on where a round edge falls on the grid. Where a flat support meets a free edge (the corners of a clamped edge) the stress is singular: it grows with every finer grid. There the peak is extrapolated to that point from the peaks beyond r and 2r of it (2 P(r) - P(2r), r = 0.6 x the support face's length in the plane), and the singular value is only reported (singular_peak_mpa). A support on a hole keeps the surface peak. A design check, not a certified analysis.",
     }))
 }
 
@@ -1304,7 +1309,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
                 "safety_factor": round(sf, 2),
                 "needed": needed_sf,
                 "passes": sf >= needed_sf,
-                "note": "Plane stress at the cell centres of the optimiser's grid, without the cells within 2.5 cells of a point load or point support: a quick estimate. It reads sharp corners and the ends of a held edge lower than stress-check on its finer grid (120 x 60 cantilever: peak 26 MPa here, 44 MPa in stress-check at the clamped corner; 99th percentile 22 and 21 MPa), so rely on stress-check on the drawn body.",
+                "note": "Plane stress at the cell centres of the optimiser's grid, without the cells within 2.5 cells of a point load or point support: a quick estimate. It can differ from stress-check on its finer grid, which reads round edges at the surface and extrapolates the peak to the corners of a held edge (120 x 60 cantilever, 500 N: peak 16.6 MPa here, 13.9 MPa in stress-check; 99th percentile 10.0 and 9.8 MPa), so rely on stress-check on the drawn body.",
             }), sf))
         }
         _ => None,
@@ -2649,26 +2654,26 @@ mod tests {
         }
     }
 
-    /// verify solves again at half the resolution. On a cantilever clamped along a whole edge the
-    /// displacement settles but the peak stress does not (the clamped corners are a stress singularity:
-    /// 118.6, 125.5, 138.1 MPa at 120, 240, 400 cells): at 120 cells both moves are inside the
-    /// tolerances, at 400 the peak moves 10.7 % and the check gives no verdict.
+    /// verify solves again at half the resolution: too coarse a grid (40 cells: the displacement moves
+    /// 8.2 %) is unverifiable and gets no verdict; at 400 cells it has settled. The clamped corners are a
+    /// stress singularity (138 MPa there at 400 cells and growing), so the peak is extrapolated to them
+    /// and the singular value is only reported.
     #[test]
     fn verify_says_when_the_answer_has_not_settled_with_the_grid() {
         let check = |res: usize| {
             let mut host = Fake::with_bodies(&["Bar"]);
             run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": res, "verify": true, "picture": false})).unwrap()
         };
-        let settled = check(120);
-        assert_eq!(settled["verification"]["status"], "converged", "{}", settled["verification"]);
-        assert!(!settled["verdict"].as_str().unwrap().starts_with("Not checked"));
-        let singular = check(400);
-        let v = &singular["verification"];
+        let coarse = check(40);
+        let v = &coarse["verification"];
         assert_eq!(v["status"], "unverifiable", "{v}");
-        assert!(v["reason"].as_str().unwrap().contains("peak stress"), "{v}");
-        assert!(v["displacement_change"].as_f64().unwrap() < 0.02, "{v}");
-        assert_eq!(singular["passes"], false);
-        assert!(singular["verdict"].as_str().unwrap().starts_with("Not checked (verify:"));
+        assert!(v["reason"].as_str().unwrap().contains("displacement"), "{v}");
+        assert_eq!(coarse["passes"], false);
+        assert!(coarse["verdict"].as_str().unwrap().starts_with("Not checked (verify:"));
+        let fine = check(400);
+        assert_eq!(fine["verification"]["status"], "converged", "{}", fine["verification"]);
+        assert_eq!(fine["peak_read"]["method"], "extrapolated to the edge of a support");
+        assert!(fine["singular_peak_mpa"].as_f64().unwrap() > 130.0, "{}", fine["singular_peak_mpa"]);
         // without verify nothing changes
         let mut host = Fake::with_bodies(&["Bar"]);
         let plain = run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": 120})).unwrap();
