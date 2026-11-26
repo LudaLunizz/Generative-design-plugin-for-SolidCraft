@@ -31,6 +31,10 @@ cargo check --all-targets --features gpu    # the optional GPU solver still buil
 GDE_GPU=llvmpipe cargo test --features gpu --lib gpu::   # GPU solvers against the CPU, on Mesa's CPU Vulkan (mesa-vulkan-drivers)
 ```
 
+`tests/run-all.sh` runs everything below in one go from any terminal (no SolidCraft
+window needed: it uses only the headless `solidcraft-cli`), stage by stage with PASS / FAIL,
+at low priority on 10 threads; `--quick` skips clippy, the GPU check and the end-to-end stage.
+
 `tests/cli-test.sh` runs the packaged plugin in an installed SolidCraft
 (`solidcraft-cli`); CI cannot, so say in the pull request whether you ran it and
 with which SolidCraft version.
