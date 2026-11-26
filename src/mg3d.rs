@@ -812,6 +812,42 @@ mod tests {
         (out.iterations, u)
     }
 
+    /// Contract: the preconditioner only changes the step count, never the answer.
+    #[test]
+    fn the_answer_does_not_depend_on_the_preconditioner() {
+        let b = block([12, 10, 8]);
+        let f = pseudo(b.fixed.len(), 11, &b.fixed);
+        let settings = Settings { coarsest_dofs: 200, ..Settings::default() };
+        let (inv, ap) = (b.inv_diag(), |u: &[f64], y: &mut [f64]| b.apply(u, y));
+        let h = Hierarchy3::build(&b.system(), settings, &FineOps { apply: &ap, inv: &inv }).unwrap();
+        let ((_, plain), (_, mg)) = (cg_solve(&b, None, &f), cg_solve(&b, Some(&h), &f));
+        let scale = plain.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let diff = plain.iter().zip(&mg).fold(0.0f64, |m, (a, c)| m.max((a - c).abs()));
+        assert!(diff <= 1e-5 * scale, "max difference {diff:e} of {scale:e}");
+    }
+
+    /// Contract: multigrid CG steps stay flat as the block grows (the test block recipe, with its void
+    /// channel and soft infill, at twice the cells each way per rung), max over min at most 1.5. The
+    /// coarsest level is held at the same size, so every rung adds one level.
+    #[test]
+    fn multigrid_steps_stay_flat_over_a_grid_ladder() {
+        let steps: Vec<usize> = [[8, 6, 6], [16, 12, 12], [32, 24, 24]]
+            .iter()
+            .map(|&n| {
+                let b = block(n);
+                let f = pseudo(b.fixed.len(), 5, &b.fixed);
+                let settings = Settings { coarsest_dofs: 3 * 5 * 4 * 4, ..Settings::default() };
+                let (inv, ap) = (b.inv_diag(), |u: &[f64], y: &mut [f64]| b.apply(u, y));
+                let h = Hierarchy3::build(&b.system(), settings, &FineOps { apply: &ap, inv: &inv }).unwrap();
+                let steps = cg_steps(&b, Some(&h), &f);
+                eprintln!("{n:?}: {} levels, {steps} steps", h.depth());
+                steps
+            })
+            .collect();
+        let (lo, hi) = (steps.iter().min().unwrap(), steps.iter().max().unwrap());
+        assert!(*hi as f64 <= 1.5 * *lo as f64, "steps {steps:?}");
+    }
+
     /// Multigrid must cut the CG steps well below Jacobi's.
     #[test]
     fn multigrid_beats_jacobi() {

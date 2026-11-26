@@ -1038,6 +1038,61 @@ mod tests {
         assert!((mg.compliance / jacobi.compliance - 1.0).abs() < 1e-4);
     }
 
+    /// SIMP-like contrast for the contract tests: solid 1, void 1e-9, in a pattern of solid
+    /// bars and holes that scales with the grid (the same shape at every size).
+    fn holed(nx: usize, ny: usize) -> Vec<f64> {
+        (0..nx * ny)
+            .map(|i| {
+                let (x, y) = ((i / ny) as f64 / nx as f64, (i % ny) as f64 / ny as f64);
+                let hole = ((x * 8.0).fract() - 0.5).abs() < 0.3 && ((y * 4.0).fract() - 0.5).abs() < 0.3;
+                if hole { 1e-9 } else { 1.0 }
+            })
+            .collect()
+    }
+
+    /// Contract: the preconditioner only changes how many steps CG takes, never the answer. Multigrid
+    /// and plain Jacobi at a tight tolerance must give the same displacements, on a solid and on a
+    /// holed (high-contrast) design.
+    #[test]
+    fn the_answer_does_not_depend_on_the_preconditioner() {
+        for holes in [false, true] {
+            let mut p = Problem { cg_tol: 1e-11, cg_max: 20_000, ..beam(48, 24) };
+            let modulus = if holes { holed(p.nx, p.ny) } else { vec![1.0; p.nx * p.ny] };
+            p.solver = Solver::Jacobi;
+            let jacobi = analyse(&p, &modulus, None);
+            p.solver = Solver::Multigrid;
+            let mg = analyse(&p, &modulus, None);
+            assert!(jacobi.converged() && mg.converged(), "holes {holes}: jacobi {:?}, multigrid {:?}", jacobi.stop, mg.stop);
+            let scale = jacobi.u.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let diff = jacobi.u.iter().zip(&mg.u).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+            assert!(diff <= 1e-7 * scale, "holes {holes}: max difference {diff:e} of {scale:e}");
+        }
+    }
+
+    /// Contract: multigrid CG steps stay flat as the grid is refined (the point of multigrid; Jacobi
+    /// grows about linearly with the cells across). Same shape at every size, max over min steps at most
+    /// 1.5. The smallest grid is left out: it fits the coarsest-level direct solve (1 step), which would
+    /// make the ratio look worse for a reason that says nothing about the cycle.
+    #[test]
+    fn multigrid_steps_stay_flat_over_a_grid_ladder() {
+        for holes in [false, true] {
+            let steps: Vec<usize> = [32, 64, 128, 256]
+                .iter()
+                .map(|&nx| {
+                    let p = Problem { solver: Solver::Multigrid, cg_tol: 1e-8, ..beam(nx, nx / 2) };
+                    let modulus = if holes { holed(p.nx, p.ny) } else { vec![1.0; p.nx * p.ny] };
+                    let a = analyse(&p, &modulus, None);
+                    assert!(a.converged(), "{nx}: {:?}", a.stop);
+                    a.cg_iterations
+                })
+                .collect();
+            eprintln!("holes {holes}: multigrid CG steps over the ladder {steps:?}");
+            let ladder = &steps[1..];
+            let (lo, hi) = (ladder.iter().min().unwrap(), ladder.iter().max().unwrap());
+            assert!(*hi as f64 <= 1.5 * *lo as f64, "holes {holes}: steps {steps:?}");
+        }
+    }
+
     #[test]
     fn simp_lowers_compliance_and_keeps_the_volume() {
         let p = Problem { max_iterations: 40, ..beam(40, 20) };
