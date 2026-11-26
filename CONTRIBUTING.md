@@ -28,6 +28,7 @@ These are what CI runs (`.github/workflows/ci.yml`):
 ```sh
 ./build.sh                         # tests, clippy -D warnings, wasm build, component, dist/*.zip
 cargo check --all-targets --features gpu    # the optional GPU solver still builds
+GDE_GPU=llvmpipe cargo test --features gpu --lib gpu::   # GPU solvers against the CPU, on Mesa's CPU Vulkan (mesa-vulkan-drivers)
 ```
 
 `tests/cli-test.sh` runs the packaged plugin in an installed SolidCraft

@@ -9,6 +9,50 @@ use wgpu::util::DeviceExt;
 const WG: u32 = 256;
 const CHECK_EVERY: usize = 25;
 
+/// Grids smaller than this many cells solve on the CPU even with the GPU solver chosen: the GPU's fixed
+/// cost per solve (upload, per-step synchronisation, the coarsest level on the CPU) is larger than the
+/// work there. Measured 26 Nov 2026 with `examples/gpu_check` (truss-like design, multigrid, the GPU
+/// capped at 80 % busy, the CPU on one core): 200 x 32 cells CPU 18 ms / GPU 43 ms, 400 x 64 cells
+/// 96 / 97 ms, 800 x 128 cells 739 / 306 ms, 1000 x 160 cells 1380 / 497 ms (RX 5700 XT).
+pub const GPU_MIN_CELLS: usize = 25_000;
+
+/// Why the GPU could not solve. Every case leaves the CPU solver available.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GpuError {
+    /// No adapter with 64-bit float shaders, or none whose name contains the `GDE_GPU` text.
+    NoAdapter { wanted: Option<String> },
+    /// The adapter refused to open a device.
+    Device(String),
+    /// A buffer allocation was refused: out of GPU memory (caught with a wgpu error scope).
+    OutOfMemory(String),
+    /// Waiting for the GPU or reading a result back failed.
+    Readback(String),
+    /// The CPU-built hierarchy handed to the GPU was incomplete (a bug, not the GPU).
+    Setup(&'static str),
+}
+
+impl std::fmt::Display for GpuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GpuError::NoAdapter { wanted: Some(w) } => write!(f, "no GPU with 64-bit float shaders whose name contains {w:?} (GDE_GPU)"),
+            GpuError::NoAdapter { wanted: None } => write!(f, "no discrete GPU with 64-bit float shaders"),
+            GpuError::Device(e) => write!(f, "GPU device: {e}"),
+            GpuError::OutOfMemory(e) => write!(f, "out of GPU memory: {e}"),
+            GpuError::Readback(e) => write!(f, "GPU readback: {e}"),
+            GpuError::Setup(e) => write!(f, "GPU setup: {e}"),
+        }
+    }
+}
+
+/// Ends an out-of-memory error scope pushed before a run of buffer allocations: a refused allocation
+/// becomes [`GpuError::OutOfMemory`] here instead of a device error later.
+fn allocated(scope: wgpu::ErrorScopeGuard, what: &str) -> Result<(), GpuError> {
+    match pollster::block_on(scope.pop()) {
+        Some(e) => Err(GpuError::OutOfMemory(format!("{what}: {e}"))),
+        None => Ok(()),
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
@@ -21,7 +65,7 @@ struct Params {
 
 /// Opens the GPU: the adapter whose name contains `GDE_GPU` if set, else a discrete GPU with
 /// 64-bit float shaders (the AMD card preferred here).
-fn open_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
+fn open_device() -> Result<(wgpu::Device, wgpu::Queue, String), GpuError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..wgpu::InstanceDescriptor::new_without_display_handle() });
         let want = std::env::var("GDE_GPU").ok();
         let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
@@ -33,7 +77,7 @@ fn open_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
                 None => a.get_info().device_type == wgpu::DeviceType::DiscreteGpu,
             })
             .max_by_key(|a| (a.get_info().vendor == 0x1002) as u8) // prefer the AMD card here
-            .ok_or("no GPU with 64-bit float shaders found")?;
+            .ok_or_else(|| GpuError::NoAdapter { wanted: want.clone() })?;
         let adapter_name = adapter.get_info().name;
         let mut limits = wgpu::Limits::default();
         let al = adapter.limits();
@@ -46,7 +90,7 @@ fn open_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
             required_limits: limits,
             ..Default::default()
         }))
-        .map_err(|e| format!("GPU device: {e}"))?;
+        .map_err(|e| GpuError::Device(e.to_string()))?;
         Ok((device, queue, adapter_name))
 }
 
@@ -94,7 +138,7 @@ fn f64_bytes(v: &[f64]) -> &[u8] {
 impl GpuPcg {
     /// Opens the GPU (the adapter whose name contains `GDE_GPU` if set, else the first discrete
     /// GPU with f64) and uploads what does not change between solves.
-    pub fn new(nx: usize, ny: usize, ke: &[[f64; 8]; 8], fixed: &[bool]) -> Result<Self, String> {
+    pub fn new(nx: usize, ny: usize, ke: &[[f64; 8]; 8], fixed: &[bool]) -> Result<Self, GpuError> {
         let (device, queue, adapter_name) = open_device()?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pcg"), source: wgpu::ShaderSource::Wgsl(include_str!("gpu_pcg.wgsl").into()) });
         let entry = |b: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
@@ -131,9 +175,10 @@ impl GpuPcg {
         };
         let ndof = 2 * (nx + 1) * (ny + 1);
         if fixed.len() != ndof {
-            return Err("fixed mask has the wrong length".into());
+            return Err(GpuError::Setup("fixed mask has the wrong length"));
         }
         let npart = (ndof as u32).div_ceil(WG);
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("params"),
             contents: bytemuck::bytes_of(&Params { nx: nx as u32, ny: ny as u32, ndof: ndof as u32, npart }),
@@ -143,20 +188,22 @@ impl GpuPcg {
         let ke = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("ke"), contents: f64_bytes(&flat), usage: wgpu::BufferUsages::STORAGE });
         let mask: Vec<u32> = fixed.iter().map(|b| *b as u32).collect();
         let fixed = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("fixed"), contents: bytemuck::cast_slice(&mask), usage: wgpu::BufferUsages::STORAGE });
+        allocated(oom, "grid buffers")?;
         Ok(Self { device, queue, adapter_name, nx, ny, ndof, npart, pipes, layout, params, ke, fixed })
     }
 
     /// Solves K u = f with K = sum over cells of modulus[e] * ke, warm-started from `start`.
     /// `inv_diag` is 1 / diag(K) (as `mg2d::Level::diagonal`).
-    pub fn solve(&self, modulus: &[f64], inv_diag: &[f64], f: &[f64], start: Option<&[f64]>, tol: f64, max: usize) -> Result<GpuSolve, String> {
+    pub fn solve(&self, modulus: &[f64], inv_diag: &[f64], f: &[f64], start: Option<&[f64]>, tol: f64, max: usize) -> Result<GpuSolve, GpuError> {
         let n = self.ndof;
         if modulus.len() != self.nx * self.ny || inv_diag.len() != n || f.len() != n {
-            return Err("GPU solve: input sizes do not match the grid".into());
+            return Err(GpuError::Setup("input sizes do not match the grid"));
         }
         let d = &self.device;
         let st = wgpu::BufferUsages::STORAGE;
         let init = |label: &str, data: &[f64], extra: wgpu::BufferUsages| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: f64_bytes(data), usage: st | extra });
         let zero = vec![0.0f64; n];
+        let oom = d.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let modulus_b = init("modulus", modulus, wgpu::BufferUsages::empty());
         let invd = init("invd", inv_diag, wgpu::BufferUsages::empty());
         let fb = init("f", f, wgpu::BufferUsages::empty());
@@ -167,6 +214,7 @@ impl GpuPcg {
         let q = init("q", &zero, wgpu::BufferUsages::empty());
         let part = init("part", &vec![0.0; 2 * self.npart as usize], wgpu::BufferUsages::empty());
         let sc = init("sc", &[0.0; 8], wgpu::BufferUsages::COPY_SRC);
+        allocated(oom, &format!("solver buffers for {n} DOFs"))?;
         let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pcg"),
             layout: &self.layout,
@@ -185,16 +233,16 @@ impl GpuPcg {
             pass.dispatch_workgroups(x, 1, 1);
         };
         let staging = d.create_buffer(&wgpu::BufferDescriptor { label: Some("staging"), size: 64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let read_sc = |enc: wgpu::CommandEncoder| -> Result<[f64; 8], String> {
+        let read_sc = |enc: wgpu::CommandEncoder| -> Result<[f64; 8], GpuError> {
             let mut enc = enc;
             enc.copy_buffer_to_buffer(&sc, 0, &staging, 0, 64);
             self.queue.submit([enc.finish()]);
             let slice = staging.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU poll: {e}"))?;
+            d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
             let mut out = [0.0; 8];
             {
-                let view = slice.get_mapped_range().map_err(|e| format!("GPU map: {e:?}"))?;
+                let view = slice.get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?;
                 out.copy_from_slice(bytemuck::cast_slice(&view));
             }
             staging.unmap();
@@ -234,9 +282,9 @@ impl GpuPcg {
         self.queue.submit([enc.finish()]);
         let slice = out.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
-        d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU poll: {e}"))?;
+        d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
         let u_host: Vec<f64> = {
-            let view = slice.get_mapped_range().map_err(|e| format!("GPU map: {e:?}"))?;
+            let view = slice.get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?;
             bytemuck::cast_slice(&view).to_vec()
         };
         out.unmap();
@@ -325,7 +373,7 @@ struct GpuLevel {
 }
 
 impl GpuMg {
-    pub fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, GpuError> {
         let (device, queue, adapter_name) = open_device()?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mg"), source: wgpu::ShaderSource::Wgsl(include_str!("gpu_mg.wgsl").into()) });
         let entry = |b: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
@@ -375,14 +423,14 @@ impl GpuMg {
     /// Solves K u = f for the grid (`modulus` per cell times the unit element matrix for `nu`),
     /// like `topo2d::solve` with the multigrid solver and `settings`.
     #[allow(clippy::too_many_arguments)]
-    pub fn solve(&self, nx: usize, ny: usize, nu: f64, modulus: &[f64], fixed: &[bool], f: &[f64], start: Option<&[f64]>, settings: Settings, tol: f64, max: usize) -> Result<(GpuSolve, MgTimes), String> {
+    pub fn solve(&self, nx: usize, ny: usize, nu: f64, modulus: &[f64], fixed: &[bool], f: &[f64], start: Option<&[f64]>, settings: Settings, tol: f64, max: usize) -> Result<(GpuSolve, MgTimes), GpuError> {
         let mut times = MgTimes::default();
         let t0 = std::time::Instant::now();
         let ke = crate::topo2d::element_stiffness(nu);
         let fine = Level { nx, ny, cells: Cells::Scaled { ke: Box::new(ke), modulus: modulus.to_vec() }, fixed: fixed.to_vec() };
         let n = fine.ndof();
         if f.len() != n || modulus.len() != nx * ny {
-            return Err("GPU solve: input sizes do not match the grid".into());
+            return Err(GpuError::Setup("input sizes do not match the grid"));
         }
         let h = Hierarchy::new(fine, settings);
         times.hierarchy = t0.elapsed().as_secs_f64();
@@ -392,6 +440,7 @@ impl GpuMg {
         let st = wgpu::BufferUsages::STORAGE;
         let cp = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
         let buf = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage });
+        let oom = d.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let dummy = buf("dummy", f64_bytes(&[0.0]), st);
         let flat_ke: Vec<f64> = ke.iter().flatten().copied().collect();
         let ke_b = buf("ke", f64_bytes(&flat_ke), st);
@@ -423,7 +472,7 @@ impl GpuMg {
                 }
             };
             let mask: Vec<u32> = level.fixed.iter().map(|b| *b as u32).collect();
-            let invd = h.inv_diag(l).ok_or("missing diagonal")?;
+            let invd = h.inv_diag(l).ok_or(GpuError::Setup("missing diagonal"))?;
             let zero = vec![0.0f64; ndof];
             raws.push(Raw {
                 params: buf(
@@ -471,11 +520,12 @@ impl GpuMg {
             })
             .collect();
         let g2 = bg(&self.g2, &[&fb, &u, &p, &q, &part, &sc]);
+        allocated(oom, &format!("multigrid buffers for {n} DOFs over {depth} levels"))?;
         times.upload = t1.elapsed().as_secs_f64();
         let t2 = std::time::Instant::now();
 
         let last = depth - 1;
-        let coarse = levels.get(last).ok_or("no levels")?;
+        let coarse = levels.get(last).ok_or(GpuError::Setup("no levels"))?;
         let nodes = |l: &GpuLevel| ((l.nx + 1) * (l.ny + 1)) as u32;
         let groups = |count: u32| count.div_ceil(WG);
         // All dispatches of one half-step go into a single compute pass (wgpu orders them and
@@ -534,17 +584,17 @@ impl GpuMg {
         // Submit `enc` after copying the coarsest r and the scalars out; wait; solve the coarsest
         // level on the CPU and write its z back. Returns the scalars.
         let mut coarse_cpu = 0.0;
-        let mut sync = |mut enc: wgpu::CommandEncoder| -> Result<[f64; 8], String> {
+        let mut sync = |mut enc: wgpu::CommandEncoder| -> Result<[f64; 8], GpuError> {
             enc.copy_buffer_to_buffer(&coarse.r, 0, &st_r, 0, rc_bytes);
             enc.copy_buffer_to_buffer(&sc, 0, &st_sc, 0, 64);
             self.queue.submit([enc.finish()]);
             st_r.slice(..).map_async(wgpu::MapMode::Read, |_| {});
             st_sc.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-            d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU poll: {e}"))?;
+            d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
             let tc = std::time::Instant::now();
-            let rc: Vec<f64> = bytemuck::cast_slice(&st_r.slice(..).get_mapped_range().map_err(|e| format!("GPU map: {e:?}"))?).to_vec();
+            let rc: Vec<f64> = bytemuck::cast_slice(&st_r.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?).to_vec();
             let mut s = [0.0; 8];
-            s.copy_from_slice(bytemuck::cast_slice(&st_sc.slice(..).get_mapped_range().map_err(|e| format!("GPU map: {e:?}"))?));
+            s.copy_from_slice(bytemuck::cast_slice(&st_sc.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?));
             st_r.unmap();
             st_sc.unmap();
             let zc = h.coarse_solve(&rc);
@@ -613,8 +663,8 @@ impl GpuMg {
             enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, 32);
             self.queue.submit([enc.finish()]);
             read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-            d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU poll: {e}"))?;
-            let t: Vec<u64> = bytemuck::cast_slice(&read.slice(..).get_mapped_range().map_err(|e| format!("GPU map: {e:?}"))?).to_vec();
+            d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
+            let t: Vec<u64> = bytemuck::cast_slice(&read.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?).to_vec();
             read.unmap();
             let period = self.queue.get_timestamp_period() as f64 * 1e-9;
             times.gpu_up = t[1].wrapping_sub(t[0]) as f64 * period;
@@ -627,8 +677,8 @@ impl GpuMg {
         enc.copy_buffer_to_buffer(&u, 0, &out, 0, (n * 8) as u64);
         self.queue.submit([enc.finish()]);
         out.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU poll: {e}"))?;
-        let u_host: Vec<f64> = bytemuck::cast_slice(&out.slice(..).get_mapped_range().map_err(|e| format!("GPU map: {e:?}"))?).to_vec();
+        d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
+        let u_host: Vec<f64> = bytemuck::cast_slice(&out.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?).to_vec();
         out.unmap();
         Ok((GpuSolve { u: u_host, iterations: it, converged, levels: depth }, times))
     }
@@ -702,28 +752,134 @@ fn throttle(step: std::time::Duration) {
 }
 
 /// One GPU for the whole process, opened on first use. Solves from several threads take turns.
-static SHARED: std::sync::OnceLock<Option<std::sync::Mutex<GpuMg>>> = std::sync::OnceLock::new();
+static SHARED: std::sync::OnceLock<Result<std::sync::Mutex<GpuMg>, GpuError>> = std::sync::OnceLock::new();
 
-/// A multigrid solve on the shared GPU, or None (with one warning on stderr) when no GPU opens
-/// or the solve fails, so the caller falls back to the CPU.
-#[allow(clippy::too_many_arguments)]
-pub fn solve_shared(nx: usize, ny: usize, nu: f64, modulus: &[f64], fixed: &[bool], f: &[f64], start: Option<&[f64]>, settings: Settings, tol: f64, max: usize) -> Option<GpuSolve> {
-    let gpu = SHARED.get_or_init(|| match GpuMg::new() {
-        Ok(g) => {
-            eprintln!("GPU solver: {}", g.adapter_name);
-            Some(std::sync::Mutex::new(g))
-        }
+fn shared() -> &'static Result<std::sync::Mutex<GpuMg>, GpuError> {
+    SHARED.get_or_init(|| GpuMg::new().map(std::sync::Mutex::new))
+}
+
+/// Opens the shared GPU for a tool that was asked to use it: Ok(Some(adapter name)), or Ok(None) (with a
+/// note on stderr) when no GPU opens, so the CPU solves. A GPU named with `GDE_GPU` that cannot be used
+/// is an error instead: naming a device is asking for it, so the tool must not quietly run on the CPU.
+pub fn start() -> Result<Option<String>, GpuError> {
+    match shared() {
+        Ok(g) => Ok(g.lock().ok().map(|g| g.adapter_name.clone())),
+        Err(e) if std::env::var_os("GDE_GPU").is_some() => Err(e.clone()),
         Err(e) => {
             eprintln!("GPU solver not available ({e}); using the CPU");
-            None
+            Ok(None)
         }
-    });
-    let guard = gpu.as_ref()?.lock().ok()?;
+    }
+}
+
+/// A multigrid solve on the shared GPU, or None when no GPU opens, the grid is under [`GPU_MIN_CELLS`]
+/// (faster on the CPU), or the solve fails (one warning on stderr), so the caller solves on the CPU.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_shared(nx: usize, ny: usize, nu: f64, modulus: &[f64], fixed: &[bool], f: &[f64], start: Option<&[f64]>, settings: Settings, tol: f64, max: usize) -> Option<GpuSolve> {
+    if nx * ny < GPU_MIN_CELLS {
+        return None;
+    }
+    let guard = shared().as_ref().ok()?.lock().ok()?;
     match guard.solve(nx, ny, nu, modulus, fixed, f, start, settings, tol, max) {
         Ok((s, _)) => Some(s),
         Err(e) => {
             eprintln!("GPU solve failed ({e}); this solve runs on the CPU");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::topo2d::{Build, LoadCase, Problem, Solver, System, element_stiffness};
+
+    /// The GPU that tests may use: `GDE_GPU` names one (CI: llvmpipe, the CPU Vulkan driver, which has
+    /// 64-bit floats); without it no GPU is touched and the test only notes that it skipped.
+    fn test_gpu() -> Option<GpuMg> {
+        if std::env::var_os("GDE_GPU").is_none() {
+            eprintln!("skipped: set GDE_GPU (e.g. GDE_GPU=llvmpipe) to run the GPU solvers against the CPU");
+            return None;
+        }
+        set_max_busy(80);
+        Some(GpuMg::new().unwrap_or_else(|e| panic!("GDE_GPU names a GPU that does not open: {e}")))
+    }
+
+    fn cantilever(nx: usize, ny: usize) -> Problem {
+        Problem {
+            nx,
+            ny,
+            volfrac: 0.5,
+            penal: 3.0,
+            rmin: 1.5,
+            nu: 0.3,
+            load: LoadCase::Cantilever,
+            max_iterations: 1,
+            change_tol: 0.0,
+            cg_tol: 1e-10,
+            cg_max: 20_000,
+            solver: Solver::Multigrid,
+            beta_final: 0.0,
+            beta_every: 30,
+            tip_rows: 0,
+            coarse_budget: 0,
+            pad_rows: 0,
+            custom: Default::default(),
+            mirror_x: false,
+            mirror_y: false,
+            build: Build::None,
+        }
+    }
+
+    /// The CPU multigrid is the reference: the GPU multigrid and the GPU Jacobi solver must give the same
+    /// displacements (to 1e-7 of the largest) on a SIMP-like design with solid bars and void holes
+    /// (1e-9), and both must say they converged.
+    #[test]
+    fn gpu_solves_agree_with_the_cpu() {
+        let Some(mg) = test_gpu() else { return };
+        let (nx, ny) = (64, 32);
+        let p = cantilever(nx, ny);
+        let (fixed, f) = p.supports_and_load();
+        let modulus: Vec<f64> = (0..nx * ny).map(|e| if (e / ny) % 8 < 5 || (e % ny) % 8 < 3 { 1.0 } else { 1e-9 }).collect();
+        let tol = 1e-10;
+        let cpu = crate::topo2d::solve(&System { nx, ny, nu: p.nu, modulus: &modulus, fixed: fixed.clone(), load: &f, solver: Solver::Multigrid, cg_tol: tol, cg_max: 20_000, coarse_budget: 0 }, None, &|| 0.0);
+        assert!(cpu.converged());
+        let scale = cpu.u.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let diff = |u: &[f64]| cpu.u.iter().zip(u).fold(0.0f64, |m, (a, b)| m.max((a - b).abs())) / scale;
+        let (g, _) = mg.solve(nx, ny, p.nu, &modulus, &fixed, &f, None, crate::mg2d::Settings::default(), tol, 20_000).unwrap();
+        assert!(g.converged && diff(&g.u) < 1e-7, "GPU multigrid ({}): converged {}, difference {:.2e}", mg.adapter_name, g.converged, diff(&g.u));
+        let fine = crate::mg2d::Level { nx, ny, cells: crate::mg2d::Cells::Scaled { ke: Box::new(element_stiffness(p.nu)), modulus: modulus.clone() }, fixed: fixed.clone() };
+        let inv: Vec<f64> = fine.diagonal().iter().map(|d| 1.0 / d).collect();
+        let jacobi = GpuPcg::new(nx, ny, &element_stiffness(p.nu), &fixed).unwrap();
+        let j = jacobi.solve(&modulus, &inv, &f, None, tol, 200_000).unwrap();
+        assert!(j.converged && diff(&j.u) < 1e-7, "GPU Jacobi: converged {}, difference {:.2e}", j.converged, diff(&j.u));
+        eprintln!("{}: multigrid {} steps (CPU {}), Jacobi {} steps; differences {:.1e}, {:.1e}", mg.adapter_name, g.iterations, cpu.cg_iterations, j.iterations, diff(&g.u), diff(&j.u));
+    }
+
+    /// Wrong sizes are a setup error, not a GPU fault.
+    #[test]
+    fn mismatched_input_is_a_setup_error() {
+        let Some(mg) = test_gpu() else { return };
+        let p = cantilever(16, 8);
+        let (fixed, f) = p.supports_and_load();
+        let err = mg.solve(16, 8, 0.3, &[1.0; 3], &fixed, &f, None, crate::mg2d::Settings::default(), 1e-8, 100).map(|_| ()).unwrap_err();
+        assert_eq!(err, GpuError::Setup("input sizes do not match the grid"));
+    }
+
+    /// Grids under GPU_MIN_CELLS never reach the GPU (no GPU needed to check this).
+    #[test]
+    fn small_grids_stay_on_the_cpu() {
+        let (nx, ny) = (100, GPU_MIN_CELLS / 100 - 1);
+        let p = cantilever(nx, ny);
+        let (fixed, f) = p.supports_and_load();
+        let modulus = vec![1.0; nx * ny];
+        assert!(solve_shared(nx, ny, 0.3, &modulus, &fixed, &f, None, crate::mg2d::Settings::default(), 1e-8, 100).is_none());
+    }
+
+    #[test]
+    fn errors_say_what_failed() {
+        assert_eq!(GpuError::NoAdapter { wanted: Some("Arc".into()) }.to_string(), "no GPU with 64-bit float shaders whose name contains \"Arc\" (GDE_GPU)");
+        assert!(GpuError::OutOfMemory("multigrid buffers".into()).to_string().starts_with("out of GPU memory"));
     }
 }
