@@ -18,7 +18,7 @@ p { margin: 5pt 0; }
 ol, ul { margin: 3pt 0 6pt; padding-left: 16pt; }
 </style></head><body>
 <h1>Generative Design Engine: user manual</h1>
-<div class="sub">SolidCraft plugin, version 0.13.0 (tested on SolidCraft 0.48.1; needs 0.45.0 or newer). Written 21 Nov 2026, updated the same day for 0.7.0 (material library), 0.7.2 (Tsai-Wu, across-layer stiffness) and 0.8.0 (bar bracket), and on 22 Nov for 0.9.0 (review fixes) 0.10.0 (custom plate setup, review round 2) 0.10.1 (pin bearing on hole loads) 0.10.2 (rounding keeps the setup's holes) 0.11.0 (symmetry, strength estimate, 32 materials), and on 24 Nov for 0.11.1 (bar bracket builds on SolidCraft 0.47: joints where bars cross, separate bodies plus one Combine for big brackets; test cases for plugin test) and for 0.12.0 (gradient bar sizing in the bar bracket) and 0.13.0 (build direction: 45&deg; overhang limit in the plate optimiser). This manual covers day-to-day use. The README in the repository has the measurements, the sources and the reasons behind the design.<br>Repository: github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft</div>
+<div class="sub">SolidCraft plugin, version 0.14.0 (tested on SolidCraft 0.49.1; needs 0.45.0 or newer). Written 21 Nov 2026, updated the same day for 0.7.0 (material library), 0.7.2 (Tsai-Wu, across-layer stiffness) and 0.8.0 (bar bracket), and on 22 Nov for 0.9.0 (review fixes) 0.10.0 (custom plate setup, review round 2) 0.10.1 (pin bearing on hole loads) 0.10.2 (rounding keeps the setup's holes) 0.11.0 (symmetry, strength estimate, 32 materials), and on 24 Nov for 0.11.1 (bar bracket builds on SolidCraft 0.47: joints where bars cross, separate bodies plus one Combine for big brackets; test cases for plugin test) and for 0.12.0 (gradient bar sizing in the bar bracket) and 0.13.0 (build direction: 45&deg; overhang limit in the plate optimiser), and on 26 Nov for 0.14.0 (stress check: verify with the grid, the peak at clamped corners; every refusal says what to fix). This manual covers day-to-day use. The README in the repository has the measurements, the sources and the reasons behind the design.<br>Repository: github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft</div>
 
 <div class="box"><b>In short:</b> the plugin adds seven commands to SolidCraft. With them you put real engineering materials on your bodies, read mass and strength per body, check how much stress a flat part gets under a load, and let the computer design a light plate for you. Next to the plugin there are five command-line tools that do the heavy work (3D parts, finer plates, beams) outside SolidCraft's time limits.</div>
 
@@ -89,13 +89,14 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <tr><th>Field</th><th>Meaning</th></tr>
 <tr><td>Fixed faces</td><td>Where the part is held. See "naming faces" below. Several with commas.</td></tr>
 <tr><td>Load faces</td><td>Where the force acts. The force is spread evenly over them; on a hole it goes to the side the force pushes toward, as a pin bears on it.</td></tr>
-<tr><td>Force X / Y / Z</td><td>The force in newtons (default 100 N down along −Y). 1 kg weighs about 9.81 N.</td></tr>
+<tr><td>Force X / Y / Z</td><td>The force in newtons (default 100 N down along −Y), each at most 1,000,000,000 N either way. 1 kg weighs about 9.81 N.</td></tr>
 <tr><td>Body</td><td>The body to check; empty when the design has only one.</td></tr>
 <tr><td>Material</td><td>"The body's own material" (default) or any library material, to try another without changing the body.</td></tr>
 <tr><td>Safety factor needed</td><td>The check passes when the real safety factor is at least this (default 2).</td></tr>
 <tr><td>Plate plane</td><td>Automatic: the plane across the thinnest direction. Or choose XY, XZ, YZ.</td></tr>
 <tr><td>Cells along the longer side</td><td>10 to 400, default 240. More is finer and slower.</td></tr>
 <tr><td>Text heat map</td><td>A picture of the stress made of characters, in the reply.</td></tr>
+<tr><td>Verify with the grid</td><td>Off by default. Solves the same part again at half the cells and compares (see "Verify" below). About a quarter more time.</td></tr>
 </table>
 <h3>Naming faces</h3>
 <ul>
@@ -106,13 +107,23 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 </ul>
 <h3>Reading the result</h3>
 <ul>
-<li><b>Peak von Mises stress</b> (MPa) and where it is. Von Mises is the usual "how hard is the material working" number for metals and plastics.</li>
+<li><b>Peak von Mises stress</b> (MPa) and where it is. Von Mises is the usual "how hard is the material working" number for metals and plastics. <code>peak_read</code> in the reply says how it was read: at the surface, or extrapolated to a clamped corner (see below).</li>
 <li><b>Safety factor</b> = strength ÷ peak stress, and <b>pass/fail</b> against the factor you asked for.</li>
 <li><b>Largest displacement</b> (mm): how far the part bends.</li>
 <li><b>99th percentile stress</b>: sharp inside corners give a peak that keeps rising with finer grids. If the plugin warns about that, judge by the 99th percentile or round the corner in the model.</li>
 <li><b>Warnings</b>: read them. The part of the force that points through the plate is ignored (bending out of the plate is not covered), and a part that is thick or changes through its thickness gets a warning.</li>
 </ul>
-<p>Checked against beam theory: a 100 × 10 × 5 mm aluminium cantilever under 100 N gives 1.170 mm tip deflection (theory 1.17) and 121 MPa peak (theory 120).</p>
+<h3>Clamped edges</h3>
+<p>Where a flat support meets a free edge, for example the two corners of an end that is held along its whole height, the computed stress has no finite value: it rises every time the grid gets finer. Since 0.14.0 the check does not judge by that corner value. It reads the peak a little away from the corners (at r and at 2r, with r = 0.6 × the length of the held face, 6 mm for a 10 mm high end) and extends the line back to the corner, as engineers do with "hot-spot" stresses at welds. The corner value itself stays in the reply as <code>singular_peak_mpa</code>, for information.</p>
+<table>
+<tr><th>Cells</th><th>120</th><th>200</th><th>240 (default)</th><th>400</th></tr>
+<tr><td>Corner value (what 0.13.0 judged by)</td><td>118.5</td><td>123.4</td><td>125.9</td><td>139.9 MPa</td></tr>
+<tr><td>Peak since 0.14.0</td><td>118.4</td><td>119.0</td><td>119.5</td><td>119.2 MPa</td></tr>
+</table>
+<p>The 100 × 10 × 5 mm aluminium cantilever with 100 N, in SolidCraft 0.49.1 (beam theory: 120 MPa). A verdict at a clamped corner can therefore change against 0.13.0: this cantilever now passes a safety factor of 2 (2.02; it failed at 1.94 on the corner value). A support on a <b>hole</b> keeps the plain surface peak: the stress beside a pin hole is real, not a grid effect.</p>
+<h3>Verify</h3>
+<p>Tick <b>Verify with the grid</b> to have the part solved again at half the cells. The reply then holds <code>verification</code>: <code>converged</code> when the largest displacement moved at most 2 % and the peak at most 5 % between the two grids, otherwise <code>unverifiable</code> with the reason. When it is unverifiable the verdict reads "Not checked (verify: …)": no pass and no fail. The cantilever above settles from 120 cells up (peak change 4.0, 1.5, 0.9, 0.2 % at 120, 200, 240, 400 cells); at 40 or 80 cells it is unverifiable because the bending itself has not settled yet.</p>
+<p>Checked against beam theory: that cantilever gives 1.170 mm tip deflection (theory 1.17) and 119.5 MPa peak (theory 120) at 240 cells.</p>
 
 <h2>6. Plate optimiser</h2>
 <p>You give a rectangle, a material, a load and how much of the rectangle may be material. The plugin removes what is not needed for stiffness and draws what is left as smooth outlines, then extrudes it into a new body.</p>
@@ -145,7 +156,7 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 </ul>
 <h3>What you get</h3>
 <p>A sketch of closed smooth outlines (splines; the plate's own edges stay straight), an extrude, and the material on the body. The reply gives mass, number of outlines and holes, a rough deflection at the load point and a <b>strength estimate</b>: the peak and 99th-percentile stress for your force, the safety factor and whether it reaches the one you need. Below it, a warning says how thick the plate should be.</p>
-<div class="box"><b>An estimate, not the check.</b> The strength estimate works on the optimiser's coarse grid and leaves out the spots right at a point load or point support. It reads sharp corners and the ends of a held edge lower than the stress check (a 120 × 60 plate: 26 MPa here, 44 MPa in the stress check at the clamped corner). Buckling and whether it can be made are not checked. Always run the <b>stress check</b> on the new body afterwards.</div>
+<div class="box"><b>An estimate, not the check.</b> The strength estimate works on the optimiser's coarse grid and leaves out the spots right at a point load or point support. It can differ from the stress check, which reads round edges at the surface and extrapolates the peak to clamped corners (a 120 × 60 cantilever with 500 N: 16.6 MPa here, 13.9 MPa in the stress check; 99th percentile 10.0 and 9.8 MPa). Buckling and whether it can be made are not checked. Always run the <b>stress check</b> on the new body afterwards.</div>
 
 <h3>Bar bracket (round bars)</h3>
 <p><b>bar-bracket</b> designs a wall bracket made of round bars and builds it in your design. Give the reach (wall to the far face of the load pad), the wall plate's size, the screw holes (<code>y:z</code> in mm, several with commas), what hangs on it (down) and how hard it may be pushed sideways, a knock factor, the material, the safety factor, the thinnest bar you can print and which way the layers stack when you print it. A material with no strength across the layers in the library (the metals) is built without the layer check, and the result says so in its warnings.</p>
@@ -169,6 +180,7 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <pre>{"command": "plugin.run",
  "params": {"path": "gen-design-engine", "entry": "stress-check",
             "params": {"fixed": "-x", "load": "+x", "force_y": -50, "body": "Bracket"}}}</pre>
+<p><b>When a command refuses</b> its input, the message always has the same shape, so a script or Claude can act on it: <code>&lt;what was wrong&gt;. Fix: &lt;what to change&gt;. [&lt;code&gt;]</code>. For example <code>volume_share is 0.95, outside 0.1 to 0.9. Fix: set volume_share from 0.1 to 0.9. [out_of_range]</code>. The code in brackets is one of: <code>out_of_range</code>, <code>not_a_choice</code>, <code>not_in_library</code>, <code>no_such_body</code>, <code>missing_values</code>, <code>bad_text</code>, <code>conflict</code> (fields fine alone that do not fit together), <code>too_much</code> (more work, bodies or triangles than one call handles), <code>bad_geometry</code>, <code>bad_request</code>, <code>no_result</code>. The ranges a script may use are exactly the ones the dialog offers.</p>
 <p>The reply is wrapped as <code>{"result": ...}</code>. Scripts may pass <code>"bodies": ["A", "B"]</code> instead of <code>"body"</code> (not both). A headless run (<code>solidcraft-cli run</code>) first needs <code>plugin.inspect</code> for the approval hash; <code>tests/cli-test.sh</code> shows how.</p>
 
 <h2>9. Command-line tools</h2>
@@ -188,7 +200,7 @@ cargo build --release --features gpu --bins     # without --features gpu: CPU on
 <pre>target/release/plate_refine width=200 height=100 thickness=10 material=petg-printed \
   share=0.4 cells=480 min_member=3 round=4 name="Refined plate" --out refine.json
 solidcraft-cli run refine.json        # or ask Claude: MCP batch {"path": ...}</pre>
-<p>It stops by itself when the design has settled (limit 3,000 iterations; a 480 × 240 run took about 3 minutes). <code>min_member</code> and <code>round</code> are in mm. The GPU is capped at 80 % busy, desktop included (<code>gpu_max</code>, default 80; do not raise it). Without a suitable GPU it uses the CPU.</p>
+<p>It stops by itself when the design has settled (limit 3,000 iterations; a 480 × 240 run took about 3 minutes). <code>min_member</code> and <code>round</code> are in mm. The GPU is capped at 80 % busy, desktop included (<code>gpu_max</code>, default 80; do not raise it). Without a suitable GPU it uses the CPU. Grids under 25,000 cells always solve on the CPU, which is faster there (measured on the RX 5700 XT: 400 × 64 cells is a tie, 1000 × 160 cells is 2.8 times faster on the GPU); the reply's <code>solver</code> says which one solved. <code>GDE_GPU=&lt;part of the name&gt;</code> picks a GPU; if the GPU named that way cannot be opened, the tool stops with the reason instead of quietly using the CPU.</p>
 <h3>stress3d</h3>
 <pre>target/release/stress3d part.stl --material aluminium-6061-t6 \
   --fix zmin --pin z,50,30,4 --case pull:0,0,-200 --voxel 1.5 --sf 2 --out out/</pre>
@@ -260,6 +272,7 @@ solidcraft-cli run refine.json        # or ask Claude: MCP batch {"path": ...}</
 <ul>
 <li>Linear elastic, small deflections, rigid supports, evenly spread loads. No buckling, fatigue, creep, heat or contact (except the experimental contact in <code>eso3d</code>).</li>
 <li>The stress check in SolidCraft is 2D: flat parts of one thickness, loads in the plane of the plate. For real 3D parts use <code>stress3d</code> on an exported STL.</li>
+<li>Sharp inside corners still give a peak that rises with finer grids (round them). Only clamped corners are read by extrapolation; a part too short beside them to read at 2r gets a warning that its peak may be low.</li>
 <li>The plate optimiser designs for stiffness under one load; it knows nothing of strength. It knows how the part is printed only when you set a build direction (45&deg; overhang limit; layers being weaker across is not modelled).</li>
 <li>SolidCraft refuses to hand over very large meshes (over about 8,192 points), so big imported parts cannot be checked inside the plugin. Export the STL and use <code>stress3d</code>.</li>
 <li>No GPU inside SolidCraft: the plugin interface has no compute access. Only the command-line tools use the GPU.</li>
@@ -268,17 +281,19 @@ solidcraft-cli run refine.json        # or ask Claude: MCP batch {"path": ...}</
 <h2>12. Troubleshooting</h2>
 <table>
 <tr><th>Message or problem</th><th>What to do</th></tr>
+<tr><td>Any refusal</td><td>Read the part after "Fix:": it says what to change. The code in brackets at the end tells the kind (section 8).</td></tr>
+<tr><td>"Not checked (verify: …)"</td><td>The answer still changes with the grid: raise the cells (Cells along the longer side), or round the sharp corner the message points to.</td></tr>
 <tr><td>Commands missing or old after an install</td><td>Restart SolidCraft (normally not needed). Then check the version (section 2).</td></tr>
 <tr><td>Run button greyed out</td><td>A field the dialog cannot draw: use the <code>body</code> text field, not a list.</td></tr>
-<tr><td>"the design has several bodies; name one"</td><td>Fill in the Body field.</td></tr>
+<tr><td>"the design has several bodies. Fix: name one: …"</td><td>Fill in the Body field.</td></tr>
 <tr><td>"… is not closed, so it has no inside to analyse"</td><td>The body is a surface or has a gap. Fix the model, then check again.</td></tr>
-<tr><td>"material is named … but has other values than the library's"</td><td>Your own material shares a library name. Pick a library material in the form, or rename yours.</td></tr>
+<tr><td>"material is named … but its values do not match the library's"</td><td>Your own material shares a library name. Pick a library material in the form, or rename yours.</td></tr>
 <tr><td>"name a face (e.g. F1:-x), its number, or a side such as -x"</td><td>The face text was not understood. Use a side (<code>-x</code>) or copy the name from <code>model.faces</code>.</td></tr>
 <tr><td>"too thin for the grid" / "too tall and narrow"</td><td>Raise the cells, or change the width-to-height ratio.</td></tr>
 <tr><td>"the design already has a body named …"</td><td>Pick another Body name or delete the old body.</td></tr>
 <tr><td>"the optimiser left no material at the fixed edge"</td><td>Raise the material share or the iterations.</td></tr>
 <tr><td>Out of fuel / takes too long</td><td>Fewer cells or iterations, or use <code>plate_refine</code>.</td></tr>
-<tr><td>Peak stress rises every time you refine the grid</td><td>A sharp inside corner. Round it (Corner rounding, or a fillet) or judge by the 99th percentile.</td></tr>
+<tr><td>Peak stress rises every time you refine the grid</td><td>A sharp inside corner. Round it (Corner rounding, or a fillet) or judge by the 99th percentile. (Clamped corners no longer do this since 0.14.0.)</td></tr>
 <tr><td>Warning: force through the plate ignored</td><td>Out-of-plane bending is not covered; use <code>stress3d</code>.</td></tr>
 </table>
 
