@@ -9,6 +9,7 @@
 //!
 //! Units: mm, N, MPa. Everything here is bounded and returns errors instead of panicking.
 
+use crate::linalg::Stop;
 use crate::topo2d::{Solver, System, solve};
 
 pub type P3 = [f64; 3];
@@ -71,9 +72,16 @@ pub struct Output {
     pub max_disp: f64,
     pub max_disp_at: P3,
     pub cg_iterations: usize,
-    pub converged: bool,
+    /// Why the CG stopped.
+    pub stop: Stop,
     pub warnings: Vec<String>,
     pub picture: Vec<String>,
+}
+
+impl Output {
+    pub fn converged(&self) -> bool {
+        self.stop == Stop::Converged
+    }
 }
 
 const AXIS: [&str; 3] = ["x", "y", "z"];
@@ -397,8 +405,8 @@ pub fn check(input: &Input) -> Result<Output, String> {
     let modulus: Vec<f64> = frac.iter().map(|f| et * f.max(1e-9)).collect();
     let system = System { nx, ny, nu: input.nu, modulus: &modulus, fixed, load: &load, solver: Solver::Multigrid, cg_tol: 1e-9, cg_max: 5000, coarse_budget: 0 };
     let analysis = solve(&system, None, &|| 0.0);
-    if !analysis.converged {
-        warnings.push("the solver did not fully converge; the supports may leave the part free to move or turn".into());
+    if !analysis.converged() {
+        warnings.push(format!("the solver did not fully converge ({}); the supports may leave the part free to move or turn", analysis.stop.name()));
     }
     let u = &analysis.u;
 
@@ -508,7 +516,7 @@ pub fn check(input: &Input) -> Result<Output, String> {
         max_disp,
         max_disp_at: to3(dpa, dpb),
         cg_iterations: analysis.cg_iterations,
-        converged: analysis.converged,
+        stop: analysis.stop,
         warnings,
         picture: heat_picture(&vm, nx, ny, cell_max, 60),
     })
@@ -828,7 +836,7 @@ mod tests {
         let out = check(&bar_input(&mesh, 200, [0.0, -100.0, 0.0])).unwrap();
         assert_eq!(out.axes, [0, 1, 2]);
         assert!((out.thickness - 5.0).abs() < 1e-12);
-        assert!(out.converged);
+        assert!(out.converged());
         let (e, nu, l, h, t, f) = (68_900.0, 0.33, 100.0, 10.0, 5.0, 100.0);
         let i = t * h * h * h / 12.0;
         let g = e / (2.0 * (1.0 + nu));
@@ -854,7 +862,7 @@ mod tests {
             let (pos, tri) = plate_with_hole_mesh([120.0, 40.0, 5.0], [60.0 + shift, 20.0 + 0.6 * shift], 5.0, 96);
             let input = Input { positions: &pos, triangles: &tri, faces: &faces, plane: PlaneChoice::Auto, resolution: 300, fixed: "-x", load: "+x", force: [3000.0, 0.0, 0.0], e_mpa: 68_900.0, nu: 0.33 };
             let out = check(&input).unwrap();
-            assert!(out.converged);
+            assert!(out.converged());
             assert!((out.p99_vm - 22.0).abs() < 1.5, "p99 {}", out.p99_vm);
             assert!((out.max_vm_at[1] - 20.0).abs() > 3.0 && (out.max_vm_at[0] - 60.0).abs() < 3.0, "peak should be at the hole's side: {:?}", out.max_vm_at);
             peaks.push(out.max_vm);
@@ -879,7 +887,7 @@ mod tests {
         faces.push(Face { index: 9, name: "F7:pin".into(), centroid: [95.0, 20.0, 2.5], area: std::f64::consts::TAU * 5.0 * 5.0, geom: FaceGeom::Cylinder { axis: [0.0, 0.0, 1.0], origin: [95.0, 20.0, 0.0], radius: 5.0 } });
         let input = Input { positions: &pos, triangles: &tri, faces: &faces, plane: PlaneChoice::Auto, resolution: 240, fixed: "-x", load: "F7:pin", force: [3000.0, 0.0, 0.0], e_mpa: 68_900.0, nu: 0.33 };
         let out = check(&input).unwrap();
-        assert!(out.converged);
+        assert!(out.converged());
         assert!(out.max_vm_at[0] > 88.0, "peak at {:?}", out.max_vm_at);
         // net section 3000 N / (30 mm x 5 mm) = 20 MPa; a pin-loaded lug peaks several times that
         // (103.6 MPa here; spreading the load over the whole ring gave 40.0 MPa)
@@ -989,7 +997,7 @@ mod tests {
         input.fixed = "F2:bore:side:0";
         let out = check(&input).unwrap();
         assert!(out.fixed_nodes >= 8, "{}", out.fixed_nodes);
-        assert!(out.converged);
+        assert!(out.converged());
     }
 
     #[test]

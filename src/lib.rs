@@ -8,6 +8,7 @@ pub mod engine;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod library;
+pub mod linalg;
 pub mod mg2d;
 pub mod mg3d;
 pub mod outline;

@@ -15,5 +15,5 @@ fn main() {
     println!("{nx}x{ny} cells, {its} its: total {total:.1} s = {:.2} s/it", total / its);
     println!("  preconditioner setup {:.1} s, CG solve {:.1} s, sensitivities {:.1} s, filter+OC update {:.1} s", ph.setup_s, ph.solve_s, ph.sensitivity_s, ph.update_s);
     let cg: Vec<usize> = out.history.iter().map(|i| i.cg_iterations).collect();
-    println!("  CG steps per solve: first {:?} last {:?} max {} unconverged {}", &cg[..cg.len().min(5)], &cg[cg.len().saturating_sub(5)..], cg.iter().max().unwrap(), out.history.iter().filter(|i| !i.cg_converged).count());
+    println!("  CG steps per solve: first {:?} last {:?} max {} unconverged {}", &cg[..cg.len().min(5)], &cg[cg.len().saturating_sub(5)..], cg.iter().max().unwrap(), out.history.iter().filter(|i| i.cg_stop != generative_design_engine::linalg::Stop::Converged).count());
 }

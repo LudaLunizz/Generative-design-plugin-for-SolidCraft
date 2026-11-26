@@ -5,6 +5,7 @@
 //! names are bounded, and nothing here panics.
 
 use crate::library::{Library, Material};
+use crate::linalg::Stop;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -456,7 +457,7 @@ pub fn bench_report(p: &crate::topo2d::Problem, out: &crate::topo2d::Outcome, pi
         "design_iterations": out.history.len(),
         "cg_iterations_total": total_cg,
         "cg_iterations_per_design_iteration": cg,
-        "all_solves_converged": out.history.iter().all(|i| i.cg_converged),
+        "all_solves_converged": out.history.iter().all(|i| i.cg_stop == Stop::Converged),
         "solver": match p.solver { crate::topo2d::Solver::Jacobi => "jacobi", crate::topo2d::Solver::Multigrid => "multigrid", crate::topo2d::Solver::Gpu => "gpu" },
         "multigrid_levels": out.history.first().map(|i| i.levels),
         // One stiffness product touches every element once: 8x8 multiply-adds per element.
@@ -707,8 +708,8 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     // a pass needs a real check: a converged solve, a measured peak, and a force that mostly lies in the plate
     let total = force.iter().map(|f| f * f).sum::<f64>().sqrt();
     let through = force.get(out.axes[2]).copied().unwrap_or(0.0).abs();
-    let not_checked = if !out.converged {
-        Some("the solver did not converge".to_string())
+    let not_checked = if !out.converged() {
+        Some(format!("the solver did not converge ({})", out.stop.name()))
     } else if !(out.max_vm.is_finite() && out.max_vm > 0.0) {
         Some("no stress was measured".to_string())
     } else if through > MAX_THROUGH_SHARE * total {
@@ -754,7 +755,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         "grid": { "cells_x": out.nx, "cells_y": out.ny, "cell_mm": round(out.cell, 4), "material_cells": out.solid_cells },
         "supports": { "faces": p.fixed.trim(), "grid_nodes": out.fixed_nodes },
         "load": { "faces": p.load.trim(), "grid_nodes": out.load_nodes, "force_n": force },
-        "solver": { "cg_iterations": out.cg_iterations, "converged": out.converged },
+        "solver": { "cg_iterations": out.cg_iterations, "converged": out.converged(), "stop": out.stop.name() },
         "warnings": out.warnings,
         "picture": if p.picture { json!(out.picture) } else { Value::Null },
         "method": "2D plane stress on a grid through the part's plane: linear elastic, small deflections, rigid supports, the load spread evenly over the load face (on a hole: over the side the force pushes toward, as a pin bears). The peak is read at the surface of the part (a plane fitted to the stress of the cells next to an edge, evaluated on the edge), so it does not depend on where a round edge falls on the grid. A design check, not a certified analysis.",
@@ -1139,7 +1140,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     counted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let strength = strengths.allowable_mpa(1.0);
     let strength_estimate = match (counted.last().copied(), strength) {
-        (Some((peak, at)), Some((strength_mpa, based_on))) if peak > 0.0 && solved.converged => {
+        (Some((peak, at)), Some((strength_mpa, based_on))) if peak > 0.0 && solved.converged() => {
             let p99 = counted.get((counted.len() * 99 / 100).min(counted.len() - 1)).map_or(peak, |c| c.0);
             let sf = strength_mpa / peak;
             Some((json!({
@@ -1210,11 +1211,13 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if !out.converged {
         warnings.push(format!("The optimiser had not settled after {} iterations; more iterations may change the shape.", out.history.len()));
     }
-    let unsolved = out.history.iter().filter(|i| !i.cg_converged).count();
+    let unsolved = out.history.iter().filter(|i| i.cg_stop != Stop::Converged).count();
     if unsolved > 0 {
-        warnings.push(format!("{unsolved} of the optimiser's {} stiffness solves did not converge; the shape may be off.", out.history.len()));
+        let breakdowns = out.history.iter().filter(|i| i.cg_stop == Stop::Breakdown).count();
+        let why = if breakdowns > 0 { format!(" ({breakdowns} broke down)") } else { String::new() };
+        warnings.push(format!("{unsolved} of the optimiser's {} stiffness solves did not converge{why}; the shape may be off.", out.history.len()));
     }
-    if !solved.converged {
+    if !solved.converged() {
         warnings.push("The stiffness check of the result did not converge; its deflection and strength estimate are unreliable (no strength estimate given).".into());
     }
     if let Some((_, sf)) = &strength_estimate
@@ -1280,7 +1283,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         },
         "estimate": {
             "load_point_deflection_mm": round(deflection_mm, 4),
-            "solver_converged": solved.converged,
+            "solver_converged": solved.converged(),
+            "solver_stop": solved.stop.name(),
             "note": "Linear elastic plane stress on the grid, the force on one node: a rough figure, and a point load makes it larger than a real load spread over a face.",
         },
         "strength_estimate": strength_estimate.as_ref().map(|s| s.0.clone()),

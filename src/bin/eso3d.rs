@@ -54,6 +54,7 @@
 
 use generative_design_engine::cli::Args;
 use generative_design_engine::library::Library;
+use generative_design_engine::linalg::v3::{cross, dist, dot, sub};
 use generative_design_engine::stress3d::{Analysis, Case, Contact, Grid, Region, Setup, analyse, heat, png, printed_stress, projection, read_stl, voxelize};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -424,19 +425,6 @@ fn skeleton(grid: &Grid, solid: &[bool], keep: &[bool]) -> Vec<bool> {
     }
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let d = sub(a, b);
-    dot(d, d).sqrt()
-}
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
 
 /// Distance from p to the segment a-b.
 fn seg_dist(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1360,7 +1348,7 @@ fn solver_ok(an: &Analysis, what: &str) -> bool {
     for w in &an.warnings {
         eprintln!("  {what}: warning: {w}");
     }
-    an.cases.iter().all(|c| c.converged) && !an.warnings.iter().any(|w| w.contains("did not settle"))
+    an.cases.iter().all(|c| c.converged()) && !an.warnings.iter().any(|w| w.contains("did not settle"))
 }
 
 fn creep_line(ks: f64, km: f64) -> String {
@@ -1599,7 +1587,7 @@ fn run() -> Result<(), String> {
                 let (w, hh, rgb) = projection(&g, &c.vm, ax, stress_max, 4);
                 std::fs::write(format!("{out}/{}-along-{name}.png", c.name), png(w, hh, &rgb)).map_err(|e| e.to_string())?;
             }
-            println!("{}: peak {:.2} MPa, away from load/support {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm, CG {} converged {}", c.name, c.max_vm, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.p99_vm, c.max_disp, c.cg_iterations, c.converged);
+            println!("{}: peak {:.2} MPa, away from load/support {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm, CG {} converged {}", c.name, c.max_vm, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.p99_vm, c.max_disp, c.cg_iterations, c.converged());
         }
         for w in &fin.warnings {
             println!("warning: {w}");

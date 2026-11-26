@@ -13,6 +13,8 @@
 //! before and after, so the preconditioner is symmetric) and a banded Cholesky solve on the
 //! coarsest grid.
 
+use crate::linalg::dot;
+
 /// The DOFs of cell (ex, ey) on a grid `ny` cells high.
 #[inline]
 pub fn cell_dofs(ny: usize, ex: usize, ey: usize) -> [usize; 8] {
@@ -484,20 +486,6 @@ pub struct Banded {
     l: Vec<f64>,
 }
 
-/// sum of a[k] * b[k], four running sums.
-#[inline]
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    let mut acc = [0.0f64; 4];
-    let (ca, cb) = (a.chunks_exact(4), b.chunks_exact(4));
-    let (ra, rb) = (ca.remainder(), cb.remainder());
-    for (x, y) in ca.zip(cb) {
-        for ((s, p), q) in acc.iter_mut().zip(x).zip(y) {
-            *s += p * q;
-        }
-    }
-    let tail: f64 = ra.iter().zip(rb).map(|(p, q)| p * q).sum();
-    (acc[0] + acc[1]) + (acc[2] + acc[3]) + tail
-}
 
 impl Banded {
     pub fn factor(level: &Level) -> Banded {

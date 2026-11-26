@@ -385,7 +385,7 @@ pub fn evaluate(s: &BeamSpec, solid: &[bool], top_ok: bool, t: f64) -> Result<De
     };
     let a0 = run(&tip_load);
     let a1 = if s.self_weight { run(&total) } else { run(&tip_load) };
-    if !(a0.converged && a1.converged) {
+    if !(a0.converged() && a1.converged()) {
         return Err("the finite element solve did not converge".into());
     }
     let tip0 = tip_dof(&a0.u);

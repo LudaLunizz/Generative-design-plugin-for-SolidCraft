@@ -795,37 +795,21 @@ mod tests {
     }
 
     fn cg_steps(b: &Block, h: Option<&Hierarchy3>, f: &[f64]) -> usize {
+        cg_solve(b, h, f).0
+    }
+
+    /// CG on the block at 1e-8 with the multigrid (`Some`) or Jacobi (`None`); steps and the solution.
+    fn cg_solve(b: &Block, h: Option<&Hierarchy3>, f: &[f64]) -> (usize, Vec<f64>) {
         let inv = b.inv_diag();
-        let ap = |u: &[f64], y: &mut [f64]| b.apply(u, y);
-        let dot = |a: &[f64], c: &[f64]| a.iter().zip(c).map(|(p, q)| p * q).sum::<f64>();
-        let pre = |r: &[f64]| -> Vec<f64> { match h { Some(h) => h.precondition(&FineOps { apply: &ap, inv: &inv }, r), None => r.iter().zip(&inv).map(|(a, d)| a * d).collect() } };
-        let n = f.len();
-        let mut u = vec![0.0; n];
-        let mut r = f.to_vec();
-        let mut z = pre(&r);
-        let mut p = z.clone();
-        let mut rz = dot(&r, &z);
-        let fnorm = dot(f, f).sqrt();
-        let mut q = vec![0.0; n];
-        for it in 0..5000 {
-            if dot(&r, &r).sqrt() <= 1e-8 * fnorm {
-                return it;
-            }
-            ap(&p, &mut q);
-            let alpha = rz / dot(&p, &q);
-            for i in 0..n {
-                u[i] += alpha * p[i];
-                r[i] -= alpha * q[i];
-            }
-            z = pre(&r);
-            let rz_new = dot(&r, &z);
-            let beta = rz_new / rz;
-            rz = rz_new;
-            for i in 0..n {
-                p[i] = z[i] + beta * p[i];
-            }
-        }
-        5000
+        let ap = &|u: &[f64], y: &mut [f64]| b.apply(u, y);
+        let pre = |r: &[f64], z: &mut [f64]| match h {
+            Some(h) => z.copy_from_slice(&h.precondition(&FineOps { apply: ap, inv: &inv }, r)),
+            None => z.iter_mut().zip(r).zip(&inv).for_each(|((z, a), d)| *z = a * d),
+        };
+        let mut u = vec![0.0; f.len()];
+        let out = crate::linalg::pcg(ap, pre, f, &mut u, &[], 1e-8, 5000);
+        assert!(out.converged(), "{out:?}");
+        (out.iterations, u)
     }
 
     /// Multigrid must cut the CG steps well below Jacobi's.

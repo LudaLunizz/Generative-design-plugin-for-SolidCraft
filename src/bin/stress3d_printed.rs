@@ -351,7 +351,7 @@ fn run() -> Result<(), String> {
             "wall_tension_z_mpa": wall_sz, "wall_tension_z_at_mm": wall_sz_at,
             "core_average_von_mises_mpa": core_vm, "core_average_at_mm": core_at, "core_strut_estimate_mpa": strut(core_ix),
             "sf_core_across_short": sf_core_short, "sf_core_across_long": sf_core_long,
-            "max_displacement_mm": c.max_disp, "max_displacement_at_mm": c.max_disp_at, "cg_iterations": c.cg_iterations, "converged": c.converged,
+            "max_displacement_mm": c.max_disp, "max_displacement_at_mm": c.max_disp_at, "cg_iterations": c.cg_iterations, "converged": c.converged(), "stop": c.stop.name(),
         }));
         if let Some(dir) = &out {
             std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;

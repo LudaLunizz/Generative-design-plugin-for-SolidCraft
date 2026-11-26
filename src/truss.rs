@@ -14,6 +14,7 @@
 
 #![allow(clippy::indexing_slicing)] // node and bar indices come from the structure built here
 
+use crate::linalg::v3::{norm, sub};
 use std::f64::consts::PI;
 
 mod gradient;
@@ -86,12 +87,6 @@ pub struct Design {
     pub gradient_iterations: usize,
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn norm(a: [f64; 3]) -> f64 {
-    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
-}
 
 /// Checks the spec; the reason names the first thing wrong.
 pub fn check(s: &Spec) -> Result<(), String> {
@@ -549,7 +544,7 @@ fn segment_distance(p0: [f64; 3], p1: [f64; 3], q0: [f64; 3], q1: [f64; 3]) -> f
 
 /// The segments' closest points: (distance, s along p0-p1, t along q0-q1), s and t in 0..1.
 fn closest(p0: [f64; 3], p1: [f64; 3], q0: [f64; 3], q1: [f64; 3]) -> (f64, f64, f64) {
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    use crate::linalg::v3::dot;
     let (d1, d2, r) = (sub(p1, p0), sub(q1, q0), sub(p0, q0));
     let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
     let (c, b) = (dot(d1, r), dot(d1, d2));
