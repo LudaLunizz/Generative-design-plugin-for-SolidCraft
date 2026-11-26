@@ -59,6 +59,13 @@ fn run() -> Result<(), String> {
     if s.gpu && !cfg!(feature = "gpu") {
         eprintln!("gpu=1 needs a build with --features gpu; solving on the CPU");
     }
+    // a GPU named with GDE_GPU that does not open stops the run instead of solving on the CPU unnoticed
+    #[cfg(feature = "gpu")]
+    if s.gpu
+        && let Some(name) = generative_design_engine::gpu::start().map_err(|e| e.to_string())?
+    {
+        println!("GPU solver: {name} (grids from {} cells; smaller ones solve on the CPU)", generative_design_engine::gpu::GPU_MIN_CELLS);
+    }
     s.check().map_err(|e| format!("bad parameters: {e}"))?;
     let tol = num("tol", 0.7 * s.elem)?; // read now, so a bad value fails before the long run
     let thick: Vec<f64> = kv.list("thick")?.unwrap_or_else(|| vec![6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0]);

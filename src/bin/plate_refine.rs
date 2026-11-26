@@ -104,6 +104,21 @@ fn main() {
     }
     #[cfg(feature = "gpu")]
     generative_design_engine::gpu::set_max_busy(num("gpu_max", 80.0).round().clamp(1.0, 100.0) as u32);
+    // the GPU that will solve (None: the CPU); a GPU named with GDE_GPU that does not open stops here
+    #[cfg(feature = "gpu")]
+    let gpu_name = if gpu {
+        generative_design_engine::gpu::start().unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        })
+    } else {
+        None
+    };
+    #[cfg(not(feature = "gpu"))]
+    let gpu_name: Option<String> = None;
+    if let Some(name) = &gpu_name {
+        eprintln!("GPU solver: {name}");
+    }
 
     let p = PlateParams {
         width_mm: num("width", 200.0),
@@ -144,7 +159,17 @@ fn main() {
             if let Some(o) = report.as_object_mut() {
                 o.insert("script".into(), json!(out));
                 o.insert("seconds".into(), json!((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0));
-                o.insert("solver".into(), json!(if gpu && cfg!(feature = "gpu") { "GPU multigrid" } else { "CPU multigrid" }));
+                // the GPU solves grids from GPU_MIN_CELLS up; smaller ones are faster on the CPU
+                let cells = o.get("plate").and_then(|g| Some(g.get("cells_x")?.as_u64()? * g.get("cells_y")?.as_u64()?)).unwrap_or(0) as usize;
+                #[cfg(feature = "gpu")]
+                let on_gpu = gpu_name.is_some() && cells >= generative_design_engine::gpu::GPU_MIN_CELLS;
+                #[cfg(not(feature = "gpu"))]
+                let on_gpu = gpu_name.is_some() && cells > 0;
+                o.insert("solver".into(), json!(match &gpu_name {
+                    Some(name) if on_gpu => format!("GPU multigrid ({name})"),
+                    Some(_) => "CPU multigrid (grid too small to gain from the GPU)".to_string(),
+                    None => "CPU multigrid".to_string(),
+                }));
             }
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }

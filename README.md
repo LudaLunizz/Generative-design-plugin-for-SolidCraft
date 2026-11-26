@@ -360,6 +360,20 @@ The optional **GPU solver** (wgpu, f64 multigrid-preconditioned CG) speeds up `b
 `cargo build --release --features gpu --bins`. Without the feature, or without a suitable GPU,
 the CPU solver is used. The plugin's WebAssembly build never uses it.
 
+- Grids under 25,000 cells (`gpu::GPU_MIN_CELLS`) solve on the CPU even with the GPU on: there the
+  GPU's fixed cost per solve is larger than the work. Measured with `examples/gpu_check` on an
+  RX 5700 XT capped at 80 % against one CPU core: 200 x 32 cells 43 ms GPU / 18 ms CPU, 400 x 64
+  97 / 96 ms, 800 x 128 306 / 739 ms, 1000 x 160 497 / 1380 ms. `plate_refine` says in its reply
+  which one solved.
+- `GDE_GPU=<part of the name>` picks a GPU. A GPU named that way that cannot be opened stops the
+  tool with the reason (no quiet fall-back to the CPU); without `GDE_GPU` a missing GPU only means
+  the CPU solves, with a note.
+- A refused GPU allocation is reported as out of GPU memory (a wgpu error scope around the uploads),
+  and that solve falls back to the CPU.
+- Tested against the CPU: `GDE_GPU=llvmpipe cargo test --features gpu --lib gpu::` runs both GPU
+  solvers on Mesa's CPU Vulkan driver (which has 64-bit floats) and compares the displacements
+  with the CPU multigrid; CI does the same.
+
 A design from `beam_opt` is a starting point: the plate-truss weight is limited by strut and
 lateral-torsional buckling, not by stiffness or strength, and none of this replaces a proper
 structural calculation.

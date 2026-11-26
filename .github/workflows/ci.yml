@@ -33,8 +33,15 @@ jobs:
         run: git diff --exit-code plugin.json src/schema.rs README.md
 
   gpu:
-    name: GPU feature builds
+    name: GPU feature builds and matches the CPU
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo check --all-targets --features gpu
+      # no GPU on the runner: Mesa's CPU Vulkan driver (lavapipe, "llvmpipe") has 64-bit floats, so the
+      # GPU solvers run for real and are compared with the CPU multigrid
+      - name: GPU solvers against the CPU (lavapipe)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers
+          GDE_GPU=llvmpipe cargo test --features gpu --lib gpu:: -- --nocapture
