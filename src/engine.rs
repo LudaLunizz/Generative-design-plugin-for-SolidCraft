@@ -633,6 +633,8 @@ pub struct StressParams {
     pub plane: String,
     pub resolution: usize,
     pub picture: bool,
+    /// Solve again at half the resolution and say whether the answer has settled with the grid.
+    pub verify: bool,
 }
 
 impl Default for StressParams {
@@ -649,8 +651,45 @@ impl Default for StressParams {
             plane: "auto".into(),
             resolution: 240,
             picture: true,
+            verify: false,
         }
     }
+}
+
+/// How much the peak stress and the largest displacement may move between half and full resolution for
+/// the check to count as settled with the grid.
+const VERIFY_PEAK_TOL: f64 = 0.05;
+const VERIFY_DISP_TOL: f64 = 0.02;
+
+/// Compares a check with the same check at half the resolution: `converged` only when both the peak
+/// stress and the largest displacement moved less than their tolerance, else `unverifiable` with the
+/// reason (then no pass/fail verdict is given).
+fn verify_report(fine: &crate::stress2d::Output, coarse: &crate::stress2d::Output, coarse_resolution: usize) -> Value {
+    let change = |a: f64, b: f64| if a.abs() > 0.0 { (a - b).abs() / a.abs() } else { f64::INFINITY };
+    let (peak, disp) = (change(fine.max_vm, coarse.max_vm), change(fine.max_disp, coarse.max_disp));
+    let reason = if !(fine.converged() && coarse.converged()) {
+        Some("a solve did not converge".to_string())
+    } else if disp.is_nan() || disp > VERIFY_DISP_TOL {
+        Some(format!("the largest displacement moves {:.1} % between the two resolutions (at most {:.0} % allowed)", 100.0 * disp, 100.0 * VERIFY_DISP_TOL))
+    } else if peak.is_nan() || peak > VERIFY_PEAK_TOL {
+        Some(format!(
+            "the peak stress moves {:.1} % between the two resolutions (at most {:.0} % allowed): likely a sharp inside corner or the load or support edge; round the corner, or raise the resolution",
+            100.0 * peak,
+            100.0 * VERIFY_PEAK_TOL
+        ))
+    } else {
+        None
+    };
+    json!({
+        "status": if reason.is_none() { "converged" } else { "unverifiable" },
+        "reason": reason,
+        "coarse_resolution": coarse_resolution,
+        "coarse_max_von_mises_mpa": round(coarse.max_vm, 3),
+        "coarse_max_displacement_mm": round(coarse.max_disp, 5),
+        "peak_stress_change": round(peak, 4),
+        "displacement_change": round(disp, 4),
+        "tolerance": { "peak_stress": VERIFY_PEAK_TOL, "displacement": VERIFY_DISP_TOL },
+    })
 }
 
 fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Result<Value, Failure<H::Error>> {
@@ -806,14 +845,30 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         nu,
     };
     let out = check(&input).map_err(|reason| Failure::refuse("check", Code::Conflict, reason, "change the faces, the force or the plane the message names"))?;
+    // verify: the same case at half the resolution; settled when peak and displacement barely move
+    let verification = if p.verify {
+        if host.cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        host.progress(0.8, "Verifying at half the resolution");
+        let coarse_resolution = (p.resolution / 2).max(10);
+        let coarse = check(&Input { resolution: coarse_resolution, ..input })
+            .map_err(|reason| Failure::refuse("verify", Code::NoResult, format!("the check at half the resolution failed: {reason}"), "raise the resolution, or check without verify"))?;
+        Some(verify_report(&out, &coarse, coarse_resolution))
+    } else {
+        None
+    };
     host.progress(1.0, "Done");
 
     let found_sf = if out.max_vm > 0.0 { strength / out.max_vm } else { f64::INFINITY };
     // a pass needs a real check: a converged solve, a measured peak, and a force that mostly lies in the plate
     let total = force.iter().map(|f| f * f).sum::<f64>().sqrt();
     let through = force.get(out.axes[2]).copied().unwrap_or(0.0).abs();
+    let unverified = verification.as_ref().filter(|v| v["status"] != "converged").map(|v| v["reason"].as_str().unwrap_or("").to_string());
     let not_checked = if !out.converged() {
         Some(format!("the solver did not converge ({})", out.stop.name()))
+    } else if let Some(why) = unverified {
+        Some(format!("verify: {why}"))
     } else if !(out.max_vm.is_finite() && out.max_vm > 0.0) {
         Some("no stress was measured".to_string())
     } else if through > MAX_THROUGH_SHARE * total {
@@ -861,6 +916,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         "load": { "faces": p.load.trim(), "grid_nodes": out.load_nodes, "force_n": force },
         "solver": { "cg_iterations": out.cg_iterations, "converged": out.converged(), "stop": out.stop.name() },
         "warnings": out.warnings,
+        "verification": verification,
         "picture": if p.picture { json!(out.picture) } else { Value::Null },
         "method": "2D plane stress on a grid through the part's plane: linear elastic, small deflections, rigid supports, the load spread evenly over the load face (on a hole: over the side the force pushes toward, as a pin bears). The peak is read at the surface of the part (a plane fitted to the stress of the cells next to an edge, evaluated on the edge), so it does not depend on where a round edge falls on the grid. A design check, not a certified analysis.",
     }))
@@ -2591,6 +2647,32 @@ mod tests {
             }
             Some(other) => panic!("plugin-tests uses design {other}: add a stand-in for it to fake_design"),
         }
+    }
+
+    /// verify solves again at half the resolution. On a cantilever clamped along a whole edge the
+    /// displacement settles but the peak stress does not (the clamped corners are a stress singularity:
+    /// 118.6, 125.5, 138.1 MPa at 120, 240, 400 cells): at 120 cells both moves are inside the
+    /// tolerances, at 400 the peak moves 10.7 % and the check gives no verdict.
+    #[test]
+    fn verify_says_when_the_answer_has_not_settled_with_the_grid() {
+        let check = |res: usize| {
+            let mut host = Fake::with_bodies(&["Bar"]);
+            run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": res, "verify": true, "picture": false})).unwrap()
+        };
+        let settled = check(120);
+        assert_eq!(settled["verification"]["status"], "converged", "{}", settled["verification"]);
+        assert!(!settled["verdict"].as_str().unwrap().starts_with("Not checked"));
+        let singular = check(400);
+        let v = &singular["verification"];
+        assert_eq!(v["status"], "unverifiable", "{v}");
+        assert!(v["reason"].as_str().unwrap().contains("peak stress"), "{v}");
+        assert!(v["displacement_change"].as_f64().unwrap() < 0.02, "{v}");
+        assert_eq!(singular["passes"], false);
+        assert!(singular["verdict"].as_str().unwrap().starts_with("Not checked (verify:"));
+        // without verify nothing changes
+        let mut host = Fake::with_bodies(&["Bar"]);
+        let plain = run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": 120})).unwrap();
+        assert!(plain["verification"].is_null());
     }
 
     /// A refusal reaches SolidCraft as "<reason>. Fix: <repair>. [<code>]", the code always last.

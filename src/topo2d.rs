@@ -587,123 +587,110 @@ pub fn optimise(p: &Problem, step: impl FnMut(usize, &Iteration) -> bool) -> Out
     optimise_timed(p, &|| 0.0, step)
 }
 
-/// [`optimise`] with a clock (seconds) for the phase split in `Outcome::phases`.
-pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize, &Iteration) -> bool) -> Outcome {
-    let mut phases = Phases::default();
-    const E0: f64 = 1.0;
-    const EMIN: f64 = 1e-9;
-    let n = p.nx * p.ny;
-    let ke = element_stiffness(p.nu);
-    let filter = Filter::new(p.nx, p.ny, p.rmin);
-    let passive = p.passive_cells();
-    let void = p.void_cells();
-    let n_active = n - void.len();
-    // volume and sensitivities by the general path, not the linear shortcut: the shortcut counts passive
-    // cells at their filtered density, while stiffness and the reported volume take them as 1
-    let general = !void.is_empty() || !passive.is_empty();
-    let mut x = vec![p.volfrac; n];
-    for &i in &void {
-        if let Some(v) = x.get_mut(i) {
-            *v = 0.0;
-        }
+/// Smoothed Heaviside about 0.5 (sharpness `beta`): value and slope.
+fn project(v: f64, beta: f64) -> (f64, f64) {
+    let eta = 0.5;
+    let norm = (beta * eta).tanh() + (beta * (1.0 - eta)).tanh();
+    // At beta 64 the slope of a cell far from 0.5 rounds to 0, so its x drifts by the move limit; that is
+    // harmless (projected it stays 0 or 1). An exact sech² slope was tried (22 Nov): worse designs.
+    let th = (beta * (v - eta)).tanh();
+    (((beta * eta).tanh() + th) / norm, beta * (1.0 - th * th) / norm)
+}
+
+const E0: f64 = 1.0;
+const EMIN: f64 = 1e-9;
+
+/// The fixed parts of SIMP's way from design variables x to stiffness: density filter, projection,
+/// void and passive cells, and the layer filter of a build direction. The optimiser and the gradient
+/// audit (tests) both go through [`Pipeline::evaluate`].
+struct Pipeline {
+    ke: [[f64; 8]; 8],
+    filter: Filter,
+    passive: Vec<usize>,
+    void: Vec<usize>,
+    am: Option<Overhang>,
+    /// Void or passive cells: volume and sensitivities by the general path.
+    general: bool,
+}
+
+/// One design evaluated: its analysis, the compliance gradient with respect to x (filtered back and
+/// symmetrised), and the volume gradient when it is not the linear shortcut (else empty).
+struct Evaluation {
+    pub analysis: Analysis,
+    pub dc: Vec<f64>,
+    pub dv: Vec<f64>,
+}
+
+impl Pipeline {
+    fn new(p: &Problem) -> Pipeline {
+        let n = p.nx * p.ny;
+        let passive = p.passive_cells();
+        let void = p.void_cells();
+        // volume and sensitivities by the general path, not the linear shortcut: the shortcut counts passive
+        // cells at their filtered density, while stiffness and the reported volume take them as 1
+        let general = !void.is_empty() || !passive.is_empty();
+        // Printing limit: the layer filter after projection and overrides (void and passive cells are
+        // forced inside its sweep too, so a passive pad carries what grows from it).
+        let am = (p.build != Build::None).then(|| {
+            let mut kind = vec![Kind::Free; n];
+            for &i in &void {
+                if let Some(k) = kind.get_mut(i) {
+                    *k = Kind::Void;
+                }
+            }
+            for &i in &passive {
+                if let Some(k) = kind.get_mut(i) {
+                    *k = Kind::Passive;
+                }
+            }
+            Overhang::new(p.nx, p.ny, p.build, kind)
+        });
+        Pipeline { ke: element_stiffness(p.nu), filter: Filter::new(p.nx, p.ny, p.rmin), passive, void, am, general }
     }
-    for &i in &passive {
-        if let Some(v) = x.get_mut(i) {
-            *v = 1.0;
-        }
-    }
-    let mut phys = filter.forward(&x);
-    let mut u: Option<Vec<f64>> = None;
-    let mut history = Vec::new();
-    let mut converged = false;
-    let mut cancelled = false;
-    let mut dv = filter.backward(&vec![1.0; n]);
-    p.symmetrise(&mut dv);
-    // With void or passive cells the filtered volume of the free cells is still linear in x
-    // while there is no projection: sum over free cells of (H x)_i / Hs_i plus the passive count.
-    let mut free = vec![1.0; n];
-    for &i in void.iter().chain(&passive) {
-        if let Some(v) = free.get_mut(i) {
-            *v = 0.0;
-        }
-    }
-    let dv_free = if general {
-        let mut d = filter.backward(&free);
-        p.symmetrise(&mut d);
-        d
-    } else {
-        Vec::new()
-    };
-    let n_passive = passive.len() as f64;
-    // The volume multiplier of the last iteration: the next bisection starts around it.
-    let mut lam_prev: Option<f64> = None;
-    let project = |v: f64, beta: f64| -> (f64, f64) {
-        // Smoothed Heaviside about 0.5: value and slope.
-        let eta = 0.5;
-        let norm = (beta * eta).tanh() + (beta * (1.0 - eta)).tanh();
-        // At beta 64 the slope of a cell far from 0.5 rounds to 0, so its x drifts by the move limit; that is
-        // harmless (projected it stays 0 or 1). An exact sech² slope was tried (22 Nov): worse designs.
-        let th = (beta * (v - eta)).tanh();
-        (((beta * eta).tanh() + th) / norm, beta * (1.0 - th * th) / norm)
-    };
-    // The design the cells really hold: projected when beta is on, void and passive cells overridden.
-    let physical = |phys: &[f64], beta: f64| -> Vec<f64> {
+
+    /// The design the cells really hold: projected when beta is on, void and passive cells overridden.
+    fn physical(&self, phys: &[f64], beta: f64) -> Vec<f64> {
         let mut d: Vec<f64> = if beta > 0.0 { phys.iter().map(|v| project(*v, beta).0).collect() } else { phys.to_vec() };
-        for &i in &void {
+        for &i in &self.void {
             if let Some(v) = d.get_mut(i) {
                 *v = 0.0;
             }
         }
-        for &i in &passive {
+        for &i in &self.passive {
             if let Some(v) = d.get_mut(i) {
                 *v = 1.0;
             }
         }
         d
-    };
-    // Printing limit: the layer filter after projection and overrides (void and passive cells are
-    // forced inside its sweep too, so a passive pad carries what grows from it).
-    let am = (p.build != Build::None).then(|| {
-        let mut kind = vec![Kind::Free; n];
-        for &i in &void {
-            if let Some(k) = kind.get_mut(i) {
-                *k = Kind::Void;
-            }
-        }
-        for &i in &passive {
-            if let Some(k) = kind.get_mut(i) {
-                *k = Kind::Passive;
-            }
-        }
-        Overhang::new(p.nx, p.ny, p.build, kind)
-    });
-    // What gets printed: the physical design, then the layer filter when a build direction is set.
-    let printed = |phys: &[f64], beta: f64| -> Vec<f64> {
-        let d = physical(phys, beta);
-        match &am {
+    }
+
+    /// What gets printed: the physical design, then the layer filter when a build direction is set.
+    fn printed(&self, phys: &[f64], beta: f64) -> Vec<f64> {
+        let d = self.physical(phys, beta);
+        match &self.am {
             Some(a) => a.forward(&d),
             None => d,
         }
-    };
-    let mut beta = 0.0;
-    let mut rho: Vec<f64>;
-    for it in 0..p.max_iterations {
-        // With projection on: the penalty ramps 1 -> p.penal over the first third of the iterations (at most 100)
-        // (a convex start that connects a slender design end to end), then beta doubles.
-        let penal_ramp = (p.max_iterations / 3).clamp(10, 100);
-        let penal = if p.beta_final > 0.0 { (1.0 + (p.penal - 1.0) * it as f64 / penal_ramp as f64).min(p.penal) } else { p.penal };
-        beta = if p.beta_final > 0.0 && it >= penal_ramp { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) } else { 0.0 };
+    }
+
+    /// Compliance and gradients of the design whose filtered field is `phys`, at penalty `penal` and
+    /// projection sharpness `beta` (0 = off). `start` warm-starts the solve.
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate(&self, p: &Problem, phys: &[f64], penal: f64, beta: f64, start: Option<Vec<f64>>, clock: &dyn Fn() -> f64, phases: &mut Phases) -> Evaluation {
+        let n = p.nx * p.ny;
+        let (filter, void, passive, am, ke) = (&self.filter, &self.void, &self.passive, &self.am, &self.ke);
+        let mut rho: Vec<f64>;
+        let sharp = beta > 0.0 || self.general || am.is_some();
         let (mut drho, dv_it): (Vec<f64>, Vec<f64>);
-        let sharp = beta > 0.0 || general || am.is_some();
         if beta > 0.0 {
             let pr: Vec<(f64, f64)> = phys.iter().map(|v| project(*v, beta)).collect();
             rho = pr.iter().map(|a| a.0).collect();
             drho = pr.iter().map(|a| a.1).collect();
         } else {
-            rho = phys.clone();
+            rho = phys.to_vec();
             drho = vec![1.0; n];
         }
-        for &i in &void {
+        for &i in void {
             if let Some(v) = rho.get_mut(i) {
                 *v = 0.0;
             }
@@ -711,7 +698,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
                 *v = 0.0;
             }
         }
-        for &i in &passive {
+        for &i in passive {
             if let Some(v) = rho.get_mut(i) {
                 *v = 1.0;
             }
@@ -720,11 +707,11 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
             }
         }
         // the printed density: the design after the layer filter (the same cells without a build direction)
-        let printed_rho: Vec<f64> = match &am {
+        let printed_rho: Vec<f64> = match am {
             Some(a) => a.forward(&rho),
             None => Vec::new(),
         };
-        dv_it = if let Some(a) = &am {
+        dv_it = if let Some(a) = am {
             // volume sensitivity through the layer filter: its adjoint applied to ones
             let through = a.backward(&rho, &printed_rho, &vec![1.0; n]);
             let mut d = filter.backward(&through.iter().zip(&drho).map(|(g, r)| g * r).collect::<Vec<f64>>());
@@ -741,12 +728,12 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         let mut modulus: Vec<f64> = stiff.iter().map(|d| EMIN + d.powf(penal) * (E0 - EMIN)).collect();
         // A large void area at 1e-9 makes the solve very ill-conditioned (minutes per design);
         // a stiffer void, still a million times softer than the part, solves in a few steps.
-        for &i in &void {
+        for &i in void {
             if let Some(m) = modulus.get_mut(i) {
                 *m = 1e-6;
             }
         }
-        let a = analyse_timed(p, &modulus, u.take(), clock);
+        let a = analyse_timed(p, &modulus, start, clock);
         phases.setup_s += a.setup_s;
         phases.solve_s += a.solve_s;
         let ts = clock();
@@ -771,7 +758,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
                 e += 1;
             }
         }
-        if let Some(a) = &am {
+        if let Some(a) = am {
             dc = a.backward(&rho, &printed_rho, &dc).iter().zip(&drho).map(|(g, r)| g * r).collect();
         }
         let tu = clock();
@@ -779,6 +766,64 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         let mut dc = filter.backward(&dc);
         // symmetric sensitivities and volume weights give a symmetric update of a symmetric design
         p.symmetrise(&mut dc);
+        Evaluation { analysis: a, dc, dv: dv_it }
+    }
+}
+
+/// [`optimise`] with a clock (seconds) for the phase split in `Outcome::phases`.
+pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize, &Iteration) -> bool) -> Outcome {
+    let mut phases = Phases::default();
+    let n = p.nx * p.ny;
+    let pipe = Pipeline::new(p);
+    let (filter, passive, void, am, general) = (&pipe.filter, &pipe.passive, &pipe.void, &pipe.am, pipe.general);
+    let n_active = n - void.len();
+    let mut x = vec![p.volfrac; n];
+    for &i in void {
+        if let Some(v) = x.get_mut(i) {
+            *v = 0.0;
+        }
+    }
+    for &i in passive {
+        if let Some(v) = x.get_mut(i) {
+            *v = 1.0;
+        }
+    }
+    let mut phys = filter.forward(&x);
+    let mut u: Option<Vec<f64>> = None;
+    let mut history = Vec::new();
+    let mut converged = false;
+    let mut cancelled = false;
+    let mut dv = filter.backward(&vec![1.0; n]);
+    p.symmetrise(&mut dv);
+    // With void or passive cells the filtered volume of the free cells is still linear in x
+    // while there is no projection: sum over free cells of (H x)_i / Hs_i plus the passive count.
+    let mut free = vec![1.0; n];
+    for &i in void.iter().chain(passive) {
+        if let Some(v) = free.get_mut(i) {
+            *v = 0.0;
+        }
+    }
+    let dv_free = if general {
+        let mut d = filter.backward(&free);
+        p.symmetrise(&mut d);
+        d
+    } else {
+        Vec::new()
+    };
+    let n_passive = passive.len() as f64;
+    // The volume multiplier of the last iteration: the next bisection starts around it.
+    let mut lam_prev: Option<f64> = None;
+    let printed = |phys: &[f64], beta: f64| pipe.printed(phys, beta);
+    let mut beta = 0.0;
+    for it in 0..p.max_iterations {
+        // With projection on: the penalty ramps 1 -> p.penal over the first third of the iterations (at most 100)
+        // (a convex start that connects a slender design end to end), then beta doubles.
+        let penal_ramp = (p.max_iterations / 3).clamp(10, 100);
+        let penal = if p.beta_final > 0.0 { (1.0 + (p.penal - 1.0) * it as f64 / penal_ramp as f64).min(p.penal) } else { p.penal };
+        beta = if p.beta_final > 0.0 && it >= penal_ramp { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) } else { 0.0 };
+        let sharp = beta > 0.0 || general || am.is_some();
+        let Evaluation { analysis: a, dc, dv: dv_it } = pipe.evaluate(p, &phys, penal, beta, u.take(), clock, &mut phases);
+        let tu = clock();
         // Optimality criteria with bisection on the volume multiplier.
         let mv = 0.2;
         let target = p.volfrac * n_active as f64;
@@ -793,12 +838,12 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
                     *slot = if v.is_finite() { v } else { xi };
                 }
             }
-            for &i in &void {
+            for &i in void {
                 if let Some(slot) = xnew.get_mut(i) {
                     *slot = 0.0;
                 }
             }
-            for &i in &passive {
+            for &i in passive {
                 if let Some(slot) = xnew.get_mut(i) {
                     *slot = 1.0;
                 }
@@ -1090,6 +1135,51 @@ mod tests {
             let ladder = &steps[1..];
             let (lo, hi) = (ladder.iter().min().unwrap(), ladder.iter().max().unwrap());
             assert!(*hi as f64 <= 1.5 * *lo as f64, "holes {holes}: steps {steps:?}");
+        }
+    }
+
+    /// Compliance, printed volume and their gradients with respect to x, through the optimiser's own
+    /// pipeline (filter, projection, layer filter, solve, adjoint).
+    fn evaluate_at(p: &Problem, x: &[f64], penal: f64, beta: f64) -> (f64, f64, Vec<f64>, Vec<f64>) {
+        let pipe = Pipeline::new(p);
+        let phys = pipe.filter.forward(x);
+        let ev = pipe.evaluate(p, &phys, penal, beta, None, &|| 0.0, &mut Phases::default());
+        let volume = pipe.printed(&phys, beta).iter().sum::<f64>();
+        (ev.analysis.compliance, volume, ev.dc, ev.dv)
+    }
+
+    /// Gradient audit: the compliance gradient (and the volume gradient where the optimiser does not use
+    /// the linear shortcut) against central finite differences through the same pipeline, on a grey
+    /// design, for the plain density filter, with projection, and through the layer filter of a build
+    /// direction. Cells are picked across the grid, near the support and the load too. Bound-aware: the
+    /// design stays inside 0.2..0.8, so a step of 1e-5 never crosses 0 or 1.
+    /// Not proven here: the gradient at x = 0 or 1, the void-cell modulus override (not differentiable
+    /// on purpose), or that OC's move limits use it well.
+    #[test]
+    fn the_gradient_matches_finite_differences() {
+        let (nx, ny) = (24, 12);
+        let x0: Vec<f64> = (0..nx * ny).map(|i| 0.5 + 0.3 * ((i * 7919 % 101) as f64 / 100.0 - 0.5)).collect();
+        let cells = [0, ny / 2, 5 * ny + 3, 11 * ny + 6, 17 * ny + 1, (nx - 1) * ny + ny / 2, (nx - 2) * ny + 2];
+        for (name, beta, build) in [("plain", 0.0, Build::None), ("projected", 4.0, Build::None), ("build up", 0.0, Build::Up), ("build left", 2.0, Build::Left)] {
+            let p = Problem { cg_tol: 1e-13, cg_max: 20_000, build, ..beam(nx, ny) };
+            let (_, _, dc, dv) = evaluate_at(&p, &x0, 3.0, beta);
+            let scale = dc.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            for &e in &cells {
+                let h = 1e-5;
+                let at = |d: f64| {
+                    let mut x = x0.clone();
+                    x[e] += d;
+                    evaluate_at(&p, &x, 3.0, beta)
+                };
+                let (cp, vp, _, _) = at(h);
+                let (cm, vm, _, _) = at(-h);
+                let fd = (cp - cm) / (2.0 * h);
+                assert!((fd - dc[e]).abs() <= 1e-4 * dc[e].abs() + 1e-6 * scale, "{name}: cell {e}: adjoint {:.6e}, finite difference {fd:.6e}", dc[e]);
+                if !dv.is_empty() {
+                    let fdv = (vp - vm) / (2.0 * h);
+                    assert!((fdv - dv[e]).abs() <= 1e-5 * dv[e].abs().max(1e-3), "{name}: cell {e}: volume gradient {:.6e}, finite difference {fdv:.6e}", dv[e]);
+                }
+            }
         }
     }
 

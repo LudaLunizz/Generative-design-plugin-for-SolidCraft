@@ -1,0 +1,1 @@
+{"entry":"stress-check","description":"The aluminium cantilever checked again at half the resolution: displacement and peak settle within 2 % and 5 %.","design":"bar-6061.sc","params":{"fixed":"-x","load":"+x","force_y":-100,"resolution":120,"picture":false,"verify":true},"expect":{"reply":{"result":{"verification":{"status":"converged"}}},"model":{"body_count":1}}}

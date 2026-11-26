@@ -115,6 +115,13 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
   of one thickness (it warns when the outline changes through the thickness or the part is
   thick); peaks at sharp inside corners grow with finer grids (it warns; round the corner, or
   judge by the 99th percentile it also reports). A design check, not a certified analysis.
+- `verify` (off by default) solves the same case again at half the resolution. The reply's
+  `verification` says `converged` only when the largest displacement moves at most 2 % and the peak
+  stress at most 5 % between the two; otherwise `unverifiable`, with the reason, and the verdict is
+  "Not checked" (no pass, no fail). It costs about a quarter of the first solve. Example: the
+  cantilever above, clamped along a whole edge, settles at 120 cells but not at 400, because the
+  clamped corners are a stress singularity (peak 118.6, 125.5, 138.1 MPa at 120, 240, 400 cells,
+  while the displacement settles within 0.1 %).
 
 ### Plate optimiser
 
