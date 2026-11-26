@@ -11,7 +11,7 @@ plugin does and how to install it; this file is the setup and the exact commands
 | `materials/library.json` | the material library; `plugin.json` is generated from it |
 | `tests/` | `manifest.rs` (the manifest and its dialog fields) and `cli-test.sh` (end to end in an installed SolidCraft) |
 | `plugin-tests/` | the shipped test cases (`solidcraft-cli plugin test` in the app); `cargo test` also runs each one on a fake host (replies, refusals, same geometry twice; body counts and volumes only in the app). A new entry needs a case here |
-| `tools/gen_manifest.py` | writes `plugin.json` from the library, and the version + material count in the README header |
+| `tools/gen_manifest.py` | writes `plugin.json` from the library, `src/schema.rs` (the same field ranges and choices, which the engine checks against; never edit it by hand) and the version + material count in the README header |
 
 You need Rust (stable, 1.85 or newer), the `wasm32-unknown-unknown` target and
 `wasm-tools`:

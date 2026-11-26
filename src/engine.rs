@@ -76,11 +76,69 @@ fn truncate(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-fn check_safety_factor<E>(sf: f64) -> Result<f64, Failure<E>> {
-    if sf.is_finite() && (1.0..=10.0).contains(&sf) {
-        Ok(sf)
+// ---------------------------------------------------------------------------------------------
+// Field checks from src/schema.rs (generated with plugin.json, so the engine accepts exactly the
+// ranges and choices the dialog offers)
+
+fn schema_kind<E>(entry: &str, name: &str) -> Result<crate::schema::Kind, Failure<E>> {
+    crate::schema::FIELDS
+        .iter()
+        .find(|f| f.entry == entry && f.name == name)
+        .map(|f| f.kind)
+        .ok_or_else(|| Failure::Internal(format!("{entry}.{name} is not in plugin.json")))
+}
+
+/// The declared range of a number or integer field.
+fn bounds<E>(entry: &str, name: &str) -> Result<(f64, f64), Failure<E>> {
+    match schema_kind(entry, name)? {
+        crate::schema::Kind::Number { min, max } => Ok((min, max)),
+        crate::schema::Kind::Integer { min, max } => Ok((min as f64, max as f64)),
+        other => Err(Failure::Internal(format!("{entry}.{name} is {other:?}, not a number"))),
+    }
+}
+
+/// A number field within its declared range.
+fn number<E>(entry: &str, name: &str, v: f64) -> Result<f64, Failure<E>> {
+    let (lo, hi) = bounds(entry, name)?;
+    number_within(name, v, lo, hi)
+}
+
+/// A number field within `lo..=hi`, for an entry that narrows or (for the native tools) widens the
+/// declared range.
+fn number_within<E>(name: &str, v: f64, lo: f64, hi: f64) -> Result<f64, Failure<E>> {
+    if v.is_finite() && (lo..=hi).contains(&v) {
+        Ok(v)
     } else {
-        Err(Failure::input("safety_factor", "expected a number from 1 to 10"))
+        Err(Failure::input(name, format!("expected {lo} to {hi}")))
+    }
+}
+
+/// A whole-number field within its declared range, or `lo..=hi` when given.
+fn integer<E>(entry: &str, name: &str, v: usize, within: Option<(usize, usize)>) -> Result<usize, Failure<E>> {
+    let (lo, hi) = match within {
+        Some(r) => r,
+        None => {
+            let (lo, hi) = bounds(entry, name)?;
+            (lo as usize, hi as usize)
+        }
+    };
+    if (lo..=hi).contains(&v) { Ok(v) } else { Err(Failure::input(name, format!("expected {lo} to {hi}"))) }
+}
+
+/// A choice field: one of its declared words.
+fn choice<E>(entry: &str, name: &str, v: &str) -> Result<&'static str, Failure<E>> {
+    let crate::schema::Kind::Choice(words) = schema_kind(entry, name)? else {
+        return Err(Failure::Internal(format!("{entry}.{name} is not a choice")));
+    };
+    words.iter().copied().find(|w| *w == v).ok_or_else(|| Failure::input(name, format!("expected {}", one_of(words))))
+}
+
+/// "a, b or c"
+fn one_of(words: &[&str]) -> String {
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_string(),
+        None => String::new(),
     }
 }
 
@@ -123,29 +181,17 @@ fn round(v: f64, digits: i32) -> f64 {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct MaterialsParams {
-    family: FamilyFilter,
+    family: Option<String>,
     safety_factor: Option<f64>,
 }
 
-#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum FamilyFilter {
-    #[default]
-    Any,
-    Metal,
-    Polymer,
-}
-
 fn materials<E>(library: &Library, p: MaterialsParams) -> Result<Value, Failure<E>> {
-    let sf = check_safety_factor(p.safety_factor.unwrap_or(2.0))?;
+    let sf = number("materials", "safety_factor", p.safety_factor.unwrap_or(2.0))?;
+    let family = choice("materials", "family", p.family.as_deref().unwrap_or("any"))?;
     let rows: Vec<Value> = library
         .materials
         .iter()
-        .filter(|m| match p.family {
-            FamilyFilter::Any => true,
-            FamilyFilter::Metal => m.family.as_str() == "metal",
-            FamilyFilter::Polymer => m.family.as_str() == "polymer",
-        })
+        .filter(|m| family == "any" || m.family.as_str() == family)
         .map(|m| material_row(library, m, sf))
         .collect();
     Ok(json!({ "safety_factor": sf, "count": rows.len(), "materials": rows }))
@@ -317,7 +363,7 @@ fn default_sf() -> f64 {
 
 fn material_report<H: Host>(host: &mut H, library: &Library, mut p: ReportParams) -> Result<Value, Failure<H::Error>> {
     p.bodies = merge_body(std::mem::take(&mut p.bodies), &p.body)?;
-    let sf = check_safety_factor(p.safety_factor)?;
+    let sf = number("material-report", "safety_factor", p.safety_factor)?;
     check_bodies(&p.bodies)?;
     let args = if p.bodies.is_empty() { json!({}) } else { json!({ "bodies": p.bodies }) };
     let measured = host.run("inspect.measure", &args)?;
@@ -407,16 +453,15 @@ impl Default for BenchParams {
 impl BenchParams {
     pub fn problem<E>(&self) -> Result<crate::topo2d::Problem, Failure<E>> {
         use crate::topo2d::{LoadCase, Problem, Solver};
-        let solver = match self.solver.as_str() {
-            "multigrid" => Solver::Multigrid,
-            "jacobi" => Solver::Jacobi,
-            _ => return Err(Failure::input("solver", "expected multigrid or jacobi")),
-        };
-        let load = match self.load.as_str() {
-            "cantilever" => LoadCase::Cantilever,
-            "mbb" => LoadCase::Mbb,
-            _ => return Err(Failure::input("load", "expected cantilever or mbb")),
-        };
+        const E: &str = "solver-benchmark";
+        let solver = if choice(E, "solver", &self.solver)? == "jacobi" { Solver::Jacobi } else { Solver::Multigrid };
+        let load = if choice(E, "load", &self.load)? == "mbb" { LoadCase::Mbb } else { LoadCase::Cantilever };
+        for (field, v) in [("nx", self.nx), ("ny", self.ny), ("iterations", self.iterations), ("cg_max", self.cg_max)] {
+            integer(E, field, v, None)?;
+        }
+        for (field, v) in [("volfrac", self.volfrac), ("rmin", self.rmin), ("cg_tol", self.cg_tol)] {
+            number(E, field, v)?;
+        }
         let p = Problem {
             nx: self.nx,
             ny: self.ny,
@@ -495,6 +540,9 @@ fn solver_benchmark<H: Host>(host: &mut H, b: BenchParams) -> Result<Value, Fail
     if cells.saturating_mul(p.max_iterations) > max_work {
         return Err(Failure::input("iterations", format!("nx x ny x iterations is at most {max_work} with this solver (more runs out of fuel in SolidCraft)")));
     }
+    if host.cancelled() {
+        return Err(Failure::Cancelled);
+    }
     let total = p.max_iterations;
     let out = crate::topo2d::optimise(&p, |it, i| {
         host.progress((it + 1) as f32 / total as f32, &format!("Iteration {} of {total}, compliance {:.3}", it + 1, i.compliance));
@@ -545,26 +593,21 @@ impl Default for StressParams {
 
 fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Result<Value, Failure<H::Error>> {
     use crate::stress2d::{Face, FaceGeom, Input, PlaneChoice, check};
-    let sf = check_safety_factor(p.safety_factor)?;
-    if !(10..=400).contains(&p.resolution) {
-        return Err(Failure::input("resolution", "expected 10 to 400 cells"));
-    }
-    let plane = match p.plane.as_str() {
-        "auto" => PlaneChoice::Auto,
+    const E: &str = "stress-check";
+    let sf = number(E, "safety_factor", p.safety_factor)?;
+    integer(E, "resolution", p.resolution, None)?;
+    let plane = match choice(E, "plane", &p.plane)? {
         "xy" => PlaneChoice::Xy,
         "xz" => PlaneChoice::Xz,
         "yz" => PlaneChoice::Yz,
-        _ => return Err(Failure::input("plane", "expected auto, xy, xz or yz")),
+        _ => PlaneChoice::Auto,
     };
     for (field, value) in [("fixed", &p.fixed), ("load", &p.load)] {
         if value.trim().is_empty() || value.chars().count() > 2048 || value.chars().any(char::is_control) {
             return Err(Failure::input(field, "name a face (e.g. F1:-x), its number, or a side such as -x; several with commas"));
         }
     }
-    let force = [p.force_x, p.force_y, p.force_z];
-    if force.iter().any(|f| !f.is_finite() || f.abs() > 1e9) {
-        return Err(Failure::input("force", "expected numbers up to 1e9 N"));
-    }
+    let force = [number(E, "force_x", p.force_x)?, number(E, "force_y", p.force_y)?, number(E, "force_z", p.force_z)?];
     if p.body.chars().count() > 256 || p.body.chars().any(char::is_control) {
         return Err(Failure::input("body", "at most 256 printable characters"));
     }
@@ -848,14 +891,6 @@ impl Default for PlateParams {
     }
 }
 
-fn in_range<E>(field: &str, v: f64, lo: f64, hi: f64) -> Result<f64, Failure<E>> {
-    if v.is_finite() && (lo..=hi).contains(&v) {
-        Ok(v)
-    } else {
-        Err(Failure::input(field, format!("expected {lo} to {hi}")))
-    }
-}
-
 const MAX_SETUP_ITEMS: usize = 64;
 
 /// Reads the `setup` text of a custom plate onto the grid (`nx` x `ny` cells of `cell` mm). The
@@ -959,40 +994,37 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     use crate::outline::{Mask, Piece, Shape, smooth_outlines};
     use crate::topo2d::{LoadCase, Problem, analyse, optimise};
 
-    let width = in_range("width_mm", p.width_mm, 1.0, 10_000.0)?;
-    let height = in_range("height_mm", p.height_mm, 1.0, 10_000.0)?;
-    let thickness = in_range("thickness_mm", p.thickness_mm, 0.1, 1_000.0)?;
-    let force = in_range("force_n", p.force_n, 0.001, 1e9)?;
-    let share = in_range("volume_share", p.volume_share, 0.1, 0.9)?;
-    let radius = in_range("filter_radius", p.filter_radius, 1.0, limits.max_filter)?;
-    let round_mm = in_range("round_mm", p.round_mm, 0.0, 10_000.0)?;
-    let needed_sf = in_range("safety_factor", p.safety_factor, 1.0, 10.0)?;
-    let (mirror_x, mirror_y) = match p.symmetry.as_str() {
-        "none" => (false, false),
+    const E: &str = "optimise-plate";
+    let width = number(E, "width_mm", p.width_mm)?;
+    let height = number(E, "height_mm", p.height_mm)?;
+    let thickness = number(E, "thickness_mm", p.thickness_mm)?;
+    let force = number(E, "force_n", p.force_n)?;
+    let share = number(E, "volume_share", p.volume_share)?;
+    // the native refine pass widens the plugin's limits (plugin.json's maxima are PlateLimits::PLUGIN's)
+    let radius = number_within("filter_radius", p.filter_radius, bounds(E, "filter_radius")?.0, limits.max_filter)?;
+    let round_mm = number(E, "round_mm", p.round_mm)?;
+    let needed_sf = number(E, "safety_factor", p.safety_factor)?;
+    let (mirror_x, mirror_y) = match choice(E, "symmetry", &p.symmetry)? {
         "left-right" => (true, false),
         "top-bottom" => (false, true),
         "both" => (true, true),
-        _ => return Err(Failure::input("symmetry", "expected none, left-right, top-bottom or both")),
+        _ => (false, false),
     };
-    let build = crate::overhang::Build::parse(&p.build_direction).ok_or_else(|| Failure::input("build_direction", "expected none, up, down, left or right"))?;
+    let build = crate::overhang::Build::parse(choice(E, "build_direction", &p.build_direction)?)
+        .ok_or_else(|| Failure::Internal(format!("build direction {:?} is in plugin.json but not known", p.build_direction)))?;
     if (build.along_y() && mirror_y) || (build.along_x() && mirror_x) {
         return Err(Failure::input("build_direction", "a mirror plane across the build direction cannot be printed: pick another symmetry, or a build direction along the mirror plane"));
     }
-    if !(20..=limits.max_across).contains(&p.cells) {
-        return Err(Failure::input("cells", format!("expected 20 to {}", limits.max_across)));
-    }
-    if !(10..=limits.max_iterations).contains(&p.iterations) {
-        return Err(Failure::input("iterations", format!("expected 10 to {}", limits.max_iterations)));
-    }
+    integer(E, "cells", p.cells, Some((bounds(E, "cells")?.0 as usize, limits.max_across)))?;
+    integer(E, "iterations", p.iterations, Some((bounds(E, "iterations")?.0 as usize, limits.max_iterations)))?;
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(Failure::input("name", "1 to 64 printable characters"));
     }
-    let load = match p.load_case.as_str() {
-        "cantilever" => LoadCase::Cantilever,
+    let load = match choice(E, "load_case", &p.load_case)? {
         "mbb" => LoadCase::Mbb,
         "custom" => LoadCase::Custom,
-        _ => return Err(Failure::input("load_case", "expected cantilever, mbb or custom")),
+        _ => LoadCase::Cantilever,
     };
     if load != LoadCase::Custom && !p.setup.trim().is_empty() {
         return Err(Failure::input("setup", "only read with load_case custom"));
@@ -1376,12 +1408,30 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(Failure::input("name", "1 to 64 printable characters"));
     }
-    let down = in_range("force_down_n", p.force_down_n, 0.0, 1e6)?;
-    let side = in_range("force_side_n", p.force_side_n, 0.0, 1e6)?;
-    let knock = in_range("knock", p.knock, 1.0, 10.0)?;
-    let sf = check_safety_factor(p.safety_factor)?;
-    let hole = in_range("hole_mm", p.hole_mm, 0.5, 50.0)?;
-    let sink = in_range("sink_mm", p.sink_mm, hole, 100.0)?;
+    const E: &str = "bar-bracket";
+    for (field, v) in [("reach_mm", p.reach_mm), ("plate_width_mm", p.plate_width_mm), ("plate_height_mm", p.plate_height_mm), ("plate_thickness_mm", p.plate_thickness_mm), ("pad_mm", p.pad_mm), ("min_diameter_mm", p.min_diameter_mm)] {
+        number(E, field, v)?;
+    }
+    integer(E, "grid", p.grid, None)?;
+    integer(E, "layers", p.layers, None)?;
+    // rules across fields (truss::check holds the same as a net under the native callers)
+    let plate_side = p.plate_width_mm.min(p.plate_height_mm);
+    if p.pad_mm > plate_side {
+        return Err(Failure::input("pad_mm", format!("the {} mm pad is larger than the plate's {plate_side} mm side: a smaller pad_mm or a larger plate", p.pad_mm)));
+    }
+    let gap = p.reach_mm - p.pad_mm - p.plate_thickness_mm;
+    if gap < 10.0 {
+        return Err(Failure::input("reach_mm", format!("{gap} mm between plate and pad, at least 10 needed: a longer reach_mm, or a smaller pad_mm or plate_thickness_mm")));
+    }
+    let down = number(E, "force_down_n", p.force_down_n)?;
+    let side = number(E, "force_side_n", p.force_side_n)?;
+    let knock = number(E, "knock", p.knock)?;
+    let sf = number(E, "safety_factor", p.safety_factor)?;
+    let hole = number(E, "hole_mm", p.hole_mm)?;
+    let sink = number(E, "sink_mm", p.sink_mm)?;
+    if sink < hole {
+        return Err(Failure::input("sink_mm", format!("the countersink ({sink} mm) is narrower than the hole ({hole} mm): make sink_mm at least hole_mm")));
+    }
     // a 90 degree countersink is (sink - hole) / 2 deep: deeper than the plate, the head cannot sit flush
     let sink_depth = 0.5 * (sink - hole);
     if p.plate_thickness_mm.is_finite() && sink_depth >= p.plate_thickness_mm {
@@ -1408,10 +1458,10 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     };
     let strength = st.yield_mpa.or(st.tensile_mpa).ok_or_else(|| Failure::Internal(format!("{} has no strength", material.id)))?;
     let mut warnings: Vec<String> = Vec::new();
-    let layers = match p.print.as_str() {
+    let layers = match choice(E, "print", &p.print)? {
         "none" => None,
-        "x" | "y" | "z" => {
-            let axis = match p.print.as_str() { "x" => 0, "y" => 1, _ => 2 };
+        print => {
+            let axis = match print { "x" => 0, "y" => 1, _ => 2 };
             match st.z_tensile_mpa {
                 Some(z) => Some((axis, (strength / z).max(1.0))),
                 // metals, wrought or powder bed: no across-layer value in the library, so no layer check
@@ -1421,7 +1471,6 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
                 }
             }
         }
-        _ => return Err(Failure::input("print", "expected none, x, y or z")),
     };
     let mut cases = Vec::new();
     if side > 0.0 {
@@ -1430,11 +1479,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     } else {
         cases.push(("down".to_string(), [0.0, 0.0, -down * knock]));
     }
-    let gradient_sizing = match p.sizing.as_str() {
-        "gradient" => true,
-        "fsd" => false,
-        _ => return Err(Failure::input("sizing", "gradient or fsd")),
-    };
+    let gradient_sizing = choice(E, "sizing", &p.sizing)? == "gradient";
     let spec = Spec {
         reach: p.reach_mm,
         plate_w: p.plate_width_mm,
@@ -1455,6 +1500,10 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         gradient: gradient_sizing,
     };
     crate::truss::check(&spec).map_err(|reason| Failure::input("params", reason))?;
+    // the design below is the long part: a cancel before it starts takes effect now
+    if host.cancelled() {
+        return Err(Failure::Cancelled);
+    }
     if holes.iter().any(|h| h[0].abs() > 0.5 * spec.plate_w - 0.5 * sink || h[1].abs() > 0.5 * spec.plate_h - 0.5 * sink) {
         return Err(Failure::input("holes", "every hole and its countersink must lie on the plate"));
     }
@@ -2481,6 +2530,92 @@ mod tests {
             }
             Some(other) => panic!("plugin-tests uses design {other}: add a stand-in for it to fake_design"),
         }
+    }
+
+    /// The base parameters and design for trying one field of `entry`: the rest at defaults.
+    fn base_for(entry: &str) -> (Fake, Value) {
+        match entry {
+            "stress-check" => (Fake::with_bodies(&["Bar"]), json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": 40})),
+            "apply-material" => (Fake::with_bodies(&["Bar"]), json!({"material": "steel-s235jr"})),
+            "material-report" => (Fake::with_bodies(&["Bar"]), json!({})),
+            "optimise-plate" => (Fake::default(), json!({"cells": 20, "iterations": 10})),
+            "solver-benchmark" => (Fake::default(), json!({"nx": 20, "ny": 10, "iterations": 1, "picture": false})),
+            _ => (Fake::default(), json!({})),
+        }
+    }
+
+    /// Runs `entry` with `field` = `value`; a cancelling host stops the heavy entries right after their
+    /// checks. Some(reason) when the engine refused the value against the field's own range or choices
+    /// (not a rule that combines it with other fields, such as a plate too thin for its grid).
+    fn refusal_of(entry: &str, field: &str, value: Value) -> Option<String> {
+        any_refusal_of(entry, field, value).filter(|reason| reason.starts_with("expected "))
+    }
+
+    /// Any refusal naming `field`.
+    fn any_refusal_of(entry: &str, field: &str, value: Value) -> Option<String> {
+        let (mut host, mut params) = base_for(entry);
+        params[field] = value;
+        host.cancel = true;
+        match run(&mut host, entry, params) {
+            Err(Failure::Input { field: f, reason }) if f == field => Some(reason),
+            // a generic check deeper in (truss::check, Problem::check) refusing a value the dialog
+            // allows is drift too: report it as a refusal of this field
+            Err(Failure::Input { field: f, reason }) if f == "params" => Some(format!("expected (params) {reason}")),
+            _ => None,
+        }
+    }
+
+    /// The engine enforces every range and choice that plugin.json declares, at exactly the declared
+    /// value: just outside a bound is refused naming the field, the bound itself is not, every listed
+    /// word is accepted and any other word refused. src/schema.rs is generated with plugin.json, so a
+    /// field the engine does not check, or checks against another limit, fails here.
+    #[test]
+    fn the_engine_enforces_every_declared_bound() {
+        use crate::schema::{FIELDS, Kind};
+        let mut tried = 0;
+        for f in FIELDS {
+            let (entry, name) = (f.entry, f.name);
+            match f.kind {
+                Kind::Number { min, max } => {
+                    let step = |v: f64| (v.abs() * 1e-6).max(1e-9);
+                    for (value, refused) in [(min - step(min), true), (min, false), (max, false), (max + step(max), true)] {
+                        let got = refusal_of(entry, name, json!(value));
+                        assert_eq!(got.is_some(), refused, "{entry}.{name} = {value} (declared {min} to {max}): {got:?}");
+                    }
+                }
+                Kind::Integer { min, max } => {
+                    let mut cases = vec![(min, false), (max, false), (max + 1, true)];
+                    if min > 0 {
+                        cases.push((min - 1, true));
+                    }
+                    for (value, refused) in cases {
+                        let got = refusal_of(entry, name, json!(value));
+                        assert_eq!(got.is_some(), refused, "{entry}.{name} = {value} (declared {min} to {max}): {got:?}");
+                    }
+                }
+                Kind::Choice(words) => {
+                    for w in words {
+                        let got = refusal_of(entry, name, json!(w));
+                        assert!(got.is_none(), "{entry}.{name} = {w:?} is declared but refused: {got:?}");
+                    }
+                    assert!(refusal_of(entry, name, json!("no-such-word")).is_some(), "{entry}.{name} accepts any word");
+                }
+                Kind::Material { .. } => {
+                    assert!(any_refusal_of(entry, name, json!("unobtainium")).is_some(), "{entry}.{name} accepts any material");
+                }
+                Kind::Text | Kind::Bool => continue,
+            }
+            tried += 1;
+        }
+        assert!(tried >= 40, "{tried} fields tried");
+    }
+
+    /// The plugin's plate limits are the maxima plugin.json declares (the native refine pass widens them).
+    #[test]
+    fn plate_limits_match_the_manifest() {
+        let max = |name| bounds::<String>("optimise-plate", name).unwrap().1;
+        let l = PlateLimits::PLUGIN;
+        assert_eq!((l.max_across as f64, l.max_iterations as f64, l.max_filter), (max("cells"), max("iterations"), max("filter_radius")));
     }
 
     /// Every shipped case in plugin-tests/ (the ones `solidcraft-cli plugin test` runs in the real app)
