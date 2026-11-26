@@ -18,6 +18,7 @@
 #![allow(clippy::indexing_slicing)]
 
 use crate::stress3d::{CORNERS, Mat24};
+use crate::vcycle::{Levels, largest_eigenvalue, vcycle};
 
 /// What the hierarchy needs to know about the fine system.
 pub struct FineSystem<'a> {
@@ -463,34 +464,6 @@ pub struct Hierarchy3 {
     omega: Vec<f64>,
 }
 
-/// The largest eigenvalue of D^-1 K on the free DOFs, by `steps` power iterations (with a small margin).
-pub(crate) fn largest_eigenvalue(apply: &dyn Fn(&[f64], &mut [f64]), inv: &[f64], fixed: &[bool], steps: usize) -> f64 {
-    let n = fixed.len();
-    let mut seed = 0x2545F4914F6CDD1Du64;
-    let mut v: Vec<f64> = (0..n)
-        .map(|i| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            if fixed[i] { 0.0 } else { (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5 }
-        })
-        .collect();
-    let mut w = vec![0.0f64; n];
-    let mut lambda = 1.0;
-    for _ in 0..steps {
-        let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if norm == 0.0 {
-            return 1.0;
-        }
-        v.iter_mut().for_each(|x| *x /= norm);
-        apply(&v, &mut w);
-        w.iter_mut().zip(inv).for_each(|(x, d)| *x *= d);
-        lambda = w.iter().map(|x| x * x).sum::<f64>().sqrt();
-        std::mem::swap(&mut v, &mut w);
-    }
-    (lambda * 1.05).max(f64::MIN_POSITIVE)
-}
-
 impl Hierarchy3 {
     /// Builds the coarse levels. `Err` when the system is too small to need multigrid or the first
     /// coarse level would not fit in `settings.max_bytes`.
@@ -543,7 +516,7 @@ impl Hierarchy3 {
 
     /// z = M^-1 r: one V-cycle from zero.
     pub fn precondition(&self, ops: &FineOps, r: &[f64]) -> Vec<f64> {
-        self.cycle(0, ops, r)
+        vcycle(&WithFine { h: self, ops }, 0, r)
     }
 
     fn level_n(&self, l: usize) -> &[usize; 3] {
@@ -553,49 +526,45 @@ impl Hierarchy3 {
     fn level_fixed(&self, l: usize) -> &[bool] {
         if l == 0 { &self.fixed } else { &self.levels[l - 1].fixed }
     }
+}
 
-    fn smooth(&self, l: usize, ops: &FineOps, r: &[f64], z: &mut [f64], scratch: &mut [f64], from_zero: bool) {
-        let inv: &[f64] = if l == 0 { ops.inv } else { &self.levels[l - 1].inv };
-        let omega = self.omega.get(l).copied().unwrap_or(0.5);
-        let mut left = self.settings.sweeps;
-        if from_zero && left > 0 {
-            for ((zi, ri), di) in z.iter_mut().zip(r).zip(inv) {
-                *zi = omega * di * ri;
-            }
-            left -= 1;
-        }
-        for _ in 0..left {
-            if l == 0 {
-                (ops.apply)(z, scratch);
-            } else {
-                self.levels[l - 1].apply(z, scratch);
-            }
-            for ((zi, (ri, ki)), di) in z.iter_mut().zip(r.iter().zip(scratch.iter())).zip(inv) {
-                *zi += omega * di * (ri - ki);
-            }
+/// The hierarchy together with the solver's fine operator: level 0 is the fine grid (`ops`), level
+/// `l >= 1` is `levels[l - 1]`, the last of them solved by the dense factor.
+struct WithFine<'a> {
+    h: &'a Hierarchy3,
+    ops: &'a FineOps<'a>,
+}
+
+impl Levels for WithFine<'_> {
+    fn count(&self) -> usize {
+        self.h.levels.len() + 1
+    }
+    fn apply(&self, l: usize, u: &[f64], y: &mut [f64]) {
+        if l == 0 {
+            (self.ops.apply)(u, y);
+        } else {
+            self.h.levels[l - 1].apply(u, y);
         }
     }
-
-    fn cycle(&self, l: usize, ops: &FineOps, r: &[f64]) -> Vec<f64> {
-        if l == self.levels.len() {
-            return self.coarsest.solve(r);
-        }
-        let n = r.len();
-        let mut z = vec![0.0f64; n];
-        let mut scratch = vec![0.0f64; n];
-        self.smooth(l, ops, r, &mut z, &mut scratch, true);
-        if l == 0 {
-            (ops.apply)(&z, &mut scratch);
-        } else {
-            self.levels[l - 1].apply(&z, &mut scratch);
-        }
-        let residual: Vec<f64> = r.iter().zip(&scratch).map(|(a, b)| a - b).collect();
-        let coarse = &self.levels[l];
-        let rc = restrict(self.level_n(l), self.level_fixed(l), &coarse.n, &coarse.fixed, &residual);
-        let zc = self.cycle(l + 1, ops, &rc);
-        prolong_add(self.level_n(l), self.level_fixed(l), &coarse.n, &zc, &mut z);
-        self.smooth(l, ops, r, &mut z, &mut scratch, false);
-        z
+    fn inv_diag(&self, l: usize) -> &[f64] {
+        if l == 0 { self.ops.inv } else { &self.h.levels[l - 1].inv }
+    }
+    fn omega(&self, l: usize) -> f64 {
+        self.h.omega.get(l).copied().unwrap_or(0.5)
+    }
+    fn sweeps(&self) -> usize {
+        self.h.settings.sweeps
+    }
+    fn restrict(&self, l: usize, fine: &[f64]) -> Vec<f64> {
+        let coarse = &self.h.levels[l];
+        restrict(self.h.level_n(l), self.h.level_fixed(l), &coarse.n, &coarse.fixed, fine)
+    }
+    fn prolong_add(&self, l: usize, coarse: &[f64], fine: &mut [f64]) {
+        let c = &self.h.levels[l];
+        prolong_add(self.h.level_n(l), self.h.level_fixed(l), &c.n, coarse, fine);
+    }
+    fn coarsest_solve(&self, r: &[f64]) -> Vec<f64> {
+        self.h.coarsest.solve(r)
     }
 }
 

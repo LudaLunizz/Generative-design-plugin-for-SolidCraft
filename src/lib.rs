@@ -17,6 +17,7 @@ pub mod stress2d;
 pub mod stress3d;
 pub mod topo2d;
 pub mod truss;
+pub mod vcycle;
 
 #[cfg(target_arch = "wasm32")]
 mod component;

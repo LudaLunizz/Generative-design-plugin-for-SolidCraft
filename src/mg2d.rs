@@ -14,6 +14,7 @@
 //! coarsest grid.
 
 use crate::linalg::dot;
+use crate::vcycle::{Levels, largest_eigenvalue, smooth, vcycle};
 
 /// The DOFs of cell (ex, ey) on a grid `ny` cells high.
 #[inline]
@@ -673,7 +674,7 @@ impl Hierarchy {
                 if i == 0 {
                     FINE_DAMPING / l.jacobi_bound(&inv.iter().map(|d| 1.0 / d).collect::<Vec<_>>())
                 } else {
-                    settings.damping / crate::mg3d::largest_eigenvalue(&|u, y| l.apply(u, y), inv, &l.fixed, POWER_STEPS)
+                    settings.damping / largest_eigenvalue(&|u, y| l.apply(u, y), inv, &l.fixed, POWER_STEPS)
                 }
             })
             .collect();
@@ -730,12 +731,12 @@ impl Hierarchy {
     /// The coarsest level's solve (banded Cholesky, or sweeps when that was too big), as the
     /// V-cycle does it: for a GPU V-cycle that keeps only this step on the CPU.
     pub fn coarse_solve(&self, r: &[f64]) -> Vec<f64> {
-        self.vcycle(self.levels.len().saturating_sub(1), r)
+        self.coarsest_solve(r)
     }
 
     /// z = M^-1 r: one V-cycle from zero.
     pub fn precondition(&self, r: &[f64]) -> Vec<f64> {
-        self.vcycle(0, r)
+        vcycle(self, 0, r)
     }
 
     /// y = K u on level `l`, through the SIMD copy of the matrices where there is one.
@@ -748,49 +749,44 @@ impl Hierarchy {
         }
         level.apply(u, y);
     }
+}
 
-    /// `sweeps` damped Jacobi sweeps on z. From a zero start (`from_zero`) the first sweep is just
-    /// omega D^-1 r, so it needs no product with K.
-    fn smooth(&self, l: usize, r: &[f64], z: &mut [f64], sweeps: usize, scratch: &mut [f64], from_zero: bool) {
-        let Some(inv) = self.inv_diag.get(l) else { return };
-        let omega = self.omega(l);
-        let mut left = sweeps;
-        if from_zero && left > 0 {
-            for ((zi, ri), di) in z.iter_mut().zip(r).zip(inv) {
-                *zi = omega * di * ri;
-            }
-            left -= 1;
-        }
-        for _ in 0..left {
-            self.apply_level(l, z, scratch);
-            for ((zi, (ri, ki)), di) in z.iter_mut().zip(r.iter().zip(scratch.iter())).zip(inv) {
-                *zi += omega * di * (ri - ki);
-            }
+impl Levels for Hierarchy {
+    fn count(&self) -> usize {
+        self.levels.len()
+    }
+    fn apply(&self, l: usize, u: &[f64], y: &mut [f64]) {
+        self.apply_level(l, u, y);
+    }
+    fn inv_diag(&self, l: usize) -> &[f64] {
+        self.inv_diag.get(l).map_or(&[], Vec::as_slice)
+    }
+    fn omega(&self, l: usize) -> f64 {
+        Hierarchy::omega(self, l)
+    }
+    fn sweeps(&self) -> usize {
+        self.settings.sweeps
+    }
+    fn restrict(&self, l: usize, fine: &[f64]) -> Vec<f64> {
+        match (self.levels.get(l), self.levels.get(l + 1)) {
+            (Some(level), Some(coarse)) => level.restrict(fine, &coarse.fixed),
+            _ => Vec::new(),
         }
     }
-
-    fn vcycle(&self, l: usize, r: &[f64]) -> Vec<f64> {
-        let n = r.len();
-        let mut z = vec![0.0; n];
-        let mut scratch = vec![0.0; n];
-        if l + 1 >= self.levels.len() {
-            match &self.coarsest {
-                Coarsest::Direct(chol) => return chol.solve(r),
-                Coarsest::Sweeps(s) => {
-                    self.smooth(l, r, &mut z, *s, &mut scratch, true);
-                    return z;
-                }
+    fn prolong_add(&self, l: usize, coarse: &[f64], fine: &mut [f64]) {
+        if let Some(level) = self.levels.get(l) {
+            level.prolong_add(coarse, fine);
+        }
+    }
+    fn coarsest_solve(&self, r: &[f64]) -> Vec<f64> {
+        match &self.coarsest {
+            Coarsest::Direct(chol) => chol.solve(r),
+            Coarsest::Sweeps(sweeps) => {
+                let (mut z, mut scratch) = (vec![0.0; r.len()], vec![0.0; r.len()]);
+                smooth(self, self.levels.len().saturating_sub(1), r, &mut z, *sweeps, &mut scratch, true);
+                z
             }
         }
-        let (Some(level), Some(coarse)) = (self.levels.get(l), self.levels.get(l + 1)) else { return z };
-        self.smooth(l, r, &mut z, self.settings.sweeps, &mut scratch, true);
-        self.apply_level(l, &z, &mut scratch);
-        let residual: Vec<f64> = r.iter().zip(&scratch).map(|(a, b)| a - b).collect();
-        let rc = level.restrict(&residual, &coarse.fixed);
-        let zc = self.vcycle(l + 1, &rc);
-        level.prolong_add(&zc, &mut z);
-        self.smooth(l, r, &mut z, self.settings.sweeps, &mut scratch, false);
-        z
     }
 }
 
