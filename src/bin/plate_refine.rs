@@ -148,8 +148,8 @@ fn main() {
             }
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
-        Err(Failure::Input { field, reason }) => {
-            eprintln!("{field}: {reason}");
+        Err(Failure::Input { field, code, reason, repair }) => {
+            eprintln!("{field}: {}", generative_design_engine::engine::refusal_text(code, &reason, &repair));
             std::process::exit(2);
         }
         Err(Failure::Host(e)) | Err(Failure::Internal(e)) => {

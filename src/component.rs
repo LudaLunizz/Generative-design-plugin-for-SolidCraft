@@ -7,7 +7,7 @@ wit_bindgen::generate!({
     path: "wit",
 });
 
-use crate::engine::{self, Failure, Level};
+use crate::engine::{self, Failure, Level, refusal_text};
 use craft::plugin::types::{CommandFailure, FieldFailure, PluginError};
 use craft::plugin::{commands, control, log};
 use serde_json::Value;
@@ -48,7 +48,7 @@ impl exports::craft::plugin::entry::Guest for Component {
         engine::execute(&mut WitHost, &entry, &params).map_err(|failure| match failure {
             Failure::Host(error) => error,
             Failure::Cancelled => PluginError::Cancelled,
-            Failure::Input { field, reason } => PluginError::InvalidInput(FieldFailure { field, reason }),
+            Failure::Input { field, code, reason, repair } => PluginError::InvalidInput(FieldFailure { field, reason: refusal_text(code, &reason, &repair) }),
             Failure::Internal(reason) => PluginError::CommandFailed(CommandFailure { command: format!("gen-design-engine.{entry}"), reason }),
         })
     }
