@@ -11,6 +11,7 @@
 //!
 //! Everything is bounded by `Problem::check`; nothing here panics on any input that passes it.
 
+use crate::linalg::{Stop, dot, pcg};
 use crate::mg2d::{Cells, Hierarchy, Level, Settings, cell_dofs};
 pub use crate::overhang::Build;
 use crate::overhang::{Kind, Overhang};
@@ -388,64 +389,24 @@ pub enum Solver {
     Gpu,
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-/// Preconditioned conjugate gradients from the start value in `u`. Returns the iterations.
-fn pcg(op: &Level, precondition: &dyn Fn(&[f64]) -> Vec<f64>, f: &[f64], u: &mut [f64], tol: f64, max: usize) -> (usize, bool) {
-    let n = f.len();
-    for (v, fixed) in u.iter_mut().zip(&op.fixed) {
-        if *fixed {
-            *v = 0.0;
-        }
-    }
-    let mut r = vec![0.0; n];
-    op.apply(u, &mut r);
-    for ((ri, fi), fixed) in r.iter_mut().zip(f).zip(&op.fixed) {
-        *ri = if *fixed { 0.0 } else { fi - *ri };
-    }
-    let fnorm = dot(f, f).sqrt().max(f64::MIN_POSITIVE);
-    let mut z = precondition(&r);
-    let mut p = z.clone();
-    let mut rz = dot(&r, &z);
-    let mut q = vec![0.0; n];
-    for it in 0..max {
-        if dot(&r, &r).sqrt() <= tol * fnorm {
-            return (it, true);
-        }
-        op.apply(&p, &mut q);
-        let pq = dot(&p, &q);
-        if !(pq.is_finite() && pq > 0.0) {
-            return (it, false);
-        }
-        let alpha = rz / pq;
-        for ((ui, pi), (ri, qi)) in u.iter_mut().zip(&p).zip(r.iter_mut().zip(&q)) {
-            *ui += alpha * pi;
-            *ri -= alpha * qi;
-        }
-        z = precondition(&r);
-        let rz_new = dot(&r, &z);
-        let beta = rz_new / rz;
-        rz = rz_new;
-        for (pi, zi) in p.iter_mut().zip(&z) {
-            *pi = zi + beta * *pi;
-        }
-    }
-    (max, dot(&r, &r).sqrt() <= tol * fnorm)
-}
-
 /// Static analysis of one design: displacements and compliance (f . u).
 pub struct Analysis {
     pub u: Vec<f64>,
     pub compliance: f64,
     pub cg_iterations: usize,
-    pub converged: bool,
+    /// Why the CG stopped.
+    pub stop: Stop,
     /// Multigrid levels used (1 for Jacobi).
     pub levels: usize,
     /// Seconds spent building the preconditioner and in CG (0 without a clock).
     pub setup_s: f64,
     pub solve_s: f64,
+}
+
+impl Analysis {
+    pub fn converged(&self) -> bool {
+        self.stop == Stop::Converged
+    }
 }
 
 pub fn analyse(p: &Problem, modulus: &[f64], start: Option<Vec<f64>>) -> Analysis {
@@ -492,36 +453,37 @@ pub fn solve(s: &System, start: Option<Vec<f64>>, clock: &dyn Fn() -> f64) -> An
         fine.apply(&g.u, &mut ku);
         let free = |v: &mut dyn Iterator<Item = f64>| v.zip(&s.fixed).filter(|(_, fx)| !**fx).map(|(x, _)| x * x).sum::<f64>().sqrt();
         let residual = free(&mut f.iter().zip(&ku).map(|(a, b)| a - b));
-        let converged = residual <= s.cg_tol * free(&mut f.iter().copied());
+        let stop = if residual <= s.cg_tol * free(&mut f.iter().copied()) { Stop::Converged } else { Stop::IterationLimit };
         let t2 = clock();
         let compliance = dot(f, &g.u);
-        return Analysis { u: g.u, compliance, cg_iterations: g.iterations, converged, levels: g.levels, setup_s: 0.0, solve_s: t2 - t0 };
+        return Analysis { u: g.u, compliance, cg_iterations: g.iterations, stop, levels: g.levels, setup_s: 0.0, solve_s: t2 - t0 };
     }
     let fine = Level { nx: s.nx, ny: s.ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(s.nu)), modulus: s.modulus.to_vec() }, fixed: s.fixed.clone() };
     let mut u = start.filter(|v| v.len() == f.len()).unwrap_or_else(|| vec![0.0; f.len()]);
-    let (cg_iterations, converged, levels, t1) = match p.solver {
+    let (cg, levels, t1) = match p.solver {
         Solver::Jacobi => {
+            let apply = |x: &[f64], y: &mut [f64]| fine.apply(x, y);
             let inv: Vec<f64> = fine.diagonal().iter().map(|d| 1.0 / d).collect();
-            let jacobi = |r: &[f64]| r.iter().zip(&inv).map(|(a, d)| a * d).collect();
+            let jacobi = |r: &[f64], z: &mut [f64]| z.iter_mut().zip(r).zip(&inv).for_each(|((z, a), d)| *z = a * d);
             let t1 = clock();
-            let (it, ok) = pcg(&fine, &jacobi, f, &mut u, p.cg_tol, p.cg_max);
-            (it, ok, 1, t1)
+            (pcg(apply, jacobi, f, &mut u, &s.fixed, p.cg_tol, p.cg_max), 1, t1)
         }
         Solver::Multigrid | Solver::Gpu => {
             let h = Hierarchy::new(fine, settings);
             let t1 = clock();
-            match h.fine() {
-                Some(op) => {
-                    let (it, ok) = pcg(op, &|r: &[f64]| h.precondition(r), f, &mut u, p.cg_tol, p.cg_max);
-                    (it, ok, h.depth(), t1)
-                }
-                None => (0, false, 0, t1),
+            if let Some(op) = h.fine() {
+                let apply = |x: &[f64], y: &mut [f64]| op.apply(x, y);
+                let multigrid = |r: &[f64], z: &mut [f64]| z.copy_from_slice(&h.precondition(r));
+                (pcg(apply, multigrid, f, &mut u, &s.fixed, p.cg_tol, p.cg_max), h.depth(), t1)
+            } else {
+                // nothing to solve on (an empty grid): report it as a breakdown, not a success
+                (crate::linalg::Cg { iterations: 0, stop: Stop::Breakdown, relative_residual: f64::INFINITY }, 0, t1)
             }
         }
     };
     let t2 = clock();
     let compliance = dot(f, &u);
-    Analysis { u, compliance, cg_iterations, converged, levels, setup_s: t1 - t0, solve_s: t2 - t1 }
+    Analysis { u, compliance, cg_iterations: cg.iterations, stop: cg.stop, levels, setup_s: t1 - t0, solve_s: t2 - t1 }
 }
 
 pub struct Iteration {
@@ -529,7 +491,8 @@ pub struct Iteration {
     pub volume: f64,
     pub change: f64,
     pub cg_iterations: usize,
-    pub cg_converged: bool,
+    /// Why this iteration's stiffness solve stopped.
+    pub cg_stop: Stop,
     pub levels: usize,
 }
 
@@ -894,7 +857,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
             volume: printed(&phys, beta).iter().sum::<f64>() / n_active as f64,
             change,
             cg_iterations: a.cg_iterations,
-            cg_converged: a.converged,
+            cg_stop: a.stop,
             levels: a.levels,
         };
         u = Some(a.u);
@@ -1047,7 +1010,7 @@ mod tests {
         let p = beam(100, 10);
         let modulus = vec![1.0; p.nx * p.ny];
         let a = analyse(&p, &modulus, None);
-        assert!(a.converged);
+        assert!(a.converged());
         let (l, h, nu): (f64, f64, f64) = (100.0, 10.0, 0.3);
         let i = h.powi(3) / 12.0;
         let g = 1.0 / (2.0 * (1.0 + nu));
@@ -1070,8 +1033,8 @@ mod tests {
         let jacobi = analyse(&p, &modulus, None);
         p.solver = Solver::Multigrid;
         let mg = analyse(&p, &modulus, None);
-        assert!(mg.converged, "multigrid: {} iterations, not converged", mg.cg_iterations);
-        assert!(jacobi.converged && mg.cg_iterations * 3 < jacobi.cg_iterations, "multigrid {} vs Jacobi {} iterations", mg.cg_iterations, jacobi.cg_iterations);
+        assert!(mg.converged(), "multigrid: {} iterations, not converged", mg.cg_iterations);
+        assert!(jacobi.converged() && mg.cg_iterations * 3 < jacobi.cg_iterations, "multigrid {} vs Jacobi {} iterations", mg.cg_iterations, jacobi.cg_iterations);
         assert!((mg.compliance / jacobi.compliance - 1.0).abs() < 1e-4);
     }
 
@@ -1084,7 +1047,7 @@ mod tests {
         assert!(last < first, "{first} -> {last}");
         let vol = out.history.last().unwrap().volume;
         assert!((vol - 0.5).abs() < 0.01, "volume {vol}");
-        assert!(out.history.iter().all(|i| i.cg_converged));
+        assert!(out.history.iter().all(|i| i.cg_stop == Stop::Converged));
     }
 
     #[test]

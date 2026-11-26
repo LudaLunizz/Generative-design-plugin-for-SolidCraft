@@ -94,8 +94,8 @@ fn run() -> Result<(), String> {
         // The safety factor uses the peak away from the load and support zones (see the doc).
         let found = if c.max_vm_away > 0.0 { strength / c.max_vm_away } else { f64::INFINITY };
         // nothing measured away from the load and supports, or an unconverged solve, is not a pass
-        let passes = c.converged && c.max_vm_away > 0.0 && found >= sf;
-        let why = if !c.converged {
+        let passes = c.converged() && c.max_vm_away > 0.0 && found >= sf;
+        let why = if !c.converged() {
             "  NOT CONVERGED: no verdict"
         } else if c.max_vm_away.is_nan() || c.max_vm_away <= 0.0 {
             "  NO CELL away from the load and supports: no verdict (use a smaller --voxel)"
@@ -114,7 +114,7 @@ fn run() -> Result<(), String> {
             "name": c.name, "peak_von_mises_mpa": c.max_vm, "peak_at_mm": c.max_vm_at, "peak_away_from_load_and_supports_mpa": c.max_vm_away,
             "peak_away_at_mm": c.max_vm_away_at, "p99_von_mises_mpa": c.p99_vm,
             "safety_factor": found, "passes": passes, "max_displacement_mm": c.max_disp, "max_displacement_at_mm": c.max_disp_at,
-            "cg_iterations": c.cg_iterations, "converged": c.converged,
+            "cg_iterations": c.cg_iterations, "converged": c.converged(), "stop": c.stop.name(),
         }));
         if let Some(dir) = &out {
             std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;

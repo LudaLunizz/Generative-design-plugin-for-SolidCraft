@@ -30,14 +30,14 @@ fn main() {
     let t = Instant::now();
     let cpu = topo2d::solve(&System { nx, ny, nu: 0.33, modulus: &modulus, fixed: fixed.clone(), load: &f, solver: Solver::Multigrid, cg_tol: tol, cg_max: 200_000, coarse_budget: 12_000_000 }, None, &|| 0.0);
     let cpu_ms = t.elapsed().as_secs_f64() * 1e3;
-    println!("CPU multigrid PCG: {} steps, {:.0} ms, converged {}", cpu.cg_iterations, cpu_ms, cpu.converged);
+    println!("CPU multigrid PCG: {} steps, {:.0} ms, converged {}", cpu.cg_iterations, cpu_ms, cpu.converged());
     let fine = Level { nx, ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(0.33)), modulus: modulus.clone() }, fixed: fixed.clone() };
     let inv: Vec<f64> = fine.diagonal().iter().map(|d| 1.0 / d).collect();
     // The slow Jacobi comparisons (CPU and GPU) only when asked: JACOBI=1.
     if std::env::var_os("JACOBI").is_some() {
         let t = Instant::now();
         let cpu_j = topo2d::solve(&System { nx, ny, nu: 0.33, modulus: &modulus, fixed: fixed.clone(), load: &f, solver: Solver::Jacobi, cg_tol: tol, cg_max: 200_000, coarse_budget: 0 }, None, &|| 0.0);
-        println!("CPU Jacobi PCG:    {} steps, {:.0} ms, converged {}", cpu_j.cg_iterations, t.elapsed().as_secs_f64() * 1e3, cpu_j.converged);
+        println!("CPU Jacobi PCG:    {} steps, {:.0} ms, converged {}", cpu_j.cg_iterations, t.elapsed().as_secs_f64() * 1e3, cpu_j.converged());
         let gpu = GpuPcg::new(nx, ny, &element_stiffness(0.33), &fixed).unwrap();
         let t = Instant::now();
         let g = gpu.solve(&modulus, &inv, &f, None, tol, 200_000).unwrap();

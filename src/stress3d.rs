@@ -10,6 +10,8 @@
 //! multigrid V-cycle (`mg3d`) on grids big enough to need it, plain Jacobi otherwise.
 //! Stresses are taken at voxel centres (von Mises). Units: mm, N, MPa.
 
+pub use crate::linalg::Stop;
+use crate::linalg::pcg;
 use std::collections::BTreeSet;
 
 pub type P3 = [f64; 3];
@@ -402,12 +404,19 @@ pub struct CaseResult {
     /// Node movements in mm, x y z per node in `Grid::node_index` order (0 where no material).
     pub u: Vec<f64>,
     pub cg_iterations: usize,
-    pub converged: bool,
+    /// Why the CG stopped (the first solve that fell short, when contact needed several).
+    pub stop: Stop,
     /// Contact nodes the surface pushes on at the end, and the solves it took to settle (1 = no contact).
     pub contact_nodes: usize,
     pub contact_rounds: usize,
     /// Per cell: left out of the "away" peak (near the load, the supports and where the wall pushes).
     pub near: Vec<bool>,
+}
+
+impl CaseResult {
+    pub fn converged(&self) -> bool {
+        self.stop == Stop::Converged
+    }
 }
 
 /// Von Mises stress of (sx, sy, sz, txy, tyz, tzx).
@@ -753,7 +762,7 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
         // a node at the edge of the pressed area can flip back and forth; after two switches it stays pressed
         // (it carries next to nothing either way)
         let mut switches = vec![0u8; contact_dofs.len()];
-        let (mut it, mut ok, mut rounds) = (0, true, 0);
+        let (mut it, mut stop, mut rounds) = (0, Stop::Converged, 0);
         let fnorm = f.iter().map(|v| v * v).sum::<f64>().sqrt();
         // settle on loose solves (each warm-starts the next), then one solve at the full tolerance
         let mut settled = contact_dofs.is_empty();
@@ -773,18 +782,22 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
                 built = Some(build(&held, &mut warnings, &mut progress));
             }
             let Some((_, inv, hierarchy)) = built.as_ref() else { unreachable!() };
-            let apply = |x: &[f64], y: &mut [f64]| apply_with(&held, x, y);
+            // a reference, so the preconditioner can use the operator while the CG holds it too
+            let apply = &|x: &[f64], y: &mut [f64]| apply_with(&held, x, y);
             let precondition = |r: &[f64], z: &mut [f64]| match hierarchy {
-                Some(h) => z.copy_from_slice(&h.precondition(&crate::mg3d::FineOps { apply: &apply, inv }, r)),
+                Some(h) => z.copy_from_slice(&h.precondition(&crate::mg3d::FineOps { apply, inv }, r)),
                 None => {
                     for ((zi, ri), di) in z.iter_mut().zip(r).zip(inv) {
                         *zi = ri * di;
                     }
                 }
             };
-            let (i, o) = pcg(&apply, &precondition, &f, &mut u, tol, s.cg_max);
-            it += i;
-            ok &= o;
+            let cg = pcg(apply, precondition, &f, &mut u, &[], tol, s.cg_max);
+            it += cg.iterations;
+            // the first solve that fell short names the case's stop
+            if stop == Stop::Converged {
+                stop = cg.stop;
+            }
             if settled {
                 break;
             }
@@ -876,8 +889,8 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
                 }
             }
         }
-        if !ok {
-            warnings.push(format!("{}: the solver stopped before full convergence", case.name));
+        if stop != Stop::Converged {
+            warnings.push(format!("{}: the solver stopped before full convergence ({})", case.name, stop.name()));
         }
         results.push(CaseResult {
             name: case.name.clone(),
@@ -892,7 +905,7 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
             max_disp_at: grid.node_pos(max_n),
             u,
             cg_iterations: it,
-            converged: ok,
+            stop,
             contact_nodes,
             contact_rounds: rounds,
             near: near_case,
@@ -920,44 +933,6 @@ fn solve3(a: &[[f64; 3]; 3], b: &P3) -> Option<P3> {
     Some([col(0) / det, col(1) / det, col(2) / det])
 }
 
-fn pcg(apply: &dyn Fn(&[f64], &mut [f64]), precondition: &dyn Fn(&[f64], &mut [f64]), f: &[f64], u: &mut [f64], tol: f64, max: usize) -> (usize, bool) {
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
-    let n = f.len();
-    let mut r = vec![0.0; n];
-    apply(u, &mut r);
-    for (ri, fi) in r.iter_mut().zip(f) {
-        *ri = fi - *ri;
-    }
-    let fnorm = dot(f, f).sqrt().max(f64::MIN_POSITIVE);
-    let mut z = vec![0.0; n];
-    precondition(&r, &mut z);
-    let mut p = z.clone();
-    let mut rz = dot(&r, &z);
-    let mut q = vec![0.0; n];
-    for it in 0..max {
-        if dot(&r, &r).sqrt() <= tol * fnorm {
-            return (it, true);
-        }
-        apply(&p, &mut q);
-        let pq = dot(&p, &q);
-        if !(pq.is_finite() && pq > 0.0) {
-            return (it, false);
-        }
-        let alpha = rz / pq;
-        for ((ui, pi), (ri, qi)) in u.iter_mut().zip(&p).zip(r.iter_mut().zip(&q)) {
-            *ui += alpha * pi;
-            *ri -= alpha * qi;
-        }
-        precondition(&r, &mut z);
-        let rz_new = dot(&r, &z);
-        let beta = rz_new / rz;
-        rz = rz_new;
-        for (pi, zi) in p.iter_mut().zip(&z) {
-            *pi = zi + beta * *pi;
-        }
-    }
-    (max, dot(&r, &r).sqrt() <= tol * fnorm)
-}
 
 /// Reads an STL file (binary or ASCII) into positions and triangles (three points per triangle).
 /// Strengths of a printed (transversely isotropic) material for [`tsai_wu_ratio`], in MPa: in the
@@ -1261,7 +1236,7 @@ mod tests {
             let contact = contact.then_some(Contact { region: &glued, axis: 0, push: 1.0 });
             let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.3, fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact };
             let a = analyse(&setup, &[Case { name: "c".into(), force, moment: [0.0; 3] }], |_| {}).unwrap();
-            assert!(a.cases[0].converged && a.warnings.is_empty(), "{:?}", a.warnings);
+            assert!(a.cases[0].converged() && a.warnings.is_empty(), "{:?}", a.warnings);
             a.cases.into_iter().next().unwrap()
         };
         let down = [0.0, 0.0, -20.0];
@@ -1331,7 +1306,7 @@ mod tests {
         let cases = [Case { name: "tip".into(), force: [0.0, 0.0, -10.0], moment: [0.0; 3] }];
         let a = analyse(&setup, &cases, |_| {}).unwrap();
         let r = &a.cases[0];
-        assert!(r.converged);
+        assert!(r.converged());
         let i = 10.0 * 1000.0 / 12.0;
         let g = 1000.0 / 2.6;
         let tip = 10.0 * 1e6 / (3.0 * 1000.0 * i) + 10.0 * 100.0 / (5.0 / 6.0 * g * 100.0);
@@ -1369,7 +1344,7 @@ mod tests {
         block(&mut joined, 4..8, 3..7); // overlaps one layer: a shared face
         let a = analyse(&Setup { solid: &joined, ..setup }, &case, |_| {}).unwrap();
         assert_eq!(a.cells_dropped, 0);
-        assert!(a.cases[0].converged);
+        assert!(a.cases[0].converged());
     }
 
     /// A rod pulled along x at 1 MPa: printed with the layers stacked along x the pull goes straight across
@@ -1415,7 +1390,7 @@ mod tests {
         };
         let (plain, mg) = (run(false), run(true));
         let (a, b) = (&plain.cases[0], &mg.cases[0]);
-        assert!(a.converged && b.converged);
+        assert!(a.converged() && b.converged());
         assert!((a.max_disp - b.max_disp).abs() < 1e-6 * a.max_disp, "{} vs {}", a.max_disp, b.max_disp);
         assert!((a.p99_vm - b.p99_vm).abs() < 1e-5 * a.p99_vm, "{} vs {}", a.p99_vm, b.p99_vm);
         assert!(b.cg_iterations * 3 < a.cg_iterations, "jacobi {} steps, multigrid {}", a.cg_iterations, b.cg_iterations);
