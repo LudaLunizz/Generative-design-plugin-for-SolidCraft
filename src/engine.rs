@@ -2454,4 +2454,82 @@ mod tests {
         }
     }
 
+
+    /// `expected` holds for `actual`: every key of an expected object is there (a missing key counts as
+    /// null), arrays match element by element at the same length, numbers within 1e-9 relative.
+    fn holds(expected: &Value, actual: &Value) -> bool {
+        match (expected, actual) {
+            (Value::Object(e), Value::Object(a)) => e.iter().all(|(k, v)| holds(v, a.get(k).unwrap_or(&Value::Null))),
+            (Value::Array(e), Value::Array(a)) => e.len() == a.len() && e.iter().zip(a).all(|(x, y)| holds(x, y)),
+            (Value::Number(e), Value::Number(a)) => {
+                let (e, a) = (e.as_f64().unwrap(), a.as_f64().unwrap());
+                (e - a).abs() <= 1e-9 * e.abs().max(a.abs()).max(1.0)
+            }
+            (e, a) => e == a,
+        }
+    }
+
+    /// The fake's stand-in for a design file a case opens.
+    fn fake_design(design: Option<&str>) -> Fake {
+        match design {
+            None => Fake::default(),
+            Some("bar.sc") => Fake::with_bodies(&["Bar"]),
+            Some("bar-6061.sc") => {
+                let mut host = Fake::with_bodies(&["Bar"]);
+                run(&mut host, "apply-material", json!({"material": "aluminium-6061-t6", "body": "Bar"})).unwrap();
+                host
+            }
+            Some(other) => panic!("plugin-tests uses design {other}: add a stand-in for it to fake_design"),
+        }
+    }
+
+    /// Every shipped case in plugin-tests/ (the ones `solidcraft-cli plugin test` runs in the real app)
+    /// also runs here: its reply and error expectations must hold on the fake host, and running it
+    /// twice must draw exactly the same geometry. Expectations about the model (body count, volume)
+    /// need the real kernel and stay with tests/cli-test.sh.
+    #[test]
+    fn shipped_plugin_test_cases_pass_natively() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin-tests");
+        let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        paths.sort();
+        assert!(paths.len() >= 12, "{} cases", paths.len());
+        let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+        let entries: Vec<&str> = manifest["runtime"]["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        let mut covered = BTreeSet::new();
+        for path in &paths {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            let case: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let entry = case["entry"].as_str().unwrap();
+            assert!(entries.contains(&entry), "{name}: entry {entry} is not in plugin.json");
+            covered.insert(entry.to_string());
+            let design = case["design"].as_str();
+            if let Some(d) = design {
+                assert!(std::path::Path::new(dir).join(d).is_file(), "{name}: design file {d} is missing");
+            }
+            let expect = &case["expect"];
+            let drawn = |host: &Fake| serde_json::to_string(&json!([host.lines, host.features, host.extrudes])).unwrap();
+            let mut first = fake_design(design);
+            let reply = run(&mut first, entry, case["params"].clone());
+            if expect.get("error").is_some() {
+                let err = reply.err().unwrap_or_else(|| panic!("{name}: expected a refusal"));
+                let message = expect["message"].as_str().unwrap_or("");
+                assert!(format!("{err:?}").contains(message), "{name}: {err:?} does not say {message:?}");
+                continue;
+            }
+            let reply = reply.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            if let Some(want) = expect.get("reply") {
+                assert!(holds(&want["result"], &reply), "{name}: reply {reply} does not hold {}", want["result"]);
+            }
+            // a hash-stable export: the same input draws the same sketch lines, features and extrudes
+            let mut second = fake_design(design);
+            run(&mut second, entry, case["params"].clone()).unwrap();
+            let (a, b) = (drawn(&first), drawn(&second));
+            assert!(a == b, "{name}: two runs drew different geometry");
+            let mut hash = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&a, &mut hash);
+            eprintln!("{name}: ok, geometry {:016x} ({} bytes)", std::hash::Hasher::finish(&hash), a.len());
+        }
+        let missing: Vec<&&str> = entries.iter().filter(|e| !covered.contains(**e)).collect();
+        assert!(missing.is_empty(), "entries without a shipped test case: {missing:?}");
+    }
 }
