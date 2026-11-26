@@ -10,7 +10,7 @@ plugin does and how to install it; this file is the setup and the exact commands
 | `src/` | the plugin (WebAssembly component), the solvers and the command-line tools (`src/bin/`) |
 | `materials/library.json` | the material library; `plugin.json` is generated from it |
 | `tests/` | `manifest.rs` (the manifest and its dialog fields) and `cli-test.sh` (end to end in an installed SolidCraft) |
-| `tools/gen_manifest.py` | writes `plugin.json` from the library |
+| `tools/gen_manifest.py` | writes `plugin.json` from the library, and the version + material count in the README header |
 
 You need Rust (stable, 1.85 or newer), the `wasm32-unknown-unknown` target and
 `wasm-tools`:
@@ -39,7 +39,7 @@ with which SolidCraft version.
   denies them; the command-line tools in `src/bin` and `examples` may allow indexing);
   inputs are treated as hostile. Command-line tools read their options with `src/cli.rs`,
   so an unknown key or a bad value is an error.
-- **The version is in `Cargo.toml` and `tools/gen_manifest.py`**; change both.
+- **The version is only in `Cargo.toml`.** `tools/gen_manifest.py` (run by `build.sh`) copies it into `plugin.json` and the README header; CI fails if either was not regenerated.
 - **A material value names its source** in `materials/library.json`. Do not add
   values from memory; cite the standard or datasheet.
 - **GitHub Actions are pinned to a full commit SHA** with the version in a

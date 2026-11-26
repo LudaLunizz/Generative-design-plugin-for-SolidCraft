@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Write plugin.json from materials/library.json, so the Material dropdown always matches the library.
-Run from anywhere: python3 -I tools/gen_manifest.py"""
+"""Write plugin.json from materials/library.json, so the Material dropdown always matches the library,
+and the version and material count in the README header from Cargo.toml and the library.
+Run from anywhere: python3 -I tools/gen_manifest.py (CI fails when plugin.json or README.md change)"""
 import json
 import pathlib
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VERSION = "0.13.0"
+# the crate version is the one source; plugin.json and the README follow it
+_cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+_m = re.search(r'^\[package\][^\[]*?^version\s*=\s*"([^"]+)"', _cargo, re.M | re.S)
+if not _m:
+    sys.exit("no [package] version in Cargo.toml")
+VERSION = _m.group(1)
 
 lib = json.loads((ROOT / "materials" / "library.json").read_text(encoding="utf-8"))
 one_of = [{"const": m["id"], "title": m["name"]} for m in lib["materials"]]
@@ -159,3 +166,14 @@ if len(manifest["description"]) > 240:
     sys.exit("description over 240 characters")
 (ROOT / "plugin.json").write_text(text, encoding="utf-8")
 print(f"plugin.json: {len(text.encode())} bytes, {len(one_of)} materials")
+
+# README header: "Version X.Y.Z: an engineering **material library** (N materials" (tests/manifest.rs pins it)
+readme_path = ROOT / "README.md"
+readme = readme_path.read_text(encoding="utf-8")
+header = re.compile(r"Version [0-9][0-9.]*: an engineering \*\*material library\*\* \(\d+ materials")
+if len(header.findall(readme)) != 1:
+    sys.exit("README.md: the header line 'Version X: an engineering **material library** (N materials' must appear exactly once")
+new = header.sub(f"Version {VERSION}: an engineering **material library** ({len(one_of)} materials", readme)
+if new != readme:
+    readme_path.write_text(new, encoding="utf-8")
+    print(f"README.md: header now says version {VERSION}, {len(one_of)} materials")
