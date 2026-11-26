@@ -87,3 +87,13 @@ fn every_entry_is_drawable_by_the_gui_dialog() {
         }
     }
 }
+
+/// The README header carries the crate version and the library size (tools/gen_manifest.py writes it;
+/// it said "Version 0.9 / 26 materials" for four versions before this test).
+#[test]
+fn readme_header_matches_the_crate_and_the_library() {
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
+    let count = Library::builtin().unwrap().materials.len();
+    let want = format!("Version {}: an engineering **material library** ({count} materials", env!("CARGO_PKG_VERSION"));
+    assert_eq!(readme.matches(&want).count(), 1, "README.md must say {want:?}: run python3 -I tools/gen_manifest.py");
+}
