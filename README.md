@@ -376,8 +376,17 @@ All views of runs 6 to 11b, the numbers of runs 1 to 11b and the raw reports are
   names are refused with `invalid-input` before any edit. No unwrap/expect/panic/indexing in
   non-test library code (clippy-denied; the command-line tools in `src/bin` and `examples` allow
   indexing and some unwrap); `unsafe` only in the generated WIT bindings.
+- Every refusal has one shape, so a script or an agent can act on it: `<what was wrong>. Fix: <what
+  to change>. [<code>]`, in the `invalid-input` field failure of the field concerned. Example:
+  `volume_share is 0.95, outside 0.1 to 0.9. Fix: set volume_share from 0.1 to 0.9. [out_of_range]`.
+  Codes: `out_of_range`, `not_a_choice`, `not_in_library`, `no_such_body`, `missing_values`,
+  `bad_text`, `conflict` (fields fine alone that do not fit together), `too_much` (more work, bodies or
+  triangles than one call handles), `bad_geometry`, `bad_request`, `no_result`.
+- The ranges and choices the engine accepts are the ones `plugin.json` declares: the generator writes
+  both `plugin.json` and `src/schema.rs` from one set of field definitions, and a test tries every
+  declared bound (just outside refused, the bound itself accepted).
 - Host errors pass through unchanged, so SolidCraft rolls the transaction back.
-- Cancellation is checked before each edit.
+- Cancellation is checked before each edit, and before the long part of the bar bracket and the benchmark.
 - Limits: 1e11 fuel, 64 MiB, 30 s (`plugin.json`): inside SolidCraft's default ceilings, so no extra approval.
 - `plugin.json` may be up to 64 KiB since SolidCraft 0.45.0 (16 KiB before; the generator and
   `tests/manifest.rs` check it). With 32 materials it is about 18 KiB, so it needs 0.45.0.

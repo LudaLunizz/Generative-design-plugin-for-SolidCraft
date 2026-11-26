@@ -26,16 +26,72 @@ pub enum Level {
 /// Why an entry failed. `Host` carries the app's own error unchanged.
 #[derive(Debug, PartialEq)]
 pub enum Failure<E> {
-    Input { field: String, reason: String },
+    /// The input was refused: the field, a stable code, what was wrong, and how to fix it.
+    Input { field: String, code: Code, reason: String, repair: String },
     Host(E),
     Cancelled,
     Internal(String),
 }
 
-impl<E> Failure<E> {
-    fn input(field: &str, reason: impl Into<String>) -> Self {
-        Self::Input { field: field.into(), reason: reason.into() }
+/// Why an input was refused, as a stable word a script can match on (the last `[...]` of the text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Code {
+    /// A number outside the field's declared range.
+    OutOfRange,
+    /// A word that is not one of the field's choices.
+    NotAChoice,
+    /// A material id that is not in the library.
+    NotInLibrary,
+    /// A body (or the only body) was not found, or more than one fits.
+    NoSuchBody,
+    /// A material without the values this entry needs.
+    MissingValues,
+    /// Text in the wrong form (a name, a face list, setup, holes).
+    BadText,
+    /// Fields that are fine alone but do not fit together.
+    Conflict,
+    /// More than one call may do (bodies, cells x iterations, triangles).
+    TooMuch,
+    /// The body's geometry cannot be analysed.
+    BadGeometry,
+    /// The parameters are not a JSON object of this entry's fields, or the entry is unknown.
+    BadRequest,
+    /// The input is valid but the solver or optimiser gave nothing usable.
+    NoResult,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::OutOfRange => "out_of_range",
+            Code::NotAChoice => "not_a_choice",
+            Code::NotInLibrary => "not_in_library",
+            Code::NoSuchBody => "no_such_body",
+            Code::MissingValues => "missing_values",
+            Code::BadText => "bad_text",
+            Code::Conflict => "conflict",
+            Code::TooMuch => "too_much",
+            Code::BadGeometry => "bad_geometry",
+            Code::BadRequest => "bad_request",
+            Code::NoResult => "no_result",
+        }
     }
+}
+
+impl<E> Failure<E> {
+    /// A refusal of `field`: `reason` says what was wrong (with the value that came in where it helps),
+    /// `repair` what to change.
+    fn refuse(field: &str, code: Code, reason: impl Into<String>, repair: impl Into<String>) -> Self {
+        Self::Input { field: field.into(), code, reason: reason.into(), repair: repair.into() }
+    }
+}
+
+/// The one text a refusal becomes for SolidCraft (its `field-failure` has only a field and a reason):
+/// "<reason>. Fix: <repair>. [<code>]". The code in brackets is always last.
+pub fn refusal_text(code: Code, reason: &str, repair: &str) -> String {
+    let reason = reason.trim_end_matches('.');
+    let repair = repair.trim_end_matches('.');
+    format!("{reason}. Fix: {repair}. [{}]", code.as_str())
 }
 
 pub trait Host {
@@ -58,18 +114,18 @@ pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<Strin
         "stress-check" => stress_check(host, &library, parse(params)?)?,
         "optimise-plate" => optimise_plate(host, &library, parse(params)?, PlateLimits::PLUGIN)?,
         "bar-bracket" => bar_bracket(host, &library, parse(params)?)?,
-        other => return Err(Failure::input("entry", format!("unknown entry {:?}", truncate(other, 64)))),
+        other => return Err(Failure::refuse("entry", Code::BadRequest, format!("unknown entry {:?}", truncate(other, 64)), "use an entry listed in plugin.json")),
     };
     serde_json::to_string(&result).map_err(|e| Failure::Internal(format!("could not encode the result: {e}")))
 }
 
 fn parse<T: for<'de> Deserialize<'de>, E>(params: &str) -> Result<T, Failure<E>> {
     let text = if params.trim().is_empty() { "{}" } else { params };
-    let value: Value = serde_json::from_str(text).map_err(|e| Failure::input("params", e.to_string()))?;
+    let value: Value = serde_json::from_str(text).map_err(|e| Failure::refuse("params", Code::BadRequest, format!("not JSON: {e}"), "send a JSON object"))?;
     if !value.is_object() {
-        return Err(Failure::input("params", "expected a JSON object"));
+        return Err(Failure::refuse("params", Code::BadRequest, "not a JSON object", "send a JSON object of this entry's fields"));
     }
-    serde_json::from_value(value).map_err(|e| Failure::input("params", e.to_string()))
+    serde_json::from_value(value).map_err(|e| Failure::refuse("params", Code::BadRequest, e.to_string(), "use only the fields plugin.json lists for this entry, with their types"))
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -109,7 +165,7 @@ fn number_within<E>(name: &str, v: f64, lo: f64, hi: f64) -> Result<f64, Failure
     if v.is_finite() && (lo..=hi).contains(&v) {
         Ok(v)
     } else {
-        Err(Failure::input(name, format!("expected {lo} to {hi}")))
+        Err(Failure::refuse(name, Code::OutOfRange, format!("{name} is {v}, outside {lo} to {hi}"), format!("set {name} from {lo} to {hi}")))
     }
 }
 
@@ -122,7 +178,7 @@ fn integer<E>(entry: &str, name: &str, v: usize, within: Option<(usize, usize)>)
             (lo as usize, hi as usize)
         }
     };
-    if (lo..=hi).contains(&v) { Ok(v) } else { Err(Failure::input(name, format!("expected {lo} to {hi}"))) }
+    if (lo..=hi).contains(&v) { Ok(v) } else { Err(Failure::refuse(name, Code::OutOfRange, format!("{name} is {v}, outside {lo} to {hi}"), format!("set {name} from {lo} to {hi}"))) }
 }
 
 /// A choice field: one of its declared words.
@@ -130,7 +186,17 @@ fn choice<E>(entry: &str, name: &str, v: &str) -> Result<&'static str, Failure<E
     let crate::schema::Kind::Choice(words) = schema_kind(entry, name)? else {
         return Err(Failure::Internal(format!("{entry}.{name} is not a choice")));
     };
-    words.iter().copied().find(|w| *w == v).ok_or_else(|| Failure::input(name, format!("expected {}", one_of(words))))
+    words.iter().copied().find(|w| *w == v).ok_or_else(|| {
+        Failure::refuse(name, Code::NotAChoice, format!("{name} is {:?}, not one of its choices", truncate(v, 32)), format!("use {}", one_of(words)))
+    })
+}
+
+/// A material field: the library entry for an id.
+fn library_material<'l, E>(library: &'l Library, id: &str) -> Result<&'l Material, Failure<E>> {
+    library.find(id.trim()).ok_or_else(|| {
+        let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
+        Failure::refuse("material", Code::NotInLibrary, format!("{:?} is not in the library", truncate(id.trim(), 64)), format!("use one of: {}", ids.join(", ")))
+    })
 }
 
 /// "a, b or c"
@@ -144,16 +210,16 @@ fn one_of(words: &[&str]) -> String {
 
 fn check_bodies<E>(bodies: &[String]) -> Result<(), Failure<E>> {
     if bodies.len() > MAX_BODIES {
-        return Err(Failure::input("bodies", format!("at most {MAX_BODIES} bodies")));
+        return Err(Failure::refuse("bodies", Code::TooMuch, format!("more than {MAX_BODIES} bodies"), format!("name at most {MAX_BODIES} bodies per call")));
     }
     for b in bodies {
         if b.trim().is_empty() || b.chars().count() > 256 || b.chars().any(char::is_control) {
-            return Err(Failure::input("bodies", "each body name is 1-256 printable characters"));
+            return Err(Failure::refuse("bodies", Code::BadText, "a body name is empty, too long or has control characters", "give each body name as 1-256 printable characters"));
         }
     }
     let unique: BTreeSet<_> = bodies.iter().collect();
     if unique.len() != bodies.len() {
-        return Err(Failure::input("bodies", "a body is named twice"));
+        return Err(Failure::refuse("bodies", Code::Conflict, "a body is named twice", "name each body once"));
     }
     Ok(())
 }
@@ -163,7 +229,7 @@ fn merge_body<E>(mut bodies: Vec<String>, body: &str) -> Result<Vec<String>, Fai
     let body = body.trim();
     if !body.is_empty() {
         if !bodies.is_empty() {
-            return Err(Failure::input("body", "give body or bodies, not both"));
+            return Err(Failure::refuse("body", Code::Conflict, "both body and bodies are given", "give body or bodies, not both"));
         }
         bodies.push(body.to_string());
     }
@@ -241,26 +307,23 @@ struct ApplyParams {
 
 fn apply_material<H: Host>(host: &mut H, library: &Library, mut p: ApplyParams) -> Result<Value, Failure<H::Error>> {
     p.bodies = merge_body(std::mem::take(&mut p.bodies), &p.body)?;
-    let material = library.find(p.material.trim()).ok_or_else(|| {
-        let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
-        Failure::input("material", format!("not in the library; use one of: {}", ids.join(", ")))
-    })?;
+    let material = library_material(library, &p.material)?;
     check_bodies(&p.bodies)?;
 
     let existing_bodies = body_names(host)?;
     if existing_bodies.is_empty() {
-        return Err(Failure::input("bodies", "the design has no bodies"));
+        return Err(Failure::refuse("bodies", Code::NoSuchBody, "the design has no bodies", "make a body first"));
     }
     let bodies = if p.bodies.is_empty() {
         if existing_bodies.len() > MAX_BODIES {
-            return Err(Failure::input("bodies", format!("the design has {} bodies, more than the {MAX_BODIES} one call handles; name the bodies", existing_bodies.len())));
+            return Err(Failure::refuse("bodies", Code::TooMuch, format!("the design has {} bodies, more than the {MAX_BODIES} one call handles", existing_bodies.len()), "name the bodies to use"));
         }
         existing_bodies
     } else {
         let known: BTreeSet<&String> = existing_bodies.iter().collect();
         let missing: Vec<&str> = p.bodies.iter().filter(|b| !known.contains(b)).map(String::as_str).take(10).collect();
         if !missing.is_empty() {
-            return Err(Failure::input("bodies", format!("no body named {}", missing.join(", "))));
+            return Err(Failure::refuse("bodies", Code::NoSuchBody, format!("no body named {}", missing.join(", ")), "use the names the design's body list shows"));
         }
         p.bodies
     };
@@ -312,12 +375,11 @@ fn ensure_material<H: Host>(host: &mut H, library: &Library, material: &Material
             let name = existing.get("name").and_then(Value::as_str).unwrap_or(&material.name).to_string();
             return Ok((false, name));
         }
-        return Err(Failure::input(
+        return Err(Failure::refuse(
             "material",
-            format!(
-                "the design already has a material named {:?} with other values; rename or delete it first, then apply again",
-                material.name
-            ),
+            Code::Conflict,
+            format!("the design already has a material named {:?} with other values", material.name),
+            "rename or delete that material in the design, then apply again",
         ));
     }
     let params = material.create_params(library).ok_or_else(|| Failure::Internal(format!("{} has no density", material.id)))?;
@@ -485,7 +547,7 @@ impl BenchParams {
             mirror_y: false,
             build: crate::overhang::Build::None,
         };
-        p.check().map_err(|reason| Failure::input("params", reason))?;
+        p.check().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the fields the message names"))?;
         Ok(p)
     }
 }
@@ -529,16 +591,16 @@ fn solver_benchmark<H: Host>(host: &mut H, b: BenchParams) -> Result<Value, Fail
     let cells = p.nx * p.ny;
     if !b.part.is_empty() {
         if !(1..=10_000).contains(&b.repeat) {
-            return Err(Failure::input("repeat", "expected 1 to 10000"));
+            return Err(Failure::refuse("repeat", Code::OutOfRange, format!("repeat is {}, outside 1 to 10000", b.repeat), "set repeat from 1 to 10000"));
         }
         if cells.saturating_mul(b.repeat) > MAX_BENCH_PART_WORK {
-            return Err(Failure::input("repeat", format!("nx x ny x repeat is at most {MAX_BENCH_PART_WORK} (more runs out of fuel)")));
+            return Err(Failure::refuse("repeat", Code::TooMuch, format!("nx x ny x repeat is over {MAX_BENCH_PART_WORK}, more than the fuel allows"), "lower repeat, nx or ny"));
         }
-        return crate::topo2d::profile_part(&p, &b.part, b.repeat).map_err(|reason| Failure::input("part", reason));
+        return crate::topo2d::profile_part(&p, &b.part, b.repeat).map_err(|reason| Failure::refuse("part", Code::NotAChoice, reason, "use apply, setup or vcycle"));
     }
     let max_work = if p.solver == crate::topo2d::Solver::Jacobi { MAX_BENCH_WORK_JACOBI } else { MAX_BENCH_WORK_MULTIGRID };
     if cells.saturating_mul(p.max_iterations) > max_work {
-        return Err(Failure::input("iterations", format!("nx x ny x iterations is at most {max_work} with this solver (more runs out of fuel in SolidCraft)")));
+        return Err(Failure::refuse("iterations", Code::TooMuch, format!("nx x ny x iterations is over {max_work}, more than the fuel allows with this solver"), "lower iterations, nx or ny"));
     }
     if host.cancelled() {
         return Err(Failure::Cancelled);
@@ -604,12 +666,12 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     };
     for (field, value) in [("fixed", &p.fixed), ("load", &p.load)] {
         if value.trim().is_empty() || value.chars().count() > 2048 || value.chars().any(char::is_control) {
-            return Err(Failure::input(field, "name a face (e.g. F1:-x), its number, or a side such as -x; several with commas"));
+            return Err(Failure::refuse(field, Code::BadText, format!("{field} is empty, too long or has control characters"), "name a face (e.g. F1:-x), its number, or a side such as -x; several with commas"));
         }
     }
     let force = [number(E, "force_x", p.force_x)?, number(E, "force_y", p.force_y)?, number(E, "force_z", p.force_z)?];
     if p.body.chars().count() > 256 || p.body.chars().any(char::is_control) {
-        return Err(Failure::input("body", "at most 256 printable characters"));
+        return Err(Failure::refuse("body", Code::BadText, "the body name is too long or has control characters", "give the body name as at most 256 printable characters"));
     }
 
     // The body and its material.
@@ -619,50 +681,49 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     let rows: Vec<&Value> = measured.get("bodies").and_then(Value::as_array).map(|r| r.iter().collect()).unwrap_or_default();
     let row = match rows.as_slice() {
         [one] => *one,
-        [] if p.body.trim().is_empty() => return Err(Failure::input("body", "the design has no bodies")),
-        [] => return Err(Failure::input("body", format!("no body named {}", truncate(p.body.trim(), 64)))),
+        [] if p.body.trim().is_empty() => return Err(Failure::refuse("body", Code::NoSuchBody, "the design has no bodies", "make the part first")),
+        [] => return Err(Failure::refuse("body", Code::NoSuchBody, format!("no body named {}", truncate(p.body.trim(), 64)), "use a name from the design's body list")),
         many => {
             let names: Vec<&str> = many.iter().filter_map(|b| b.get("name").and_then(Value::as_str)).take(10).collect();
-            return Err(Failure::input("body", format!("the design has several bodies; name one: {}", names.join(", "))));
+            return Err(Failure::refuse("body", Code::NoSuchBody, "the design has several bodies", format!("name one: {}", names.join(", "))));
         }
     };
     let body = row.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
     if let Some(error) = row.get("error").and_then(Value::as_str) {
-        return Err(Failure::input("body", format!("{body} cannot be measured: {error}")));
+        return Err(Failure::refuse("body", Code::BadGeometry, format!("{body} cannot be measured: {error}"), "repair or rebuild the body"));
     }
     if row.get("closed").and_then(Value::as_bool) == Some(false) {
-        return Err(Failure::input("body", format!("{body} is not closed, so it has no inside to analyse")));
+        return Err(Failure::refuse("body", Code::BadGeometry, format!("{body} is not closed, so it has no inside to analyse"), "close the body (a solid, not a surface)"));
     }
     let body_material = row.get("material").and_then(Value::as_str).unwrap_or("");
     let (material, source) = if p.material == "body" {
         let entry = library.materials.iter().find(|m| m.name.eq_ignore_ascii_case(body_material.trim())).ok_or_else(|| {
-            Failure::input(
+            Failure::refuse(
                 "material",
-                format!("{body}'s material ({body_material}) has no strength values; apply a library material first, or pick one here"),
+                Code::MissingValues,
+                format!("{body}'s material ({body_material}) has no strength values"),
+                "apply a library material first, or pick one here",
             )
         })?;
         // the same rule as material-report: a name alone is not enough, the measured density must match
         let density = row.get("density_g_cm3").and_then(Value::as_f64);
         let matches = matches!((entry.density_kg_m3(), density), (Some(lib), Some(d)) if (d * 1000.0 - lib).abs() <= 1e-6 * lib);
         if !matches {
-            return Err(Failure::input("material", format!("{body}'s material is named {} but its values cannot be matched to the library's; pick one here", entry.name)));
+            return Err(Failure::refuse("material", Code::MissingValues, format!("{body}'s material is named {} but its values do not match the library's", entry.name), "pick the material here"));
         }
         (entry, "the body's material")
     } else {
-        let entry = library.find(p.material.trim()).ok_or_else(|| {
-            let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
-            Failure::input("material", format!("not in the library; use one of: {}", ids.join(", ")))
-        })?;
+        let entry = library_material(library, &p.material)?;
         (entry, "chosen for this check")
     };
     let s = material.strengths();
     let (Some(e_gpa), Some(nu)) = (s.young_modulus_gpa, s.poisson_ratio) else {
-        return Err(Failure::input("material", format!("{} has no stiffness values", material.name)));
+        return Err(Failure::refuse("material", Code::MissingValues, format!("{} has no stiffness values", material.name), "pick a material with a Young's modulus"));
     };
     let (strength, basis) = match (s.yield_mpa, s.tensile_mpa) {
         (Some(y), _) => (y, "yield_strength"),
         (None, Some(t)) => (t, "tensile_strength"),
-        _ => return Err(Failure::input("material", format!("{} has no strength values", material.name))),
+        _ => return Err(Failure::refuse("material", Code::MissingValues, format!("{} has no strength values", material.name), "pick a material with a yield or tensile strength")),
     };
 
     // Geometry and faces.
@@ -682,7 +743,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         // all or nothing: a skipped vertex would shift every later index and give a wrong shape without an error
         .map(|ps| ps.iter().map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?])).collect::<Option<Vec<_>>>())
         .unwrap_or(Some(Vec::new()))
-        .ok_or_else(|| Failure::input("body", format!("{body}'s mesh has a vertex that is not three numbers")))?;
+        .ok_or_else(|| Failure::refuse("body", Code::BadGeometry, format!("{body}'s mesh has a vertex that is not three numbers"), "repair or rebuild the body"))?;
     let triangles: Vec<[u32; 3]> = mesh
         .get("triangles")
         .and_then(Value::as_array)
@@ -695,9 +756,9 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
                 .collect::<Option<Vec<_>>>()
         })
         .unwrap_or(Some(Vec::new()))
-        .ok_or_else(|| Failure::input("body", format!("{body}'s mesh has a triangle that is not three vertex numbers")))?;
+        .ok_or_else(|| Failure::refuse("body", Code::BadGeometry, format!("{body}'s mesh has a triangle that is not three vertex numbers"), "repair or rebuild the body"))?;
     if triangles.len() > MAX_STRESS_TRIANGLES {
-        return Err(Failure::input("body", format!("{body}'s mesh has {} triangles, more than the {MAX_STRESS_TRIANGLES} the stress check handles; simplify the body", triangles.len())));
+        return Err(Failure::refuse("body", Code::TooMuch, format!("{body}'s mesh has {} triangles, more than the {MAX_STRESS_TRIANGLES} the stress check handles", triangles.len()), "simplify the body"));
     }
     let faces_json = host.run("model.faces", &json!({ "body": body }))?;
     let p3 = |v: Option<&Value>| -> Option<crate::stress2d::P3> {
@@ -744,7 +805,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         e_mpa: e_gpa * 1000.0,
         nu,
     };
-    let out = check(&input).map_err(|reason| Failure::input("check", reason))?;
+    let out = check(&input).map_err(|reason| Failure::refuse("check", Code::Conflict, reason, "change the faces, the force or the plane the message names"))?;
     host.progress(1.0, "Done");
 
     let found_sf = if out.max_vm > 0.0 { strength / out.max_vm } else { f64::INFINITY };
@@ -896,7 +957,7 @@ const MAX_SETUP_ITEMS: usize = 64;
 /// Reads the `setup` text of a custom plate onto the grid (`nx` x `ny` cells of `cell` mm). The
 /// second value is the sum of the force sizes, N.
 fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate::topo2d::Custom, f64), Failure<E>> {
-    let bad = |why: String| Failure::input("setup", why);
+    let bad = |why: String| Failure::refuse("setup", Code::BadText, why, "write setup as fixed=left; load=x:y:fx:fy; keep=x0:y0:x1:y1; hole=x:y:d:ring (mm from the lower-left corner)");
     let (w, h) = (nx as f64 * cell, ny as f64 * cell);
     let mut c = crate::topo2d::Custom::default();
     let mut total = 0.0;
@@ -1013,13 +1074,13 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let build = crate::overhang::Build::parse(choice(E, "build_direction", &p.build_direction)?)
         .ok_or_else(|| Failure::Internal(format!("build direction {:?} is in plugin.json but not known", p.build_direction)))?;
     if (build.along_y() && mirror_y) || (build.along_x() && mirror_x) {
-        return Err(Failure::input("build_direction", "a mirror plane across the build direction cannot be printed: pick another symmetry, or a build direction along the mirror plane"));
+        return Err(Failure::refuse("build_direction", Code::Conflict, "a mirror plane across the build direction cannot be printed", "pick another symmetry, or a build direction along the mirror plane"));
     }
     integer(E, "cells", p.cells, Some((bounds(E, "cells")?.0 as usize, limits.max_across)))?;
     integer(E, "iterations", p.iterations, Some((bounds(E, "iterations")?.0 as usize, limits.max_iterations)))?;
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(Failure::input("name", "1 to 64 printable characters"));
+        return Err(Failure::refuse("name", Code::BadText, "the body name is empty, too long or has control characters", "give the body name as 1 to 64 printable characters"));
     }
     let load = match choice(E, "load_case", &p.load_case)? {
         "mbb" => LoadCase::Mbb,
@@ -1027,12 +1088,9 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         _ => LoadCase::Cantilever,
     };
     if load != LoadCase::Custom && !p.setup.trim().is_empty() {
-        return Err(Failure::input("setup", "only read with load_case custom"));
+        return Err(Failure::refuse("setup", Code::Conflict, "setup is only read with load_case custom", "set load_case to custom, or leave setup empty"));
     }
-    let material = library.find(p.material.trim()).ok_or_else(|| {
-        let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
-        Failure::input("material", format!("not in the library; use one of: {}", ids.join(", ")))
-    })?;
+    let material = library_material(library, &p.material)?;
     let strengths = material.strengths();
     let (Some(e_gpa), Some(nu), Some(density)) = (strengths.young_modulus_gpa, strengths.poisson_ratio, strengths.density_kg_m3) else {
         return Err(Failure::Internal(format!("{} lacks density or elasticity", material.id)));
@@ -1040,22 +1098,26 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
 
     let (nx, ny, cell) = plate_grid(width, height, p.cells, limits.max_cells);
     if height / cell < 3.5 {
-        return Err(Failure::input("height_mm", "too thin for the grid: the plate needs at least 4 cells across its height (raise cells, or make it taller)"));
+        return Err(Failure::refuse("height_mm", Code::Conflict, "too thin for the grid: the plate needs at least 4 cells across its height", "raise cells, or make the plate taller"));
     }
     if !crate::mg2d::coarsest_is_direct_for(nx, ny) {
-        return Err(Failure::input("height_mm", "too tall and narrow for the solver: make the plate wider compared with its height, or lower the cells"));
+        return Err(Failure::refuse("height_mm", Code::Conflict, "too tall and narrow for the solver", "make the plate wider compared with its height, or lower the cells"));
     }
     // the layer filter of a build direction runs inside every volume trial of every iteration: 1.5 to 1.7 times the
     // time measured natively, counted double here so the fuel (a sixth spare at the limit) still holds
     let weight = if build == crate::overhang::Build::None { 1 } else { 2 };
     if nx * ny * p.iterations * weight > limits.max_work {
-        return Err(Failure::input(
+        return Err(Failure::refuse(
             "iterations",
+            Code::TooMuch,
             format!(
-                "{nx} x {ny} cells times {} iterations{} is more work than this run allows ({} cell-iterations at most): lower the iterations or the cells{}",
+                "{nx} x {ny} cells times {} iterations{} is more work than this run allows ({} cell-iterations at most)",
                 p.iterations,
                 if weight > 1 { " (counted double with a build direction)" } else { "" },
                 limits.max_work,
+            ),
+            format!(
+                "lower the iterations or the cells{}",
                 if weight > 1 { ", or drop the build direction" } else { "" }
             ),
         ));
@@ -1074,7 +1136,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
 
     // Everything is checked before the first edit.
     if body_names(host)?.iter().any(|b| b == &name) {
-        return Err(Failure::input("name", format!("the design already has a body named {name:?}")));
+        return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
     }
     let problem = Problem {
         nx,
@@ -1101,7 +1163,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         mirror_y,
         build,
     };
-    problem.check().map_err(|reason| Failure::input("params", reason))?;
+    problem.check().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the fields the message names"))?;
 
     let total = problem.max_iterations;
     let out = optimise(&problem, |it, i| {
@@ -1118,7 +1180,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let dropped = mask.keep_connected_to(&seeds);
     let kept_lost = problem.custom.keep.iter().filter(|&&c| !mask.get((c / ny) as i64, (c % ny) as i64)).count();
     if mask.count() == 0 {
-        return Err(Failure::input("params", "the optimiser left no material at the fixed edge; raise volume_share or iterations"));
+        return Err(Failure::refuse("params", Code::NoResult, "the optimiser left no material at the fixed edge", "raise volume_share or iterations"));
     }
     let rounded = mask.round_inside_corners(round_mm / cell);
     // the rounding only adds material, so it fills holes narrower than the fillet: the setup's own holes stay empty
@@ -1127,9 +1189,11 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let loops = smooth_outlines(&mask).map_err(Failure::Internal)?;
     let points: usize = loops.iter().map(|o| o.drawn_points()).sum();
     if loops.is_empty() || loops.len() > MAX_PLATE_LOOPS || points > MAX_PLATE_POINTS {
-        return Err(Failure::input(
+        return Err(Failure::refuse(
             "params",
-            format!("the result has {} outlines and {points} points; raise volume_share or filter_radius, or lower cells", loops.len()),
+            Code::NoResult,
+            format!("the result has {} outlines and {points} points, too many to draw", loops.len()),
+            "raise volume_share or filter_radius, or lower cells",
         ));
     }
     let holes = loops.iter().filter(|o| o.area < 0.0).count();
@@ -1406,7 +1470,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     use crate::truss::{Spec, design};
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(Failure::input("name", "1 to 64 printable characters"));
+        return Err(Failure::refuse("name", Code::BadText, "the body name is empty, too long or has control characters", "give the body name as 1 to 64 printable characters"));
     }
     const E: &str = "bar-bracket";
     for (field, v) in [("reach_mm", p.reach_mm), ("plate_width_mm", p.plate_width_mm), ("plate_height_mm", p.plate_height_mm), ("plate_thickness_mm", p.plate_thickness_mm), ("pad_mm", p.pad_mm), ("min_diameter_mm", p.min_diameter_mm)] {
@@ -1417,11 +1481,11 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     // rules across fields (truss::check holds the same as a net under the native callers)
     let plate_side = p.plate_width_mm.min(p.plate_height_mm);
     if p.pad_mm > plate_side {
-        return Err(Failure::input("pad_mm", format!("the {} mm pad is larger than the plate's {plate_side} mm side: a smaller pad_mm or a larger plate", p.pad_mm)));
+        return Err(Failure::refuse("pad_mm", Code::Conflict, format!("the {} mm pad is larger than the plate's {plate_side} mm side", p.pad_mm), "a smaller pad_mm or a larger plate"));
     }
     let gap = p.reach_mm - p.pad_mm - p.plate_thickness_mm;
     if gap < 10.0 {
-        return Err(Failure::input("reach_mm", format!("{gap} mm between plate and pad, at least 10 needed: a longer reach_mm, or a smaller pad_mm or plate_thickness_mm")));
+        return Err(Failure::refuse("reach_mm", Code::Conflict, format!("{gap} mm between plate and pad, at least 10 needed"), "a longer reach_mm, or a smaller pad_mm or plate_thickness_mm"));
     }
     let down = number(E, "force_down_n", p.force_down_n)?;
     let side = number(E, "force_side_n", p.force_side_n)?;
@@ -1430,28 +1494,25 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     let hole = number(E, "hole_mm", p.hole_mm)?;
     let sink = number(E, "sink_mm", p.sink_mm)?;
     if sink < hole {
-        return Err(Failure::input("sink_mm", format!("the countersink ({sink} mm) is narrower than the hole ({hole} mm): make sink_mm at least hole_mm")));
+        return Err(Failure::refuse("sink_mm", Code::Conflict, format!("the countersink ({sink} mm) is narrower than the hole ({hole} mm)"), "make sink_mm at least hole_mm"));
     }
     // a 90 degree countersink is (sink - hole) / 2 deep: deeper than the plate, the head cannot sit flush
     let sink_depth = 0.5 * (sink - hole);
     if p.plate_thickness_mm.is_finite() && sink_depth >= p.plate_thickness_mm {
-        return Err(Failure::input("sink_mm", format!("the countersink is {sink_depth:.2} mm deep, not less than the {} mm plate: a smaller sink_mm or a thicker plate", p.plate_thickness_mm)));
+        return Err(Failure::refuse("sink_mm", Code::Conflict, format!("the countersink is {sink_depth:.2} mm deep, not less than the {} mm plate", p.plate_thickness_mm), "a smaller sink_mm or a thicker plate"));
     }
     if down + side <= 0.0 {
-        return Err(Failure::input("force_down_n", "give a down or a side force"));
+        return Err(Failure::refuse("force_down_n", Code::Conflict, "both forces are 0 N", "give a down or a side force"));
     }
     let mut holes = Vec::new();
     for t in p.holes.split(',').map(str::trim).filter(|t| !t.is_empty()) {
         let parsed = t.split_once(':').and_then(|(y, z)| Some([y.trim().parse::<f64>().ok()?, z.trim().parse::<f64>().ok()?]));
         match parsed {
             Some(h) if h.iter().all(|v| v.is_finite()) => holes.push(h),
-            _ => return Err(Failure::input("holes", format!("{:?}: use y:z (mm), several with commas", truncate(t, 32)))),
+            _ => return Err(Failure::refuse("holes", Code::BadText, format!("{:?} is not a hole position", truncate(t, 32)), "write each hole as y:z in mm, several with commas")),
         }
     }
-    let material = library.find(p.material.trim()).ok_or_else(|| {
-        let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
-        Failure::input("material", format!("not in the library; use one of: {}", ids.join(", ")))
-    })?;
+    let material = library_material(library, &p.material)?;
     let st = material.strengths();
     let (Some(e_gpa), Some(density)) = (st.young_modulus_gpa, st.density_kg_m3) else {
         return Err(Failure::Internal(format!("{} lacks density or elasticity", material.id)));
@@ -1499,19 +1560,19 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         hole_clear: 0.5 * sink + 4.0,
         gradient: gradient_sizing,
     };
-    crate::truss::check(&spec).map_err(|reason| Failure::input("params", reason))?;
+    crate::truss::check(&spec).map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the fields the message names"))?;
     // the design below is the long part: a cancel before it starts takes effect now
     if host.cancelled() {
         return Err(Failure::Cancelled);
     }
     if holes.iter().any(|h| h[0].abs() > 0.5 * spec.plate_w - 0.5 * sink || h[1].abs() > 0.5 * spec.plate_h - 0.5 * sink) {
-        return Err(Failure::input("holes", "every hole and its countersink must lie on the plate"));
+        return Err(Failure::refuse("holes", Code::Conflict, "a hole or its countersink is not on the plate", "move the hole inside the plate, or make the plate larger"));
     }
     if body_names(host)?.iter().any(|b| b == &name) {
-        return Err(Failure::input("name", format!("the design already has a body named {name:?}")));
+        return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
     }
     host.progress(0.05, "Choosing and sizing the bars");
-    let d = design(&spec).map_err(|reason| Failure::input("params", reason))?;
+    let d = design(&spec).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "change the loads, the material or the sizes"))?;
     if host.cancelled() {
         return Err(Failure::Cancelled);
     }
@@ -2130,13 +2191,13 @@ mod tests {
     fn stress_check_needs_strength_values_and_one_body() {
         let mut host = Fake::with_bodies(&["Bar"]);
         let err = run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x"})).unwrap_err();
-        assert!(matches!(err, Failure::Input { ref field, ref reason } if field == "material" && reason.contains("apply a library material")), "{err:?}");
+        assert!(matches!(err, Failure::Input { ref field, code: Code::MissingValues, ref repair, .. } if field == "material" && repair.contains("apply a library material")), "{err:?}");
         let ok = run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr"})).unwrap();
         assert_eq!(ok["material_source"], "chosen for this check");
 
         let mut two = Fake::with_bodies(&["A", "B"]);
         let err = run(&mut two, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr"})).unwrap_err();
-        assert!(matches!(err, Failure::Input { ref reason, .. } if reason.contains("A, B")), "{err:?}");
+        assert!(matches!(err, Failure::Input { code: Code::NoSuchBody, ref repair, .. } if repair.contains("A, B")), "{err:?}");
     }
 
     #[test]
@@ -2532,6 +2593,21 @@ mod tests {
         }
     }
 
+    /// A refusal reaches SolidCraft as "<reason>. Fix: <repair>. [<code>]", the code always last.
+    #[test]
+    fn a_refusal_carries_its_code_and_repair() {
+        assert_eq!(refusal_text(Code::OutOfRange, "x is 5, outside 1 to 4.", "set x from 1 to 4"), "x is 5, outside 1 to 4. Fix: set x from 1 to 4. [out_of_range]");
+        let mut host = Fake::default();
+        let err = run(&mut host, "optimise-plate", json!({"volume_share": 0.95})).unwrap_err();
+        let Failure::Input { field, code, reason, repair } = err else { panic!("{err:?}") };
+        assert_eq!((field.as_str(), code), ("volume_share", Code::OutOfRange));
+        assert_eq!(refusal_text(code, &reason, &repair), "volume_share is 0.95, outside 0.1 to 0.9. Fix: set volume_share from 0.1 to 0.9. [out_of_range]");
+        let err = run(&mut host, "bar-bracket", json!({"print": "sideways"})).unwrap_err();
+        assert!(matches!(err, Failure::Input { code: Code::NotAChoice, ref repair, .. } if repair == "use x, y, z or none"), "{err:?}");
+        let err = run(&mut host, "bar-bracket", json!({"material": "unobtainium"})).unwrap_err();
+        assert!(matches!(err, Failure::Input { code: Code::NotInLibrary, ref repair, .. } if repair.contains("petg-printed")), "{err:?}");
+    }
+
     /// The base parameters and design for trying one field of `entry`: the rest at defaults.
     fn base_for(entry: &str) -> (Fake, Value) {
         match entry {
@@ -2546,21 +2622,28 @@ mod tests {
 
     /// Runs `entry` with `field` = `value`; a cancelling host stops the heavy entries right after their
     /// checks. Some(reason) when the engine refused the value against the field's own range or choices
-    /// (not a rule that combines it with other fields, such as a plate too thin for its grid).
+    /// (codes out_of_range / not_a_choice; not a rule that combines it with other fields, such as a
+    /// plate too thin for its grid: code conflict).
     fn refusal_of(entry: &str, field: &str, value: Value) -> Option<String> {
-        any_refusal_of(entry, field, value).filter(|reason| reason.starts_with("expected "))
-    }
-
-    /// Any refusal naming `field`.
-    fn any_refusal_of(entry: &str, field: &str, value: Value) -> Option<String> {
         let (mut host, mut params) = base_for(entry);
         params[field] = value;
         host.cancel = true;
         match run(&mut host, entry, params) {
-            Err(Failure::Input { field: f, reason }) if f == field => Some(reason),
+            Err(Failure::Input { field: f, code: Code::OutOfRange | Code::NotAChoice, reason, .. }) if f == field => Some(reason),
             // a generic check deeper in (truss::check, Problem::check) refusing a value the dialog
             // allows is drift too: report it as a refusal of this field
-            Err(Failure::Input { field: f, reason }) if f == "params" => Some(format!("expected (params) {reason}")),
+            Err(Failure::Input { field: f, reason, .. }) if f == "params" => Some(format!("(params) {reason}")),
+            _ => None,
+        }
+    }
+
+    /// Any refusal naming `field`, with its code.
+    fn any_refusal_of(entry: &str, field: &str, value: Value) -> Option<(Code, String)> {
+        let (mut host, mut params) = base_for(entry);
+        params[field] = value;
+        host.cancel = true;
+        match run(&mut host, entry, params) {
+            Err(Failure::Input { field: f, code, reason, .. }) if f == field => Some((code, reason)),
             _ => None,
         }
     }
@@ -2601,7 +2684,7 @@ mod tests {
                     assert!(refusal_of(entry, name, json!("no-such-word")).is_some(), "{entry}.{name} accepts any word");
                 }
                 Kind::Material { .. } => {
-                    assert!(any_refusal_of(entry, name, json!("unobtainium")).is_some(), "{entry}.{name} accepts any material");
+                    assert_eq!(any_refusal_of(entry, name, json!("unobtainium")).map(|r| r.0), Some(Code::NotInLibrary), "{entry}.{name} accepts any material");
                 }
                 Kind::Text | Kind::Bool => continue,
             }
