@@ -57,6 +57,17 @@ pub struct Input<'a> {
     pub nu: f64,
 }
 
+/// How the peak stress was read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PeakRead {
+    /// The largest surface stress (no singular point, or the peak is away from them).
+    Surface,
+    /// Extrapolated to a point where a flat support meets a free edge, from the peaks beyond
+    /// `r_mm` and `2 r_mm` of such points (hot-spot style): 2 P(r) - P(2r), r = 0.6 x the length of
+    /// the flat support face in the plane (the section depth at a clamp; at least 2 cells).
+    Extrapolated { r_mm: f64 },
+}
+
 pub struct Output {
     pub axes: [usize; 3], // in-plane a, in-plane b, thickness w
     pub thickness: f64,
@@ -66,8 +77,15 @@ pub struct Output {
     pub solid_cells: usize,
     pub fixed_nodes: usize,
     pub load_nodes: usize,
+    /// The peak the verdict uses: the surface peak, or, where a flat support meets a free edge (a stress
+    /// singularity), the value extrapolated to that point from the peaks beyond `r` and `2r`.
     pub max_vm: f64,
     pub max_vm_at: P3,
+    /// How `max_vm` was read.
+    pub peak_read: PeakRead,
+    /// The surface peak at the singular points, left out because it grows with finer grids (None: no
+    /// singular point, or it was not the peak).
+    pub singular_peak: Option<f64>,
     pub p99_vm: f64,
     pub max_disp: f64,
     pub max_disp_at: P3,
@@ -447,8 +465,9 @@ pub fn check(input: &Input) -> Result<Output, String> {
         }
         p
     };
-    let (surface_vm, surface_at) = surface_peak(&frac, &vm, nx, ny, 1);
-    let (surface_wide, _) = surface_peak(&frac, &vm, nx, ny, 2);
+    let all = |_: usize| true;
+    let (surface_vm, surface_at) = surface_peak(&frac, &vm, nx, ny, 1, &all);
+    let (surface_wide, _) = surface_peak(&frac, &vm, nx, ny, 2, &all);
     let mut max_vm = 0.0;
     let mut max_at = 0;
     for (k, v) in vm.iter().enumerate() {
@@ -458,15 +477,116 @@ pub fn check(input: &Input) -> Result<Output, String> {
         }
     }
     let cell_max = max_vm;
+    let mut max_point: Option<(f64, f64)> = None;
     if surface_vm > 0.0 {
         max_vm = surface_vm;
         max_at = surface_at;
     }
+    // Where a held or loaded edge meets a free edge the stress is singular: its peak grows without end as
+    // the cells shrink. Read the peak beyond a physical distance r from those points and beyond 2r, and
+    // extrapolate linearly back to the point (as hot-spot methods do): exact for bending that grows
+    // linearly toward a clamped root, and the same at every fine enough grid because r is in mm.
+    // Singular points: held nodes of a flat support face on the surface, next to a free surface node.
+    // A support on a hole (a pin) is left out: the concentration beside the hole is the real peak there.
+    // Loads are left out too: a pin's bearing load fades out at the arc's ends, and a load spread over a
+    // face is only weakly singular. Each point keeps the in-plane length of its face: the section depth
+    // at a clamp, the scale over which the clamp disturbs the stress (Saint-Venant).
+    let flat_supports: Vec<(f64, f64, f64, f64, f64, f64)> = resolve_faces(input.fixed, input.faces, w, &lo, &hi, h, "fixed")?
+        .iter()
+        .filter_map(|f| match f.geom {
+            FaceGeom::Plane { normal } => {
+                let (na, nb) = (comp(&normal, a), comp(&normal, b));
+                let len = na.hypot(nb);
+                (len >= 0.95).then(|| {
+                    let (na, nb) = (na / len, nb / len);
+                    let (ca, cb) = (comp(&f.centroid, a), comp(&f.centroid, b));
+                    (na, nb, na * ca + nb * cb, -nb * ca + na * cb, 0.5 * f.area / thickness, f.area / thickness)
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    let fixed_set: std::collections::BTreeSet<usize> = fixed_nodes.iter().copied().collect();
+    let cell_solid = |ci: isize, cj: isize| ci >= 0 && cj >= 0 && (ci as usize) < nx && (cj as usize) < ny && solid.get(ci as usize * ny + cj as usize).copied().unwrap_or(false);
+    let on_surface = |i: usize, j: usize| {
+        let (i, j) = (i as isize, j as isize);
+        node_in_material(i as usize, j as usize) && !(cell_solid(i, j) && cell_solid(i - 1, j) && cell_solid(i, j - 1) && cell_solid(i - 1, j - 1))
+    };
+    // (position, r): r = 0.6 x the face's in-plane length, at least 2 cells
+    let mut singular: Vec<((f64, f64), f64)> = Vec::new();
+    for &n in &fixed_set {
+        let (i, j) = (n / nodes_y, n % nodes_y);
+        if !on_surface(i, j) {
+            continue;
+        }
+        let free_next = [(i.wrapping_sub(1), j), (i + 1, j), (i, j.wrapping_sub(1)), (i, j + 1)]
+            .iter()
+            .any(|&(p, q)| p <= nx && q <= ny && on_surface(p, q) && !fixed_set.contains(&(p * nodes_y + q)));
+        if !free_next {
+            continue;
+        }
+        let (pa, pb) = node_pos(i, j);
+        let face_len = flat_supports
+            .iter()
+            .filter(|&&(na, nb, d, s0, half, _)| (na * pa + nb * pb - d).abs() <= 0.6 * h && (-nb * pa + na * pb - s0).abs() <= half + 0.6 * h)
+            .map(|f| f.5)
+            .fold(0.0, f64::max);
+        if face_len > 0.0 {
+            singular.push(((pa, pb), (0.6 * face_len).max(2.0 * h)));
+        }
+    }
+    let mut peak_read = PeakRead::Surface;
+    let mut singular_peak = None;
+    if !singular.is_empty() && surface_vm > 0.0 {
+        // r = 0.6 x the support face's length: between the 0.4 and 1.0 section depths of hot-spot practice;
+        // on a clamped cantilever it reads within 1.5 % of beam theory at 120 to 400 cells (0.4 read 2.5 %
+        // low, still inside the clamp's local disturbance)
+        let r = singular.iter().map(|s| s.1).fold(0.0, f64::max);
+        // cell k counts as `scale` x r away when it is that far from every singular point
+        let beyond = |scale: f64, k: usize| {
+            let (ca, cb) = (a0 + ((k / ny) as f64 + 0.5) * h, b0 + ((k % ny) as f64 + 0.5) * h);
+            singular.iter().all(|((pa, pb), rs)| (ca - pa).hypot(cb - pb) >= scale * rs)
+        };
+        let (p1, p1_at) = surface_peak(&frac, &vm, nx, ny, 1, &|k| beyond(1.0, k));
+        let (p2, _) = surface_peak(&frac, &vm, nx, ny, 1, &|k| beyond(2.0, k));
+        if p1 > 0.0 {
+            // never above the singular peak itself, never below what is read beyond r; with nothing beyond
+            // 2r (a short part) there is no second point to extrapolate from: the peak beyond r stands
+            let at_point = if p2 > 0.0 { (2.0 * p1 - p2).min(surface_vm).max(p1) } else { p1 };
+            if p2 <= 0.0 {
+                warnings.push(format!(
+                    "the part is too short beside the singular points (where a support or the load meets a free edge) to extrapolate the peak to them: it is read {r:.1} mm away from them, so it may be low"
+                ));
+            }
+            if surface_vm > at_point * (1.0 + 1e-9) {
+                singular_peak = Some(surface_vm);
+            }
+            max_vm = at_point;
+            if at_point > p1 * (1.0 + 1e-9) {
+                peak_read = PeakRead::Extrapolated { r_mm: r };
+                // the point it was extrapolated to: the singular point nearest the peak beyond r
+                let (ca, cb) = (a0 + ((p1_at / ny) as f64 + 0.5) * h, b0 + ((p1_at % ny) as f64 + 0.5) * h);
+                if let Some(&((pa, pb), _)) = singular.iter().min_by(|x, y| (x.0.0 - ca).hypot(x.0.1 - cb).total_cmp(&(y.0.0 - ca).hypot(y.0.1 - cb))) {
+                    max_at = usize::MAX;
+                    max_point = Some((pa, pb));
+                }
+            } else {
+                max_at = p1_at;
+            }
+        } else {
+            warnings.push("every cell lies close to where a support or the load meets a free edge, where the peak grows with finer grids: the peak shown is that singular value".into());
+        }
+    }
     let mut sorted: Vec<f64> = vm.iter().copied().filter(|v| v.is_finite()).collect();
     sorted.sort_by(f64::total_cmp);
     let p99 = sorted.get(((sorted.len() as f64 * 0.99) as usize).min(sorted.len().saturating_sub(1))).copied().unwrap_or(0.0);
-    let (mi, mj) = (max_at / ny.max(1), max_at % ny.max(1));
-    let max_vm_at = to3(a0 + (mi as f64 + 0.5) * h, b0 + (mj as f64 + 0.5) * h);
+    let max_vm_at = match max_point {
+        Some((pa, pb)) => to3(pa, pb),
+        None => {
+            let (mi, mj) = (max_at / ny.max(1), max_at % ny.max(1));
+            to3(a0 + (mi as f64 + 0.5) * h, b0 + (mj as f64 + 0.5) * h)
+        }
+    };
 
     let mut max_disp = 0.0;
     let mut max_disp_node = 0;
@@ -512,6 +632,8 @@ pub fn check(input: &Input) -> Result<Output, String> {
         load_nodes: load_nodes.len(),
         max_vm,
         max_vm_at,
+        peak_read,
+        singular_peak,
         p99_vm: p99,
         max_disp,
         max_disp_at: to3(dpa, dpb),
@@ -552,7 +674,7 @@ fn clipped_area(n: (f64, f64), d: f64, r: f64) -> f64 {
 /// of its (2r+1)^2 patch, the surface is placed from the share of material in the patch (a straight
 /// edge of that area, along the gradient of the share), and the plane is read there.
 /// Returns (peak, cell index of the peak); cells away from edges count with their own value.
-fn surface_peak(frac: &[f64], vm: &[f64], nx: usize, ny: usize, r: isize) -> (f64, usize) {
+fn surface_peak(frac: &[f64], vm: &[f64], nx: usize, ny: usize, r: isize, keep: &dyn Fn(usize) -> bool) -> (f64, usize) {
     let at = |i: isize, j: isize| -> (f64, f64) {
         if i < 0 || j < 0 || i >= nx as isize || j >= ny as isize {
             return (0.0, f64::NAN);
@@ -566,7 +688,7 @@ fn surface_peak(frac: &[f64], vm: &[f64], nx: usize, ny: usize, r: isize) -> (f6
     for i in 0..nx as isize {
         for j in 0..ny as isize {
             let (f0, v0) = at(i, j);
-            if f0 < 0.999 || !v0.is_finite() {
+            if f0 < 0.999 || !v0.is_finite() || !keep(i as usize * ny + j as usize) {
                 continue;
             }
             let mut value = v0;
@@ -851,6 +973,26 @@ mod tests {
         assert_eq!(out.solid_cells, 200 * 20);
     }
 
+    /// The corners of a clamped edge are a stress singularity: the raw surface peak there grows with every
+    /// finer grid (about 118.6, 125.5, 138 MPa at 120, 240, 400 cells). The peak the verdict uses is
+    /// extrapolated to the clamp from 0.6 and 1.2 section depths away, so it settles, at beam theory's
+    /// 120 MPa within 1.5 %, and the singular value is only reported.
+    #[test]
+    fn a_clamped_edge_peak_settles_at_beam_theory() {
+        let mesh = box_mesh([100.0, 10.0, 5.0]);
+        let mut peaks = Vec::new();
+        for res in [120, 240, 400] {
+            let out = check(&bar_input(&mesh, res, [0.0, -100.0, 0.0])).unwrap();
+            assert_eq!(out.peak_read, PeakRead::Extrapolated { r_mm: 6.0 }, "{res}");
+            assert!((out.max_vm / 120.0 - 1.0).abs() < 0.015, "{res}: peak {} MPa", out.max_vm);
+            assert!(out.max_vm_at[0] < 1e-9, "{res}: read at the clamp, not {:?}", out.max_vm_at);
+            peaks.push((out.max_vm, out.singular_peak.unwrap_or(0.0)));
+        }
+        let (lo, hi) = peaks.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.0), h.max(p.0)));
+        assert!(hi - lo < 0.01 * hi, "the peak moves with the grid: {peaks:?}");
+        assert!(peaks[2].1 > peaks[1].1 && peaks[1].1 > peaks[0].1, "the singular value should grow: {peaks:?}");
+    }
+
     /// Plate 120 x 40 x 5 with a 10 mm hole, 3000 N pull: net stress 20 MPa, Peterson's Kt on the net
     /// section for d/w = 0.25 is 2.42, so the stress at the hole's side is about 48.4 MPa. The peak at a
     /// round edge must not jump by several MPa when the hole moves a fraction of a cell on the grid.
@@ -915,7 +1057,7 @@ mod tests {
         let (nx, ny) = (12, 10);
         let frac = vec![1.0; nx * ny];
         let vm = vec![7.0; nx * ny];
-        let (peak, _) = surface_peak(&frac, &vm, nx, ny, 1);
+        let (peak, _) = surface_peak(&frac, &vm, nx, ny, 1, &|_| true);
         assert!((peak - 7.0).abs() < 1e-9);
         // A half-covered edge column with a stress rising 2 MPa per cell towards the edge: the surface
         // sits 0.5 cell beyond the last full column, so the reading is 1 MPa above that column.
@@ -929,7 +1071,7 @@ mod tests {
                 }
             }
         }
-        let (peak, _) = surface_peak(&frac, &vm, nx, ny, 1);
+        let (peak, _) = surface_peak(&frac, &vm, nx, ny, 1, &|_| true);
         // Last full column i = nx-2 has vm 10 + 2 (nx-2) = 30; its surface is 0.5 cell on: 31.
         assert!((peak - 31.0).abs() < 0.3, "peak {peak}");
     }
