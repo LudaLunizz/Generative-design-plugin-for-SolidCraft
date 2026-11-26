@@ -57,7 +57,7 @@ Not part of the plugin; for measuring and checking the solvers by hand.
 | `examples/hole_peak.rs` | Peak stress at a hole against the grid size (Peterson Kt check) |
 | `examples/beam_look.rs`, `examples/beam_prof.rs` | Look at and time one `beam` optimisation |
 | `examples/gpu_probe.rs`, `examples/gpu_check.rs` | GPU adapter and GPU-vs-CPU solve check (`--features gpu`) |
-| `tests/bench-wasm.sh` | Time and fuel of the benchmark inside the installed SolidCraft |
+| `tests/bench-wasm.sh` | Time and fuel of the benchmark inside the installed SolidCraft; it warms up with one `plugin test` session first, because SolidCraft runs a new build on a slower baseline compiler until an optimised build is cached (compare builds only on the same tier) |
 | `tools/beam_to_script.py` | `beam_opt`'s `design.json` as a SolidCraft command script (`solidcraft-cli run`) |
 
 ## Issues and pull requests

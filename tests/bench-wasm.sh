@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Times the solver-benchmark entry inside the installed SolidCraft (WebAssembly, headless CLI)
 # and the same runs natively, and finds the fuel one run needs by bisection.
-# Usage: tests/bench-wasm.sh   (after ./build.sh); CASES="nx ny its solver;..." CG_TOL=1e-4 PARTS=1
+# Usage: tests/bench-wasm.sh   (after ./build.sh); CASES="nx ny its solver;..." CG_TOL=1e-4 PARTS=1 WARM=0
+# It first runs `solidcraft-cli plugin test` once so the build is timed on the optimised compiler tier.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd)
@@ -11,6 +12,22 @@ cargo build -q --release --example bench
 work=$(mktemp -d /tmp/gde-bench.XXXXXX)
 trap '[ "${KEEP:-}" ] || rm -rf "$work"' EXIT
 cd "$work"
+
+# Warm-up: SolidCraft runs a plugin build it has not seen before on its baseline compiler (Winch)
+# and caches an optimised (Cranelift) build only after a longer session. Short timing runs of a new
+# build would measure the baseline tier: about 1.8x slower, with a different fuel count (issue #139).
+# One `plugin test` session (about 20 s) gets the optimised build cached, so every build is timed on
+# the same tier. WARM=0 skips it (to measure the baseline tier on purpose).
+if [ "${WARM:-1}" != 0 ]; then
+  [ -d "$pkg/tests" ] || { echo "no tests/ in the package: run ./build.sh" >&2; exit 1; }
+  rm -rf gen-design-engine && cp -r "$pkg" gen-design-engine
+  if solidcraft-cli plugin test gen-design-engine > warm.out 2>&1; then
+    echo "== Warm-up: $(tail -n 1 warm.out) (optimised build cached)"
+  else
+    echo "warm-up failed (plugin test needs SolidCraft 0.47+): $(tail -n 3 warm.out)" >&2
+    exit 1
+  fi
+fi
 
 # Copy the package with a given fuel limit and print its approval hash.
 package() { # fuel
