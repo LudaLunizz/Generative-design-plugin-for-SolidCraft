@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
-capability `commands@0.1`). Version 0.14.2: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.1`). Version 0.14.3: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are five command-line tools (3D stress check,
@@ -537,6 +537,7 @@ tests/cli-test.sh       # end to end in the installed SolidCraft (headless solid
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
+| 0.14.3 | **0.50.0** | The plugin is unchanged; the README (new layout, pictures, install steps) now ships in the zip (#162). `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`. |
 | 0.14.2 | **0.50.0** | The plugin is unchanged; the manual says how to test a changed version with `tests/run-all.sh`, and the README gets the 3D showcase renders. `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`. |
 | 0.14.1 | **0.50.0** | The plugin is unchanged; adds `tests/run-all.sh`, one command that runs every check headless. All 8 stages, including `tests/cli-test.sh` and `solidcraft-cli plugin check`; `plugin test --require-cases` on the 13 cases. |
 | 0.14.0 | **0.49.1** | Self-checks, refusal codes, clamped-edge peak. `tests/cli-test.sh`, now also checking the cantilever's extrapolated peak against beam theory; `plugin test --require-cases` on the 13 cases. |
