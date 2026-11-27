@@ -16,6 +16,15 @@ printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimis
 
 ![MBB beam designed by optimise-plate in SolidCraft](docs/showcase/hero.png)
 
+![The full beam, path-traced in SolidCraft as satin aluminium](docs/showcase/render-metal.jpg)
+
+| | |
+|---|---|
+| ![Close-up of the middle: the arch under the load point](docs/showcase/render-close-middle.jpg) | ![Close-up of an end, where the support sits](docs/showcase/render-close-end.jpg) |
+| ![From below](docs/showcase/render-underside.jpg) | ![From the end of the beam](docs/showcase/render-from-the-end.jpg) |
+
+(The renders are SolidCraft's own path tracer on the full 600 mm beam, mirrored from the half the plugin designs; the stress picture further down paints the stress check on the same render.)
+
 **Showcase: the MBB beam, a benchmark with a known answer.** The MBB beam is the standard test of
 topology optimisation (Sigmund's "99-line" code, 2001; Andreassen et al.'s "88-line" `top88`, 2011,
 doi [10.1007/s00158-010-0594-7](https://doi.org/10.1007/s00158-010-0594-7)). Above: `optimise-plate`
@@ -41,6 +50,8 @@ about 22 kN. The members are used evenly: tension (blue) in the bottom chord and
 that run down to it, compression (red) in the top chord and the arch under the load. Solver check
 on a solid bar of the same size: within 6 % (stress) and 4 % (deflection) of beam theory. This is
 a flat (2D) check; buckling is checked separately below.
+
+![The von Mises stress painted on the 3D beam](docs/showcase/render-stress-on-beam.jpg)
 
 ![von Mises stress of the MBB beam](docs/showcase/stress-von-mises.png)
 ![Tension and compression in the MBB beam](docs/showcase/stress-tension-compression.png)
