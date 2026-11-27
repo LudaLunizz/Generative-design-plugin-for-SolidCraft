@@ -1,4 +1,24 @@
-# Generative Design Engine (SolidCraft plugin)
+<h1 align="center">Generative Design Engine</h1>
+
+<p align="center">
+  <b>Lightweight parts, designed and checked inside SolidCraft.</b><br>
+  A plugin that optimises plates, designs bar brackets, checks stress and brings an engineering material library.
+</p>
+
+<p align="center">
+  <a href="https://github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft/releases/latest"><b>Download</b></a> ·
+  <a href="docs/manual/Generative-Design-Engine-Manual.pdf"><b>User manual</b></a> ·
+  <a href="#showcase-the-mbb-beam"><b>Showcase</b></a> ·
+  <a href="docs/runs/README.md"><b>Run gallery</b></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft/actions/workflows/ci.yml"><img src="https://github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
+
+<p align="center">
+  <img src="docs/showcase/render-metal.jpg" alt="A 600 mm aluminium beam designed by the plugin, path-traced in SolidCraft" width="100%">
+</p>
 
 > **Third-party project, not affiliated with SolidCraft.** This plugin is made independently by
 > LudaLunizz. It is **not** made, endorsed, sponsored or supported by Tangency Labs or the
@@ -7,6 +27,19 @@
 > interface. "SolidCraft" is their name and is used here only to say what the plugin works with.
 > Questions and bugs about this plugin belong in this repository, not with the SolidCraft team.
 
+## At a glance
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/showcase/render-top.jpg" alt="The optimised beam from above"><br><b>Plate optimiser.</b> Give it a plate, a load and a material share; it draws the lightest stiff shape as a sketch and an extrude. Here: the MBB benchmark beam.</td>
+    <td width="50%" valign="top"><img src="docs/showcase/render-stress-on-beam.jpg" alt="von Mises stress painted on the beam"><br><b>Stress check.</b> Peak stress, safety factor against the material's strength, pass or fail. Here: the same beam under 500 N.</td>
+  </tr>
+  <tr>
+    <td valign="top"><img src="docs/showcase/bracket-iso.jpg" alt="A wall bracket of round bars"><br><b>Bar-bracket designer.</b> A wall bracket of round bars from the plate to a load pad, every bar sized for strength and buckling.</td>
+    <td valign="top"><img src="docs/showcase/cage-iso.jpg" alt="A drive cage with a generated side wall"><br><b>Custom setups.</b> Your own held edges, loads, solid areas and holes. Here: a cage for three drives with a generated side wall.</td>
+  </tr>
+</table>
+
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
 capability `commands@0.1`). Version 0.14.2: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
@@ -14,18 +47,70 @@ for flat parts, a **plate optimiser** that designs a lightweight plate and draws
 and an extrude, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are five command-line tools (3D stress check,
 printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimiser; see below).
 
-![MBB beam designed by optimise-plate in SolidCraft](docs/showcase/hero.png)
+> **A design aid, not a certified analysis.** The numbers can be wrong. A qualified person must
+> check them before anyone relies on them for a design, manufacturing or safety decision. The
+> material values are listed below with their sources: they were checked against public data
+> sheets in 0.4.0, but not against the (paywalled) standards themselves.
 
-![The full beam, path-traced in SolidCraft as satin aluminium](docs/showcase/render-metal.jpg)
+## Contents
 
-| | |
-|---|---|
-| ![Close-up of the middle: the arch under the load point](docs/showcase/render-close-middle.jpg) | ![Close-up of an end, where the support sits](docs/showcase/render-close-end.jpg) |
-| ![From below](docs/showcase/render-underside.jpg) | ![From the end of the beam](docs/showcase/render-from-the-end.jpg) |
+- [Install](#install)
+- [Entries](#entries)
+- [Showcase: the MBB beam](#showcase-the-mbb-beam)
+- [More results](#more-results)
+- [Run gallery: the wall bracket](#run-gallery-the-wall-bracket)
+- [How the entries work](#how-the-entries-work)
+- [Material library](#material-library-materialslibraryjson)
+- [Command-line tools](#command-line-tools-outside-solidcraft)
+- [Build and test from source](#build-and-test-from-source)
+- [Tested SolidCraft versions](#tested-solidcraft-versions)
+- [Hardening notes](#hardening-notes)
+- [Credits](#credits) · [License](#license)
 
-(The renders are SolidCraft's own path tracer on the full 600 mm beam, mirrored from the half the plugin designs; the stress picture further down paints the stress check on the same render.)
+## Install
 
-**Showcase: the MBB beam, a benchmark with a known answer.** The MBB beam is the standard test of
+1. Download `gen-design-engine-<version>.zip` from the [latest release](https://github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft/releases/latest)
+   (the `.sha256` file next to it holds its checksum).
+2. In SolidCraft: **Preferences › Plugins › Install plugin…** and pick the zip. From a script or MCP:
+   `plugin.install {"path": ".../gen-design-engine-<version>.zip", "replace": true}`.
+3. The entries are on the **Model** tab, in the **Plugins** group.
+
+It needs SolidCraft 0.45.0 or newer and is tested with **SolidCraft 0.50.0**
+([all tested versions](#tested-solidcraft-versions)). The plugin needs no command groups, folders,
+clock or network.
+
+**User manual:** [docs/manual/Generative-Design-Engine-Manual.pdf](docs/manual/Generative-Design-Engine-Manual.pdf)
+(source: [HTML](docs/manual/Generative-Design-Engine-Manual.html)), for day-to-day use: install, every
+command and field, a worked example, the command-line tools, limits and troubleshooting.
+
+## Entries
+
+| Entry | Effect | What it does |
+|---|---|---|
+| `apply-material` | edit | Creates a library material in the design, with its full engineering card, and assigns it to a body. |
+| `material-report` | read | Per body: material, volume, mass, stiffness, strength and the allowable stress at a safety factor. |
+| `stress-check` | read | Plane-stress analysis of a flat body: peak von Mises stress, safety factor (pass/fail), largest displacement, heat map. |
+| `optimise-plate` | edit | Topology-optimises a flat plate and draws the result as a sketch and an extrude. Optional symmetry and a printing limit. |
+| `bar-bracket` | edit | Designs a wall bracket of round bars, each sized for strength and Euler buckling, and builds it with screw holes. |
+| `materials` | read | Lists the library with its values. |
+| `solver-benchmark` | read | Runs the optimiser on a test case and reports the work done (development tool). |
+
+Every entry name starts with `gen-design-engine.` (for example `gen-design-engine.optimise-plate`).
+Each edit entry is one undo step. The details are in [How the entries work](#how-the-entries-work).
+
+In SolidCraft: the **Plugins** group on the **Model** tab has a button per entry, labelled with
+the entry name (the entries declare no ribbon slots: SolidCraft labels that group's buttons with the
+slot name, which made them read "Manage" and "Inspect" up to 0.6.0). Every entry's form uses only fields SolidCraft's dialog can
+draw (a test checks this). From MCP or a script: `plugin.run` with the entry name.
+
+## Showcase: the MBB beam
+
+<p align="center">
+  <img src="docs/showcase/hero.png" alt="MBB half beam designed by optimise-plate in SolidCraft" width="80%"><br>
+  <em>The half beam as <code>optimise-plate</code> draws it in SolidCraft.</em>
+</p>
+
+**A benchmark with a known answer.** The MBB beam is the standard test of
 topology optimisation (Sigmund's "99-line" code, 2001; Andreassen et al.'s "88-line" `top88`, 2011,
 doi [10.1007/s00158-010-0594-7](https://doi.org/10.1007/s00158-010-0594-7)). Above: `optimise-plate`
 with `load_case` MBB, 300 x 100 x 10 mm aluminium 6061-T6, 240 x 80 cells, filter radius 4 cells,
@@ -38,11 +123,32 @@ line-by-line NumPy port of the published `top88` code (density filter), gives th
 | 60 x 20 (the paper's case, 200 iterations, native build) | 218.557 | 218.587 | 0.014 % (4 of 1200 cells differ) |
 | 240 x 80 (the picture, 100 iterations, inside SolidCraft) | 209.7133 | 209.7226 | 0.004 % |
 
-![top88 reference density (top) and the plugin's body (bottom)](docs/showcase/compare-reference-vs-plugin.png)
+<p align="center">
+  <img src="docs/showcase/compare-reference-vs-plugin.png" alt="top88 reference density (top) and the plugin's body (bottom)" width="80%"><br>
+  <em>The <code>top88</code> reference density (top) and the plugin's body (bottom).</em>
+</p>
 
 Re-run the reference: `python3 docs/showcase/top88.py 240 80 0.5 3 4 100 out.txt` (needs numpy and scipy).
 
-**Stress test of the same beam.** The SolidCraft body (exported as STL) checked in plane stress
+### The full beam
+
+Mirrored in SolidCraft into the full 600 mm beam and rendered with SolidCraft's own path tracer as
+satin aluminium.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/showcase/render-three-quarter.jpg" alt="Three-quarter view of the full beam"></td>
+    <td width="50%"><img src="docs/showcase/render-close-middle.jpg" alt="Close-up of the middle: the arch under the load point"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/showcase/render-close-end.jpg" alt="Close-up of an end, where the support sits"></td>
+    <td><img src="docs/showcase/render-underside.jpg" alt="From below"></td>
+  </tr>
+</table>
+
+### Stress test
+
+The SolidCraft body (exported as STL) checked in plane stress
 on a 0.5 mm grid: half beam with exact symmetry, 500 N at mid-span on a 10 mm pad, 10 mm end
 supports, aluminium 6061-T6. Peak von Mises away from the pads **5.4 MPa** (safety factor **44**
 on the 240 MPa minimum yield), 14.4 MPa right at the pads, mid-span moves 61 µm; first yield at
@@ -53,14 +159,16 @@ a flat (2D) check; buckling is checked separately below.
 
 ![The von Mises stress painted on the 3D beam](docs/showcase/render-stress-on-beam.jpg)
 
-![von Mises stress of the MBB beam](docs/showcase/stress-von-mises.png)
-![Tension and compression in the MBB beam](docs/showcase/stress-tension-compression.png)
-![Deformed shape of the MBB beam, magnified 100 times](docs/showcase/stress-deformed.png)
+| von Mises stress | Tension (blue) and compression (red) | Deformed shape, magnified 100 times |
+|---|---|---|
+| ![von Mises stress of the MBB beam](docs/showcase/stress-von-mises.png) | ![Tension and compression in the MBB beam](docs/showcase/stress-tension-compression.png) | ![Deformed shape of the MBB beam, magnified 100 times](docs/showcase/stress-deformed.png) |
 
 Re-run: export the body as STL, then `python3 docs/showcase/stress_beam.py beam.stl out/` (needs
 numpy, scipy, pillow and matplotlib).
 
-**Buckling check of the same beam.** A linear buckling analysis of the same body: in the plane
+### Buckling check
+
+A linear buckling analysis of the same body: in the plane
 (plane stress with the geometric stiffness) and sideways, out of the plate (a thick-plate model
 loaded with the same stresses), the beam ends held upright. Both models match Euler's formula
 within 0.1 % on a pinned 200 x 10 x 10 mm strut; 1.0 mm and 0.5 mm grids give the same numbers.
@@ -77,41 +185,61 @@ The thin members do not buckle on their own. What fails first is the whole beam 
 the middle also holds it sideways. These are loads for perfect geometry: a real beam with small
 imperfections buckles somewhat earlier.
 
-![Sideways buckling mode with the load pad free](docs/showcase/buckling-sideways.png)
-![Sideways buckling mode with the load pad held](docs/showcase/buckling-sideways-load-held.png)
-![In-plane buckling mode](docs/showcase/buckling-in-plane.png)
+| Sideways, load pad free (the one that decides) | Sideways, load pad held | In the plane |
+|---|---|---|
+| ![Sideways buckling mode with the load pad free](docs/showcase/buckling-sideways.png) | ![Sideways buckling mode with the load pad held](docs/showcase/buckling-sideways-load-held.png) | ![In-plane buckling mode](docs/showcase/buckling-in-plane.png) |
 
 Re-run: `python3 docs/showcase/buckle_beam.py beam.stl out/ 0.5` (cell size in mm; same packages).
 
-Version 0.14.2 (the plugin is unchanged; the manual says how to test a changed version with `tests/run-all.sh`, and the README gets the 3D showcase renders) is tested with **SolidCraft 0.50.0** (`tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`). Version 0.14.1 (the plugin is unchanged; adds `tests/run-all.sh`, one command that runs every check headless) is tested with **SolidCraft 0.50.0** (`tests/run-all.sh`: all 8 stages, including `tests/cli-test.sh` and `solidcraft-cli plugin check`; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`). Version 0.14.0 (self-checks, refusal codes, clamped-edge peak) is tested with **SolidCraft 0.49.1** (`tests/cli-test.sh` as below, now also checking the cantilever's extrapolated peak against beam theory; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`). Version 0.13.0 (build direction) is tested with **SolidCraft 0.48.1** (`tests/cli-test.sh` as below, now with a build-direction plate: drawn volume equals the optimiser's, at most 2 cells needing support, one undo removes it; `solidcraft-cli plugin test --require-cases` on the 12 cases in `plugin-tests/`). Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran out of fuel, which is why a build direction counts double. Version 0.12.0 is tested with **SolidCraft 0.47.0** (`tests/cli-test.sh` as below; the bar bracket now sizes its bars by gradient first, and the run passes with it). Version 0.11.1 is tested with **SolidCraft 0.47.0** (`tests/cli-test.sh` as below, the bar bracket after its Combine, plus `solidcraft-cli plugin test --require-cases` on the 11 cases in `plugin-tests/`). Version 0.11.0 is tested with **SolidCraft 0.45.0** (`tests/cli-test.sh`: all 32 materials pass SolidCraft's card check and are kept after reopening; optimise-plate's strength estimate compared with stress-check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`); on 0.47.0 its bar bracket fails (the kernel refuses some bar joins, issue #123); 0.10.2, 0.10.1, 0.10.0, 0.9.0 and 0.8.0 the same; 0.7.1 the same without the bar bracket; 0.6.1 also with `solidcraft-cli plugin
-check`: no problems; 0.6.0 also with corner rounding and the `plate_refine` build script, and with 0.44.1;
-0.3.x also ran on 0.43.0.
+## More results
 
-> **A design aid, not a certified analysis.** The numbers can be wrong. A qualified person must
-> check them before anyone relies on them for a design, manufacturing or safety decision. The
-> material values are listed below with their sources: they were checked against public data
-> sheets in 0.4.0, but not against the (paywalled) standards themselves.
+**Bar bracket.** A wall bracket of round bars from `bar-bracket`: bars from the plate to the load
+pad, sized for strength and buckling, with countersunk screw holes.
 
-**User manual:** [docs/manual/Generative-Design-Engine-Manual.pdf](docs/manual/Generative-Design-Engine-Manual.pdf)
-(source: [HTML](docs/manual/Generative-Design-Engine-Manual.html)), for day-to-day use: install, every
-command and field, a worked example, the command-line tools, limits and troubleshooting.
+| | |
+|---|---|
+| ![Wall bracket of round bars, isometric view](docs/showcase/bracket-iso.jpg) | ![The same bracket from the side](docs/showcase/bracket-side.jpg) |
 
-## Entries
+**A cage with a generated wall, and a custom plate.** `optimise-plate` with a custom setup: you
+give the held edges, the loads, the areas that must stay solid and the holes.
 
-| Entry | Effect | What it does |
-|---|---|---|
-| `gen-design-engine.apply-material` | edit | Creates the chosen library material in the design (once, with its full engineering card) and assigns it to a body (empty = every body; scripts may pass a `bodies` list). One undo step. |
-| `gen-design-engine.material-report` | read | Per body: material, volume, mass, stiffness, yield/tensile strength and the allowable stress at a safety factor. |
-| `gen-design-engine.stress-check` | read | Plane-stress analysis of a flat body: fixed faces, load faces and a force in N; gives peak von Mises stress and where, the safety factor against the material's strength (pass/fail), the largest displacement, and a text heat map. |
-| `gen-design-engine.optimise-plate` | edit | Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads, solid areas and holes) for stiffness at a chosen material share, then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes and an optional printing limit (build direction, 45 degree overhangs). Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield). |
-| `gen-design-engine.bar-bracket` | edit | Designs a wall bracket of round bars: a ground structure of candidate bars from the plate to a load pad, a minimum-compliance layout over the load cases (down with the side load both ways, times a knock factor), every kept bar sized for strength (with the print layers) and Euler buckling, never under the thinnest printable bar. The bars are first sized one by one to their own force (fully stressed design); with `sizing` set to `gradient` (the default) a second pass then minimises the bar volume with a strength and an Euler buckling constraint per bar and load case, counting the load that moves between bars when one gets thinner (adjoint sensitivities, convex approximation), and keeps its result only when every limit holds and it is lighter. The result reports the sizing used and the saving. Bars that cross become a joint (both split there); bars that meet differ in diameter by at least 0.1 mm (rounded up). Builds plate, countersunk screw holes, pad, bars (cylinders, ends run into plate and pad) and ball joints with the library material, in one undo step. A big bracket that would run past SolidCraft's 30 s plugin limit comes back partly as separate bodies with a ready `combine` (one `solid.combine` makes one body). Reports every bar's force, diameter and safety factors. The plate, pad and joints are not checked: run a 3D check on the exported STL. |
-| `gen-design-engine.materials` | read | Lists the library with its values. Runs no app commands. |
-| `gen-design-engine.solver-benchmark` | read | Runs the 2D SIMP optimiser on a test case and reports the work done (development tool). |
+| | |
+|---|---|
+| ![Drive cage with a generated side wall](docs/showcase/cage-iso.jpg) | ![Plate designed from a custom setup](docs/showcase/custom-plate.jpg) |
+| A cage for three drives with a generated side wall: windows, screw holes, shelf ends and three pins that hold up a graphics card. | A plate from a custom setup (own outline, hole and load). |
 
-In SolidCraft: the **Plugins** group on the **Model** tab has a button per entry, labelled with
-the entry name (the entries declare no ribbon slots: SolidCraft labels that group's buttons with the
-slot name, which made them read "Manage" and "Inspect" up to 0.6.0). Every entry's form uses only fields SolidCraft's dialog can
-draw (a test checks this). From MCP or a script: `plugin.run` with the entry name.
+**Refine pass.** The same plate from `optimise-plate` inside SolidCraft (left) and after
+`plate_refine`, which redoes it finer and rounder on the GPU (right): 200 x 100 mm PETG at
+480 x 240 cells, settled after 1,340 iterations, 104.4 g.
+
+| `optimise-plate` | after `plate_refine` |
+|---|---|
+| ![Plate from optimise-plate](docs/showcase/refine-before.png) | ![The same plate after the refine pass](docs/showcase/refine-settled.png) |
+
+## Run gallery: the wall bracket
+
+What the 3D tools produce, from the wall-bracket runs of `eso3d` (50 N down + 15 N sideways at the tip,
+PETG, safety factor 4): run 6 (round bars, 94 g) and run 10 (sized bars on a slim frame, the wall pushing back, 38 g). Colours are
+von Mises stress, scaled to each picture's own peak.
+
+| Run 6, 73.8 cm³, SF 7.6 / 15.0 | Run 10, 30.0 cm³, SF 4.1 / 5.0 |
+|---|---|
+| ![run 6, stress under 50 N down](docs/runs/run6-down-iso.jpg) | ![run 10, stress under 50 N down](docs/runs/run10-down-iso.jpg) |
+
+All views of runs 6 to 11b, the numbers of runs 1 to 11b and the raw reports are in
+[docs/runs](docs/runs/README.md).
+
+## How the entries work
+
+In full:
+
+- **`gen-design-engine.apply-material`** (edit). Creates the chosen library material in the design (once, with its full engineering card) and assigns it to a body (empty = every body; scripts may pass a `bodies` list). One undo step.
+- **`gen-design-engine.material-report`** (read). Per body: material, volume, mass, stiffness, yield/tensile strength and the allowable stress at a safety factor.
+- **`gen-design-engine.stress-check`** (read). Plane-stress analysis of a flat body: fixed faces, load faces and a force in N; gives peak von Mises stress and where, the safety factor against the material's strength (pass/fail), the largest displacement, and a text heat map.
+- **`gen-design-engine.optimise-plate`** (edit). Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads, solid areas and holes) for stiffness at a chosen material share, then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes and an optional printing limit (build direction, 45 degree overhangs). Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield).
+- **`gen-design-engine.bar-bracket`** (edit). Designs a wall bracket of round bars: a ground structure of candidate bars from the plate to a load pad, a minimum-compliance layout over the load cases (down with the side load both ways, times a knock factor), every kept bar sized for strength (with the print layers) and Euler buckling, never under the thinnest printable bar. The bars are first sized one by one to their own force (fully stressed design); with `sizing` set to `gradient` (the default) a second pass then minimises the bar volume with a strength and an Euler buckling constraint per bar and load case, counting the load that moves between bars when one gets thinner (adjoint sensitivities, convex approximation), and keeps its result only when every limit holds and it is lighter. The result reports the sizing used and the saving. Bars that cross become a joint (both split there); bars that meet differ in diameter by at least 0.1 mm (rounded up). Builds plate, countersunk screw holes, pad, bars (cylinders, ends run into plate and pad) and ball joints with the library material, in one undo step. A big bracket that would run past SolidCraft's 30 s plugin limit comes back partly as separate bodies with a ready `combine` (one `solid.combine` makes one body). Reports every bar's force, diameter and safety factors. The plate, pad and joints are not checked: run a 3D check on the exported STL.
+- **`gen-design-engine.materials`** (read). Lists the library with its values. Runs no app commands.
+- **`gen-design-engine.solver-benchmark`** (read). Runs the 2D SIMP optimiser on a test case and reports the work done (development tool).
 
 ### Stress check
 
@@ -204,11 +332,17 @@ draw (a test checks this). From MCP or a script: `plugin.run` with the entry nam
   close, except the holes a custom setup asks for (those stay open since 0.10.2). For a finer and rounder result the reply points to the refine pass (`plate_refine`
   below), which runs outside SolidCraft on the GPU.
 
+
+### Material report
+
 Allowable stress = yield strength / safety factor, or tensile strength / safety factor for
 materials without a yield value (the printed plastics). **This is not a stress analysis**: the
 report says how much stress a material may take, not how much the part gets.
 
 ## Material library (`materials/library.json`)
+
+<details>
+<summary><b>All 32 materials</b> (click to open)</summary>
 
 | Id | Material | Values |
 |---|---|---|
@@ -244,6 +378,8 @@ report says how much stress a material may take, not how much the part gets.
 | `peek-450g` | PEEK 450G (moulded) | Victrex PEEK 450G data sheet (yield 98 MPa, 4.0 GPa) |
 | `pa6-moulded-conditioned` | Nylon PA6 (moulded, conditioned) | BASF Ultramid B3S, conditioned (yield 45 MPa, 1.2 GPa) |
 | `pa66-moulded-conditioned` | Nylon PA66 (moulded, conditioned) | BASF Ultramid A3K, conditioned (yield 50 MPa, 1.1 GPa) |
+
+</details>
 
 The last six (0.11, issue #120) are materials other generative design tools ship (a plain carbon
 steel for milling, cobalt-chrome and maraging steel for metal printing, moulded PEEK and nylons)
@@ -305,19 +441,6 @@ To add or change a material: edit `materials/library.json`, run `./build.sh` (it
 A design material with the same name as a library material but other values is never overwritten:
 `apply-material` refuses and says so. The report leaves out strengths when a body's material has
 a library name but a different density.
-
-## Build, test, install
-
-```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-tools --locked
-./build.sh              # tests, clippy -D warnings, wasm build, component, dist/*.zip + .sha256
-tests/cli-test.sh       # end to end in the installed SolidCraft (headless solidcraft-cli)
-```
-
-Install: **Preferences › Plugins › Install plugin…** and pick `dist/gen-design-engine-<version>.zip`,
-or `plugin.install {"path": ".../gen-design-engine-<version>.zip", "replace": true}`.
-The plugin needs no command groups, folders, clock or network.
 
 ## Command-line tools (outside SolidCraft)
 
@@ -398,18 +521,38 @@ A design from `beam_opt` is a starting point: the plate-truss weight is limited 
 lateral-torsional buckling, not by stiffness or strength, and none of this replaces a proper
 structural calculation.
 
-## Run gallery: the wall bracket
+## Build and test from source
 
-What the 3D tools produce, from the wall-bracket runs of `eso3d` (50 N down + 15 N sideways at the tip,
-PETG, safety factor 4): run 6 (round bars, 94 g) and run 10 (sized bars on a slim frame, the wall pushing back, 38 g). Colours are
-von Mises stress, scaled to each picture's own peak.
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-tools --locked
+./build.sh              # tests, clippy -D warnings, wasm build, component, dist/*.zip + .sha256
+tests/cli-test.sh       # end to end in the installed SolidCraft (headless solidcraft-cli)
+```
 
-| Run 6, 73.8 cm³, SF 7.6 / 15.0 | Run 10, 30.0 cm³, SF 4.1 / 5.0 |
-|---|---|
-| ![run 6, stress under 50 N down](docs/runs/run6-down-iso.jpg) | ![run 10, stress under 50 N down](docs/runs/run10-down-iso.jpg) |
+`tests/run-all.sh` runs every check in one headless command (8 stages). Install the result as in
+[Install](#install), from `dist/gen-design-engine-<version>.zip`.
 
-All views of runs 6 to 11b, the numbers of runs 1 to 11b and the raw reports are in
-[docs/runs](docs/runs/README.md).
+## Tested SolidCraft versions
+
+| Plugin | SolidCraft | What was run |
+|---|---|---|
+| 0.14.2 | **0.50.0** | The plugin is unchanged; the manual says how to test a changed version with `tests/run-all.sh`, and the README gets the 3D showcase renders. `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`. |
+| 0.14.1 | **0.50.0** | The plugin is unchanged; adds `tests/run-all.sh`, one command that runs every check headless. All 8 stages, including `tests/cli-test.sh` and `solidcraft-cli plugin check`; `plugin test --require-cases` on the 13 cases. |
+| 0.14.0 | **0.49.1** | Self-checks, refusal codes, clamped-edge peak. `tests/cli-test.sh`, now also checking the cantilever's extrapolated peak against beam theory; `plugin test --require-cases` on the 13 cases. |
+| 0.13.0 | **0.48.1** | Build direction. `tests/cli-test.sh`, now with a build-direction plate: drawn volume equals the optimiser's, at most 2 cells needing support, one undo removes it; `plugin test --require-cases` on the 12 cases. |
+| 0.12.0 | **0.47.0** | `tests/cli-test.sh`; the bar bracket now sizes its bars by gradient first, and the run passes with it. |
+| 0.11.1 | **0.47.0** | `tests/cli-test.sh`, the bar bracket after its Combine, plus `plugin test --require-cases` on the 11 cases. |
+| 0.11.0 | **0.45.0** | `tests/cli-test.sh`: all 32 materials pass SolidCraft's card check and are kept after reopening; optimise-plate's strength estimate compared with stress-check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`. On 0.47.0 its bar bracket fails (the kernel refuses some bar joins, issue #123). |
+| 0.10.2, 0.10.1, 0.10.0, 0.9.0, 0.8.0 | 0.45.0 | The same. |
+| 0.7.1 | 0.45.0 | The same, without the bar bracket. |
+| 0.6.1 | 0.45.0 | Also with `solidcraft-cli plugin check`: no problems. |
+| 0.6.0 | 0.45.0, 0.44.1 | Also with corner rounding and the `plate_refine` build script. |
+| 0.3.x | 0.43.0 | |
+
+Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
+and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran
+out of fuel, which is why a build direction counts double.
 
 ## Hardening notes
 
