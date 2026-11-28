@@ -313,46 +313,53 @@ In full:
 - **Goal lightest** (`goal`, since 0.16): the least material whose von Mises stress stays under
   yield (or tensile strength) / `safety_factor` in every load case; `volume_share` is not used.
   One p-norm of the relaxed cell stresses per load case (P = 8, qp-relaxation q = 0.5, penalty 3
-  from the start), scaled to the true peak every 10 iterations (Le et al. 2010), MMA with a move
-  limit of 0.05, Heaviside projection raised by 1 per step to 6 (asymptotes reset at each step).
+  from the start), scaled to the true peak every 10 iterations (Le et al. 2010), aimed 3 % under
+  the limit, MMA with a move limit of 0.05 (0.02 once the projection is on, or while the peak is
+  over 1.2 times the limit, after Norato et al.), and Heaviside projection raised smoothly to 6.
   The cells at a point load or point support are left out of the stress and kept solid (a small
-  load pad). MMA is `src/mma.rs`, written from Svanberg's 2007 note (his own code is not used);
-  it reproduces the note's two-sphere example and a min-max case, and the stress gradient
-  (explicit and adjoint part) matches finite differences on two load cases. Why these settings:
-  at the papers' move limit of 0.1, or with projection doubling, a 60 x 30 cantilever collapsed
-  to a few per cent volume when the projection sharpened (28 Nov); at 0.05 with steps of 1 it held
-  the limit. After the run the density is cut at 0.5, or lower (down to 0.2) when that makes the
-  drawn part hold the limit on the grid (`goal.cuts_tried`). In SolidCraft 0.51.1 a 200 x 100 x 8
-  mm aluminium cantilever with 1500 N at safety factor 2 (120 cells, 79 iterations, about 5 s)
-  keeps 12 % of the plate and reads safety factor 2.05 on the drawn part. Corner rounding is added
-  afterwards and can raise the stress where members meet a held edge (2.0 fell to 1.65 with 4 mm
-  fillets). Needs at least 60 iterations. **It does not always hold the limit**: test matrix of 28
-  Nov (native, aluminium, rounding off; SF on the drawn part, against the SF asked for):
+  load pad). MMA is `src/mma.rs`, written from Svanberg's 2007 note (his own code is not used); it
+  reproduces the note's two-sphere example and a min-max case, and the stress gradient (explicit
+  and adjoint part) matches finite differences on two load cases.
+  **The drawn part is checked, not the optimiser's grey field.** The run keeps its design every 5
+  iterations over its second half; each is cut at 0.5, 0.4 and 0.3, cleaned up and rounded exactly as
+  it will be drawn, and solved in every load case. The lightest one that holds the limit on the grid
+  is drawn (`goal.drawn_from_iteration`, `goal.density_cut`, `goal.holds_limit_on_grid`); a design
+  that lost a load point is never counted. If none holds, the strongest is drawn and a warning says
+  so. Why: stress-constrained optimisation is not convex, and the run can end worse than an earlier
+  design; and the stress of a grey design understates the stress of its black-and-white cut (one MBB
+  plate held the limit in the optimiser and read safety factor 0.61 once drawn). Tuning alone did
+  not fix this (28 Nov): step-wise or doubling projection made the stress jump 50 to 80 % per step,
+  a move limit of 0.1 collapsed designs, and a running correction from the drawn part overshot.
+  Test matrix of 28 Nov (native, aluminium; safety factor of the drawn part on the grid):
 
-  | Case | Share | SF drawn |
+  | Case | Share | SF drawn (asked) |
   |---|---|---|
-  | cantilever 120 x 60 x 8, 1500 N, 60 cells, 70 it, SF 2 | 0.19 | 2.01 |
-  | same, 80 cells, 150 it | 0.21 | 2.01 |
-  | same, 60 cells, 60 it | 0.18 | 2.07 |
-  | same, SF 3 | 0.25 | 2.87 |
-  | MBB 150 x 60 x 6, 1000 N, 80 cells, 100 it, SF 2 | 0.21 | 2.16 |
-  | 2 load cases 120 x 60, 60 cells, 80 it, SF 2 | 0.13 | 2.10 |
-  | cantilever 200 x 100 x 8, 1500 N, 120 cells, 79 it, SF 2 | 0.12 | 1.42 |
-  | cantilever 120 x 60 x 8, 1500 N, 60 cells, 70 it, SF 1.5 | 0.12 | 0.45 (collapsed) |
-  | cantilever 120 x 60 x 8, 4000 N, 40 cells, 90 it, SF 2 | 0.47 | 0.83 |
+  | cantilever 120 x 60 x 8, 1500 N, 60 cells, 70 it | 0.21 | 2.02 (2) |
+  | same, 80 cells, 150 it | 0.21 | 2.11 (2) |
+  | same, 60 cells, 60 it | 0.25 | 2.23 (2) |
+  | same, SF 3 | 0.31 | 3.22 (3) |
+  | same, SF 1.5 | 0.18 | 1.60 (1.5) |
+  | same, 4 mm fillets | 0.35 | 2.02 (2) |
+  | cantilever 200 x 100 x 8, 1500 N, 120 cells, 79 it | 0.18 | 2.13 (2) |
+  | cantilever 120 x 60 x 8, 4000 N, 40 cells, 90 it | 0.74 | 2.13 (2) |
+  | same, 60 cells | 0.61 | 2.07 (2) |
+  | MBB 150 x 60 x 6, 1000 N, 80 cells, 100 it | 0.20 | 2.01 (2) |
+  | MBB, 2 mm / 4 mm fillets | 0.23 / 0.28 | 2.00 / 2.02 (2) |
+  | 2 load cases 120 x 60, 60 cells, 80 it | 0.11 | 2.60 (2) |
+  | post 100 x 100 x 5, side load 300 N, 60 cells, 80 it | 0.05 | 2.05 (2) |
 
-  Six of nine land within 5 % of the safety factor asked for; three miss, and then the reply's
-  strength estimate and a warning say so. A correction that measured the black-and-white part during
-  the run and tightened the target overshot (up to SF 3.2 for 2) and was taken out. Safeguards that
-  stayed: a move limit of 0.02 for 5 iterations after each sharpening step and while the peak is over
-  1.2 times the limit (after Norato et al.), and the lightest design that held the limit at the
-  final sharpness is returned when the run ends worse. Research: `Stress-Constrained SIMP with p-Norm and MMA in
-  WASM, November 2026` and `Multi-Load and Stress Constraints with MMA, November 2026`.
+  In SolidCraft 0.51.1 (optimised tier) a 200 x 100 x 8 mm cantilever with 1500 N: 120 cells x 75
+  iterations, 4.9 s, 15 % of the plate, SF 2.09; 80 cells x 150 iterations, SF 2.22. The check is on
+  the optimiser's grid (cell-centre stress, away from point loads and supports): run `stress-check`
+  on the drawn body before relying on it. Needs at least 60 iterations. Research: `Stress-Constrained
+  SIMP with p-Norm and MMA in WASM, November 2026` and `Multi-Load and Stress Constraints with MMA,
+  November 2026`.
 - **Work limit with load cases and goal lightest**: each load case counts once per iteration for a
   single case, twice with the sum of several, three times with the worst case and four times with
-  goal lightest (plus 4 iterations for the cut). Measured in SolidCraft on 28 Nov (optimised tier):
-  lightest 120 cells x 79 iterations fits the 1e11 fuel (x 107 did not); three cases worst-case 160
-  x 20 and summed 160 x 31 and 240 x 13 fit.
+  goal lightest (plus iterations / 12 + 2 iterations for checking the run's designs). Measured in
+  SolidCraft on 28 Nov (optimised tier): lightest 120 cells x 75, 100 x 100 and 80 x 150 fit the
+  1e11 fuel (an earlier 120 x 107 did not); three cases worst-case 160 x 20, and summed 160 x 31 and
+  240 x 13, fit.
 - **Symmetry** (`symmetry`, since 0.11): `left-right`, `top-bottom` or `both` keeps the shape
   mirrored about the middle of the plate whatever the loads, as the symmetry planes of other
   generative design tools. The optimiser averages each cell's sensitivity with its mirror images,

@@ -1315,8 +1315,10 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         1
     };
     let solves = cases * per_case;
-    // lightest: up to 7 cuts of the result, one solve per load case each (about 4 iterations' work)
-    if nx * ny * (p.iterations + if lightest { 4 } else { 0 }) * weight * solves > limits.max_work {
+    // lightest: the checks of the run's designs (every 5 iterations over the second half, 3 cuts each, one solve
+    // per load case): about iterations / 12 + 2 iterations' work
+    let checks = if lightest { p.iterations / 12 + 2 } else { 0 };
+    if nx * ny * (p.iterations + checks) * weight * solves > limits.max_work {
         return Err(Failure::refuse(
             "iterations",
             Code::TooMuch,
@@ -1441,37 +1443,88 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             })
             .fold(0.0, f64::max)
     };
+    // Goal lightest: which design to draw. The run's designs (every 5 iterations over its second half, and the
+    // last) are each cut at 0.5, 0.4 and 0.3 and checked as drawn, all load cases: the lightest that holds the
+    // limit is drawn; when none does, the one with the highest safety factor, and the reply says so.
+    // every node with a force in some load case, and whether a part touches all of them
+    let load_nodes: Vec<usize> = {
+        let mut v: Vec<usize> = problem
+            .load_vectors()
+            .iter()
+            .flat_map(|f| (0..f.len() / 2).filter(move |&nd| f.get(2 * nd).copied().unwrap_or(0.0) != 0.0 || f.get(2 * nd + 1).copied().unwrap_or(0.0) != 0.0))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let off_part_count = |m: &Mask| -> usize {
+        load_nodes
+            .iter()
+            .filter(|&&nd| {
+                let (i, j) = ((nd / (ny + 1)) as i64, (nd % (ny + 1)) as i64);
+                ![(i, j), (i - 1, j), (i, j - 1), (i - 1, j - 1)].iter().any(|&(a, b)| a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < ny && m.get(a, b))
+            })
+            .count()
+    };
     let mut cut = 0.5;
-    let mut cuts_tried: Vec<Value> = Vec::new();
+    let mut chosen_iteration = out.history.len().saturating_sub(1);
+    let mut checked = 0usize;
+    let mut verified = false;
+    let mut drawn: Option<Vec<f64>> = None;
     if lightest && let Some((allowed, _)) = strengths.allowable_mpa(needed_sf) {
-        host.progress(0.71, "Choosing where to cut the density");
+        host.progress(0.71, "Checking the run's designs as drawn");
         let void_cells = problem.void_cells();
-        for t in [0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2] {
-            // the part as it will be drawn: the same clean-up, rounding and refill as below
-            let Some(mut m) = Mask::from_density(&out.density, nx, ny, t) else { break };
-            m.keep_connected_to(&seeds);
-            if m.count() == 0 {
-                continue;
+        let mut candidates: Vec<(usize, &[f64])> = out.snapshots.iter().map(|s| (s.iteration, s.density.as_slice())).collect();
+        if out.snapshots.last().is_none_or(|s| s.iteration + 1 != out.history.len()) {
+            candidates.push((out.history.len().saturating_sub(1), out.density.as_slice()));
+        }
+        // (share, peak, iteration, cut, density) of the lightest passing, and of the strongest
+        let mut lightest_ok: Option<(f64, f64, usize, f64, &[f64])> = None;
+        let mut strongest: Option<(f64, f64, usize, f64, &[f64])> = None;
+        for &(iteration, density) in &candidates {
+            if host.cancelled() {
+                return Err(Failure::Cancelled);
             }
-            m.round_inside_corners(round_mm / cell);
-            m.clear(&void_cells);
-            if m.close_diagonal_contacts().is_err() {
-                continue;
-            }
-            let peak = grid_peak(&m);
-            cuts_tried.push(json!({ "cut": t, "peak_mpa": round(peak, 2), "share": round(m.count() as f64 / (nx * ny) as f64, 4) }));
-            if peak <= allowed {
-                cut = t;
-                break;
+            for t in [0.5, 0.4, 0.3] {
+                // the part as it will be drawn: the same clean-up, rounding and refill as below
+                let Some(mut m) = Mask::from_density(density, nx, ny, t) else { continue };
+                m.keep_connected_to(&seeds);
+                if m.count() == 0 {
+                    continue;
+                }
+                m.round_inside_corners(round_mm / cell);
+                m.clear(&void_cells);
+                if m.close_diagonal_contacts().is_err() {
+                    continue;
+                }
+                // a part that lost a load point carries nothing there: its low stress is no pass
+                if off_part_count(&m) > 0 {
+                    continue;
+                }
+                let peak = grid_peak(&m);
+                checked += 1;
+                let share = m.count() as f64 / (nx * ny) as f64;
+                let row = (share, peak, iteration, t, density);
+                if peak <= allowed && lightest_ok.is_none_or(|b| share < b.0) {
+                    lightest_ok = Some(row);
+                }
+                if strongest.is_none_or(|b| peak < b.1) {
+                    strongest = Some(row);
+                }
             }
         }
-        // none passes: the optimiser's own cut (a lower one only adds material); the warning gives the
-        // safety factor and the thickness that would reach it
+        verified = lightest_ok.is_some();
+        if let Some((_, _, iteration, t, density)) = lightest_ok.or(strongest) {
+            cut = t;
+            chosen_iteration = iteration;
+            drawn = Some(density.to_vec());
+        }
     }
+    let drawn_density: &[f64] = drawn.as_deref().unwrap_or(&out.density);
 
     // Density -> solid cells connected to the fixed edge -> outlines.
     host.progress(0.72, "Tracing the outline");
-    let mut mask = Mask::from_density(&out.density, nx, ny, cut).ok_or_else(|| Failure::Internal("density grid has the wrong size".into()))?;
+    let mut mask = Mask::from_density(drawn_density, nx, ny, cut).ok_or_else(|| Failure::Internal("density grid has the wrong size".into()))?;
     let dropped = mask.keep_connected_to(&seeds);
     let kept_lost = problem.custom.keep.iter().filter(|&&c| !mask.get((c / ny) as i64, (c % ny) as i64)).count();
     if mask.count() == 0 {
@@ -1662,10 +1715,9 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         warnings.push("The stiffness check of the result did not converge; its deflection and strength estimate are unreliable (no strength estimate given).".into());
     }
     let last_ratio = out.history.last().map_or(0.0, |i| i.stress_ratio);
-    if lightest && last_ratio > 1.05 {
+    if lightest && !verified {
         warnings.push(format!(
-            "The optimiser ended with its stress {:.0} % over the limit (yield / {needed_sf}): give it more iterations, or a lower safety factor, or a thicker plate.",
-            100.0 * (last_ratio - 1.0)
+            "None of the {checked} designs checked from this run held the stress limit (yield / {needed_sf}) once drawn; the strongest is drawn. Give it more cells or iterations, a thicker plate, or a lower safety factor."
         ));
     }
     if let Some((_, _, Some(((v, at), nsf)))) = &strength_estimate
@@ -1702,15 +1754,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         warnings.push(format!("The result holds {:.0} % of the cells, the target was {:.0} %.", share_found * 100.0, share * 100.0));
     }
     // a load whose node touches no solid cell acts on nothing: the deflection and stresses mean nothing
-    let off_part = problem
-        .load_vectors()
-        .iter()
-        .flat_map(|f| (0..f.len() / 2).filter(move |&nd| f.get(2 * nd).copied().unwrap_or(0.0) != 0.0 || f.get(2 * nd + 1).copied().unwrap_or(0.0) != 0.0))
-        .filter(|&nd| {
-            let (i, j) = ((nd / (ny + 1)) as i64, (nd % (ny + 1)) as i64);
-            ![(i, j), (i - 1, j), (i, j - 1), (i - 1, j - 1)].iter().any(|&(a, b)| a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < ny && mask.get(a, b))
-        })
-        .count();
+    let off_part = off_part_count(&mask);
     if off_part > 0 {
         warnings.push(format!("{off_part} load point(s) are not on the drawn part (the material there was dropped or never formed): its deflection and stresses mean nothing. Give the optimiser more iterations, more material or a keep area at the load."));
     }
@@ -1738,9 +1782,11 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
                 "goal": "lightest",
                 "stress_limit_mpa": strengths.allowable_mpa(needed_sf).map(|a| round(a.0, 2)),
                 "optimiser_peak_over_limit": round(last_ratio, 3),
+                "drawn_from_iteration": chosen_iteration + 1,
                 "density_cut": cut,
-                "cuts_tried": cuts_tried,
-                "note": "The least material whose stress stays under yield (or tensile strength) / safety_factor in every load case: one p-norm of the cell stresses per load case (exponent 8, stress relaxation 0.5), scaled to the true peak every 10 iterations, and MMA. The drawn part is cut from the density field at density_cut: 0.5, or lower (down to 0.2) when a lower cut makes the drawn part hold the limit on the grid in every load case (cuts_tried; when none does, 0.5). The fillets of round_mm are added after the optimisation and can raise the stress where members meet a held edge. The cells at a point load or point support are left out of the stress and kept solid (a small load pad), so check them with stress-check. volume_share is not used.",
+                "designs_checked": checked,
+                "holds_limit_on_grid": verified,
+                "note": "The least material whose stress stays under yield (or tensile strength) / safety_factor in every load case: one p-norm of the cell stresses per load case (exponent 8, stress relaxation 0.5), scaled to the true peak every 10 iterations, and MMA. The run keeps its design every 5 iterations over its second half; each is cut at 0.5, 0.4 and 0.3 and checked as drawn in every load case, and the lightest that holds the limit is drawn (drawn_from_iteration, density_cut; holds_limit_on_grid false: none did, and the strongest is drawn). The fillets of round_mm are added after the optimisation and can raise the stress where members meet a held edge. The cells at a point load or point support are left out of the stress and kept solid (a small load pad), so check them with stress-check. volume_share is not used.",
             })
         } else {
             json!({ "goal": "stiffness", "combine": if cases > 1 { combine_word } else { "single load case" } })
