@@ -132,6 +132,9 @@ got=$(jq -r '.[1].bodies[0].volume_mm3' plate.out)
 python3 -I -c "import sys; w,g=$want,$got; sys.exit(0 if abs(g-w)/w < 0.01 else 1)" || fail "plate volume $got mm3, optimiser says $want"
 jq -e '.[1].bodies[0] | .bbox.min[0] >= -0.01 and .bbox.min[1] >= -0.01 and .bbox.max[0] <= 120.01 and .bbox.max[1] <= 60.01 and (.bbox.max[2] - .bbox.min[2]) > 7.99 and (.bbox.max[2] - .bbox.min[2]) < 8.01 and .material == "Aluminium 6061-T6"' plate.out >/dev/null || fail "plate bbox/material: $(jq -c '.[1].bodies[0]' plate.out)"
 jq -e '(.[3].bodies // .[3]) | tostring | contains("Optimised plate") | not' plate.out >/dev/null || fail "undo left the plate behind: $(jq -c '.[3]' plate.out)"
+# the strength estimate also reports the peak next to the point load (cantilever tip), with the cell size
+jq -e '.[0].result.strength_estimate | (.cell_mm > 0) and (.near_points.peak_von_mises_mpa > 0) and (.near_points.passes | type == "boolean")' plate.out >/dev/null \
+  || fail "optimise-plate strength estimate lacks near_points/cell_mm: $(jq -c '.[0].result.strength_estimate' plate.out)"
 echo "optimise-plate: $(jq -r '.[0].result.design | "\(.outlines) outlines, \(.mass_g) g, share \(.volume_share_found)"' plate.out), solid $got mm3 = optimiser $want mm3; one undo removes it"
 
 # 5b2. The same plate with a build direction: drawn as the optimiser says, self-supporting on the

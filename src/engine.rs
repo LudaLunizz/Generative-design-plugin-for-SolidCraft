@@ -1288,29 +1288,54 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let to_mpa = if load == LoadCase::Custom { 1.0 } else { force } / (thickness * cell);
     let vm = crate::topo2d::cell_von_mises(&problem, &solved.u, &solid);
     let singular = problem.singular_cells();
-    let mut counted: Vec<(f64, usize)> = vm
+    // Cells away from the points (the estimate) and the cells left out next to them: their peak grows
+    // as the cells shrink (a point force has no finite stress), so it is reported beside the estimate,
+    // with the cell size, not hidden.
+    let (mut counted, mut near): (Vec<_>, Vec<_>) = vm
         .iter()
         .enumerate()
-        .filter(|&(e, _)| solid.get(e).copied().unwrap_or(false) && !singular.get(e).copied().unwrap_or(false))
+        .filter(|&(e, _)| solid.get(e).copied().unwrap_or(false))
         .map(|(e, v)| (v * to_mpa, e))
-        .collect();
+        .partition(|&(_, e)| !singular.get(e).copied().unwrap_or(false));
     counted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // every solid cell next to a point: the near-point peak is all there is, and it says so
+    let near_only = counted.is_empty() && !near.is_empty();
+    if near_only {
+        std::mem::swap(&mut counted, &mut near);
+    }
+    let at_mm = |at: usize| json!([round(((at / ny) as f64 + 0.5) * cell, 2), round(((at % ny) as f64 + 0.5) * cell, 2)]);
     let strength = strengths.allowable_mpa(1.0);
     let strength_estimate = match (counted.last().copied(), strength) {
         (Some((peak, at)), Some((strength_mpa, based_on))) if peak > 0.0 && solved.converged() => {
             let p99 = counted.get((counted.len() * 99 / 100).min(counted.len() - 1)).map_or(peak, |c| c.0);
             let sf = strength_mpa / peak;
+            let near_peak = near.last().copied();
+            let near_sf = near_peak.map(|(v, _)| strength_mpa / v);
             Some((json!({
                 "peak_von_mises_mpa": round(peak, 3),
                 "p99_von_mises_mpa": round(p99, 3),
-                "at_mm": [round(((at / ny) as f64 + 0.5) * cell, 2), round(((at % ny) as f64 + 0.5) * cell, 2)],
+                "at_mm": at_mm(at),
+                "peak_read": if near_only { "near_points_only" } else { "away_from_points" },
+                "cell_mm": round(cell, 3),
                 "strength_mpa": round(strength_mpa, 1),
                 "based_on": based_on,
                 "safety_factor": round(sf, 2),
                 "needed": needed_sf,
                 "passes": sf >= needed_sf,
-                "note": "Plane stress at the cell centres of the optimiser's grid, without the cells within 2.5 cells of a point load or point support: a quick estimate. It can differ from stress-check on its finer grid, which reads round edges at the surface and extrapolates the peak to the corners of a held edge (120 x 60 cantilever, 500 N: peak 16.6 MPa here, 13.9 MPa in stress-check; 99th percentile 10.0 and 9.8 MPa), so rely on stress-check on the drawn body.",
-            }), sf))
+                "near_points": near_peak.zip(near_sf).map(|((v, at), nsf)| json!({
+                    "peak_von_mises_mpa": round(v, 3),
+                    "at_mm": at_mm(at),
+                    "safety_factor": round(nsf, 2),
+                    "passes": nsf >= needed_sf,
+                    "note": "The largest stress in the cells within 2.5 cells of a point load or point support. A force on one point has no finite stress, so this grows on finer grids and is not a real value: it shows how much the part depends on the load or support being spread.",
+                })),
+                "note": if near_only {
+                    "Every solid cell lies within 2.5 cells of a point load or point support, so this peak is read there: it grows on finer grids and is not a real value. Spread the loads (a pad or hole ring in the setup) or use more cells, and rely on stress-check on the drawn body."
+                } else {
+                    "Plane stress at the cell centres of the optimiser's grid, read away from the cells within 2.5 cells of a point load or point support; the peak in those cells is in near_points. A quick estimate: it can differ from stress-check on its finer grid, which reads round edges at the surface and extrapolates the peak to the corners of a held edge (120 x 60 cantilever, 500 N: peak 16.6 MPa here, 13.9 MPa in stress-check; 99th percentile 10.0 and 9.8 MPa), so rely on stress-check on the drawn body."
+                },
+            }), sf, near_peak.zip(near_sf)))
         }
         _ => None,
     };
@@ -1377,7 +1402,15 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if !solved.converged() {
         warnings.push("The stiffness check of the result did not converge; its deflection and strength estimate are unreliable (no strength estimate given).".into());
     }
-    if let Some((_, sf)) = &strength_estimate
+    if let Some((_, _, Some(((v, at), nsf)))) = &strength_estimate
+        && *nsf < needed_sf
+    {
+        let (x, y) = (((*at / ny) as f64 + 0.5) * cell, ((*at % ny) as f64 + 0.5) * cell);
+        warnings.push(format!(
+            "Next to a point load or point support the grid reads {v:.1} MPa at ({x:.1}, {y:.1}) mm: safety factor {nsf:.2}, below the {needed_sf} needed (cells of {cell:.2} mm). A force on one point has no finite stress, so this grows on finer grids: spread the load or support (a pad, or a hole ring in the setup) and run stress-check on the body to read it."
+        ));
+    }
+    if let Some((_, sf, _)) = &strength_estimate
         && *sf < needed_sf
     {
         // in-plane stress goes with 1 / thickness
@@ -2420,6 +2453,39 @@ mod tests {
         assert!(warn_b.contains("mm thick"), "{warn_b}");
         let (_, _, _, sym) = sf(500.0, 2.0, "both");
         assert_eq!(sym, "both");
+    }
+
+    #[test]
+    fn optimise_plate_reports_the_peak_next_to_the_points() {
+        // the cantilever's tip force sits on one node: its cells are left out of the estimate, and
+        // their (grid-dependent) peak is reported beside it with the cell size
+        let mut p = small_plate();
+        p["load_case"] = json!("mbb");
+        p["force_n"] = json!(500.0);
+        p["safety_factor"] = json!(2.0);
+        let out = run(&mut Fake::default(), "optimise-plate", p.clone()).unwrap();
+        let s = &out["strength_estimate"];
+        assert_eq!(s["peak_read"], "away_from_points");
+        assert!(s["cell_mm"].as_f64().unwrap() > 0.0);
+        let near = &s["near_points"];
+        let (peak, near_peak) = (s["peak_von_mises_mpa"].as_f64().unwrap(), near["peak_von_mises_mpa"].as_f64().unwrap());
+        assert!(near_peak > peak, "{near_peak} vs {peak}");
+        assert!(near["safety_factor"].as_f64().unwrap() < s["safety_factor"].as_f64().unwrap());
+        // a force where the estimate passes but the point does not: the estimate stays, a warning names the point
+        let needed = (s["safety_factor"].as_f64().unwrap() + near["safety_factor"].as_f64().unwrap()) / 2.0;
+        p["safety_factor"] = json!(needed);
+        let out = run(&mut Fake::default(), "optimise-plate", p).unwrap();
+        let s = &out["strength_estimate"];
+        assert!(s["passes"].as_bool().unwrap() && !s["near_points"]["passes"].as_bool().unwrap());
+        let warnings = out["warnings"].to_string();
+        assert!(warnings.contains("Next to a point load or point support"), "{warnings}");
+        assert!(!warnings.contains("mm thick"), "{warnings}");
+        // the cantilever peaks at its clamped corner, away from the tip force: near_points is still
+        // reported, lower, and gives no warning
+        let out = run(&mut Fake::default(), "optimise-plate", small_plate()).unwrap();
+        let s = &out["strength_estimate"];
+        assert!(s["near_points"]["peak_von_mises_mpa"].as_f64().unwrap() < s["peak_von_mises_mpa"].as_f64().unwrap());
+        assert!(!out["warnings"].to_string().contains("Next to a point load"));
     }
 
     #[test]
