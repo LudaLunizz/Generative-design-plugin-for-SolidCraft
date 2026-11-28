@@ -236,7 +236,7 @@ In full:
 - **`gen-design-engine.apply-material`** (edit). Creates the chosen library material in the design (once, with its full engineering card) and assigns it to a body (empty = every body; scripts may pass a `bodies` list). One undo step.
 - **`gen-design-engine.material-report`** (read). Per body: material, volume, mass, stiffness, yield/tensile strength and the allowable stress at a safety factor.
 - **`gen-design-engine.stress-check`** (read). Plane-stress analysis of a flat body: fixed faces, load faces and a force in N; gives peak von Mises stress and where, the safety factor against the material's strength (pass/fail), the largest displacement, and a text heat map.
-- **`gen-design-engine.optimise-plate`** (edit). Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads, solid areas and holes) for stiffness at a chosen material share, then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes and an optional printing limit (build direction, 45 degree overhangs). Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield).
+- **`gen-design-engine.optimise-plate`** (edit). Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads in up to 4 load cases, solid areas and holes) for stiffness at a chosen material share (several load cases: their sum or the worst one), or for the least material under yield / safety factor (goal lightest), then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes and an optional printing limit (build direction, 45 degree overhangs). Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield).
 - **`gen-design-engine.bar-bracket`** (edit). Designs a wall bracket of round bars: a ground structure of candidate bars from the plate to a load pad, a minimum-compliance layout over the load cases (down with the side load both ways, times a knock factor), every kept bar sized for strength (with the print layers) and Euler buckling, never under the thinnest printable bar. The bars are first sized one by one to their own force (fully stressed design); with `sizing` set to `gradient` (the default) a second pass then minimises the bar volume with a strength and an Euler buckling constraint per bar and load case, counting the load that moves between bars when one gets thinner (adjoint sensitivities, convex approximation), and keeps its result only when every limit holds and it is lighter. The result reports the sizing used and the saving. Bars that cross become a joint (both split there); bars that meet differ in diameter by at least 0.1 mm (rounded up). Builds plate, countersunk screw holes, pad, bars (cylinders, ends run into plate and pad) and ball joints with the library material, in one undo step. A big bracket that would run past SolidCraft's 30 s plugin limit comes back partly as separate bodies with a ready `combine` (one `solid.combine` makes one body). Reports every bar's force, diameter and safety factors. The plate, pad and joints are not checked: run a 3D check on the exported STL.
 - **`gen-design-engine.materials`** (read). Lists the library with its values. Runs no app commands.
 - **`gen-design-engine.solver-benchmark`** (read). Runs the 2D SIMP optimiser on a test case and reports the work done (development tool).
@@ -303,6 +303,56 @@ In full:
   outlines touch, a gentler pass is used (down to the plain stair-step midpoints).
 - It is checked in SolidCraft: the extruded solid has the same volume as the optimiser's own area,
   and one undo removes sketch, body and material assignment.
+- **Load cases** (since 0.16): in a custom setup, `|` in `load=` starts the next load case, which
+  acts on its own (up to 4: `load=120:60:0:-500 | 120:0:0:500`). With `goal` stiffness, `combine`
+  is `sum` (the default: their compliances added, optimality criteria) or `worst` (the worst case
+  made as stiff as possible: MMA in its min-max form, a_i = 1, no extra variable). The reply's
+  `load_cases` gives every case's deflection and safety factor, and the strength estimate reports
+  the case with the lowest. Research: `Weighted-Sum versus Worst-Case Multi-Load SIMP on GPU,
+  November 2026` (weighted sum is the default but not risk-averse; both need one solve per case).
+- **Goal lightest** (`goal`, since 0.16): the least material whose von Mises stress stays under
+  yield (or tensile strength) / `safety_factor` in every load case; `volume_share` is not used.
+  One p-norm of the relaxed cell stresses per load case (P = 8, qp-relaxation q = 0.5, penalty 3
+  from the start), scaled to the true peak every 10 iterations (Le et al. 2010), MMA with a move
+  limit of 0.05, Heaviside projection raised by 1 per step to 6 (asymptotes reset at each step).
+  The cells at a point load or point support are left out of the stress and kept solid (a small
+  load pad). MMA is `src/mma.rs`, written from Svanberg's 2007 note (his own code is not used);
+  it reproduces the note's two-sphere example and a min-max case, and the stress gradient
+  (explicit and adjoint part) matches finite differences on two load cases. Why these settings:
+  at the papers' move limit of 0.1, or with projection doubling, a 60 x 30 cantilever collapsed
+  to a few per cent volume when the projection sharpened (28 Nov); at 0.05 with steps of 1 it held
+  the limit. After the run the density is cut at 0.5, or lower (down to 0.2) when that makes the
+  drawn part hold the limit on the grid (`goal.cuts_tried`). In SolidCraft 0.51.1 a 200 x 100 x 8
+  mm aluminium cantilever with 1500 N at safety factor 2 (120 cells, 79 iterations, about 5 s)
+  keeps 12 % of the plate and reads safety factor 2.05 on the drawn part. Corner rounding is added
+  afterwards and can raise the stress where members meet a held edge (2.0 fell to 1.65 with 4 mm
+  fillets). Needs at least 60 iterations. **It does not always hold the limit**: test matrix of 28
+  Nov (native, aluminium, rounding off; SF on the drawn part, against the SF asked for):
+
+  | Case | Share | SF drawn |
+  |---|---|---|
+  | cantilever 120 x 60 x 8, 1500 N, 60 cells, 70 it, SF 2 | 0.19 | 2.01 |
+  | same, 80 cells, 150 it | 0.21 | 2.01 |
+  | same, 60 cells, 60 it | 0.18 | 2.07 |
+  | same, SF 3 | 0.25 | 2.87 |
+  | MBB 150 x 60 x 6, 1000 N, 80 cells, 100 it, SF 2 | 0.21 | 2.16 |
+  | 2 load cases 120 x 60, 60 cells, 80 it, SF 2 | 0.13 | 2.10 |
+  | cantilever 200 x 100 x 8, 1500 N, 120 cells, 79 it, SF 2 | 0.12 | 1.42 |
+  | cantilever 120 x 60 x 8, 1500 N, 60 cells, 70 it, SF 1.5 | 0.12 | 0.45 (collapsed) |
+  | cantilever 120 x 60 x 8, 4000 N, 40 cells, 90 it, SF 2 | 0.47 | 0.83 |
+
+  Six of nine land within 5 % of the safety factor asked for; three miss, and then the reply's
+  strength estimate and a warning say so. A correction that measured the black-and-white part during
+  the run and tightened the target overshot (up to SF 3.2 for 2) and was taken out. Safeguards that
+  stayed: a move limit of 0.02 for 5 iterations after each sharpening step and while the peak is over
+  1.2 times the limit (after Norato et al.), and the lightest design that held the limit at the
+  final sharpness is returned when the run ends worse. Research: `Stress-Constrained SIMP with p-Norm and MMA in
+  WASM, November 2026` and `Multi-Load and Stress Constraints with MMA, November 2026`.
+- **Work limit with load cases and goal lightest**: each load case counts once per iteration for a
+  single case, twice with the sum of several, three times with the worst case and four times with
+  goal lightest (plus 4 iterations for the cut). Measured in SolidCraft on 28 Nov (optimised tier):
+  lightest 120 cells x 79 iterations fits the 1e11 fuel (x 107 did not); three cases worst-case 160
+  x 20 and summed 160 x 31 and 240 x 13 fit.
 - **Symmetry** (`symmetry`, since 0.11): `left-right`, `top-bottom` or `both` keeps the shape
   mirrored about the middle of the plate whatever the loads, as the symmetry planes of other
   generative design tools. The optimiser averages each cell's sensitivity with its mirror images,

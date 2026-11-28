@@ -13,6 +13,7 @@
 //!   setup="fixed=left; load=..." (with load=custom, as in the plugin)
 //!   build=none (or up, down, left, right: printing limit, 45 degree overhangs)
 //!   symmetry=none (or left-right, top-bottom, both)   sf=2 (safety factor for the strength estimate)
+//!   goal=stiffness (or lightest: least material under yield / sf)   combine=sum (or worst, for several load cases)
 //!   gpu=1 (default; needs a build with --features gpu, else the CPU multigrid is used)
 //!   gpu_max=80 (largest GPU busy share, percent)
 //!
@@ -28,7 +29,7 @@ use serde_json::{Value, json};
 /// Records the edit commands instead of running them; answers the reads as an empty design.
 const KEYS: &[&str] = &[
     "width", "height", "thickness", "material", "load", "force", "share", "cells", "iterations", "min_member", "round", "name", "setup",
-    "symmetry", "build", "sf", "gpu", "gpu_max",
+    "symmetry", "build", "sf", "goal", "combine", "gpu", "gpu_max",
 ];
 
 struct Recorder {
@@ -138,6 +139,8 @@ fn main() {
         symmetry: text("symmetry", "none"),
         build_direction: text("build", "none"),
         safety_factor: num("sf", 2.0),
+        goal: text("goal", "stiffness"),
+        combine: text("combine", "sum"),
     };
     let limits = PlateLimits {
         max_cells: 400_000,

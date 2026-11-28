@@ -107,6 +107,7 @@ impl BeamSpec {
             mirror_x: false,
             mirror_y: false,
             build: crate::overhang::Build::None,
+            goal: crate::topo2d::Goal::default(),
         };
         p.check()?;
         Ok(p)

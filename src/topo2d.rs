@@ -86,8 +86,31 @@ pub struct Custom {
     pub fixed_nodes: Vec<usize>,
     /// (node, force along x, force along y).
     pub loads: Vec<(usize, f64, f64)>,
+    /// Further load cases, each acting on its own (the first case is `loads`).
+    pub cases: Vec<Vec<(usize, f64, f64)>>,
     pub keep: Vec<usize>,
     pub void: Vec<usize>,
+}
+
+/// What the optimiser aims for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Goal {
+    /// The stiffest part at the material share `volfrac`. With several load cases: the sum of their
+    /// compliances (`worst` false, optimality criteria), or the worst of them (`worst` true, MMA in
+    /// its min-max form).
+    Stiffness { worst: bool },
+    /// The least material that keeps the stress of every load case under `limit` (von Mises, in the
+    /// grid's units: Young's modulus 1, unit thickness and cells, the load as given). One p-norm
+    /// of the relaxed cell stresses per load case (exponent `p_norm`, stress relaxation q = 0.5),
+    /// scaled each iteration to the true peak (Le et al. 2010), and MMA. Cells next to a point load
+    /// or point support are left out ([`Problem::singular_cells`]).
+    Lightest { limit: f64, p_norm: f64 },
+}
+
+impl Default for Goal {
+    fn default() -> Self {
+        Goal::Stiffness { worst: false }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -128,9 +151,12 @@ pub struct Problem {
     /// Printing limit: the part grows from a baseplate on one edge and nothing may hang over
     /// (45 degrees), see [`crate::overhang`]. `Build::None` leaves the design free.
     pub build: Build,
+    pub goal: Goal,
 }
 
 pub const MAX_ELEMENTS: usize = 250_000;
+/// Load cases a custom setup may have.
+pub const MAX_CASES: usize = 4;
 
 impl Problem {
     pub fn check(&self) -> Result<(), String> {
@@ -161,6 +187,15 @@ impl Problem {
         }
         if !(1..=5000).contains(&self.max_iterations) || !(1..=100_000).contains(&self.cg_max) {
             return Err("max_iterations 1-5000, cg_max 1-100000".into());
+        }
+        if let Goal::Lightest { limit, p_norm } = self.goal {
+            if !(limit.is_finite() && limit > 0.0) {
+                return Err("goal: the stress limit must be above 0".into());
+            }
+            range(p_norm, 2.0, 30.0, "p_norm")?;
+        }
+        if self.custom.cases.len() > MAX_CASES - 1 {
+            return Err(format!("at most {MAX_CASES} load cases"));
         }
         Ok(())
     }
@@ -194,6 +229,7 @@ impl Problem {
     /// Cells the optimiser must keep solid: under the load pad (top two rows), where the weight
     /// bears on the part.
     pub fn passive_cells(&self) -> Vec<usize> {
+        let void: std::collections::BTreeSet<usize> = self.custom.void.iter().copied().collect();
         let mut cells = match self.load {
             LoadCase::TipPad(pad) => {
                 let pad = pad.clamp(1, self.nx);
@@ -203,6 +239,15 @@ impl Problem {
             _ => Vec::new(),
         };
         cells.extend(self.custom.keep.iter().copied().filter(|&c| c < self.nx * self.ny));
+        if matches!(self.goal, Goal::Lightest { .. }) {
+            // the stress measure leaves out the cells at a point load or point support; left free, the
+            // optimiser would empty them and the load would hang on void: they stay solid (a load pad)
+            let singular = self.singular_cells();
+            let rows: Vec<usize> = (0..self.nx).map(|i| self.active_rows(i)).collect();
+            cells.extend((0..self.nx * self.ny).filter(|&e| {
+                singular.get(e).copied().unwrap_or(false) && !void.contains(&e) && (e % self.ny) < rows.get(e / self.ny).copied().unwrap_or(self.ny)
+            }));
+        }
         cells.sort_unstable();
         cells.dedup();
         cells
@@ -301,6 +346,28 @@ impl Problem {
         }
         (fixed, f)
     }
+
+    /// The load vector of every load case: the one of [`Problem::supports_and_load`], then the
+    /// custom setup's further cases.
+    pub fn load_vectors(&self) -> Vec<Vec<f64>> {
+        let (_, f) = self.supports_and_load();
+        let mut out = vec![f];
+        if self.load == LoadCase::Custom {
+            for case in &self.custom.cases {
+                let mut g = vec![0.0; self.ndof()];
+                for &(node, fx, fy) in case {
+                    if let Some(v) = g.get_mut(2 * node) {
+                        *v += fx;
+                    }
+                    if let Some(v) = g.get_mut(2 * node + 1) {
+                        *v += fy;
+                    }
+                }
+                out.push(g);
+            }
+        }
+        out
+    }
 }
 
 /// Von Mises stress at the centre of every cell for Young's modulus 1, unit thickness and unit
@@ -343,7 +410,8 @@ impl Problem {
     /// every refinement and means nothing: a node with force, or a held node with no held
     /// neighbour (a held edge or ring is a real support and is not marked).
     pub fn singular_cells(&self) -> Vec<bool> {
-        let (fixed, f) = self.supports_and_load();
+        let (fixed, _) = self.supports_and_load();
+        let loads = self.load_vectors();
         let n = self.nodes_y();
         let held = |i: i64, j: i64| -> bool {
             i >= 0 && j >= 0 && i <= self.nx as i64 && j <= self.ny as i64 && {
@@ -355,7 +423,7 @@ impl Problem {
         for i in 0..=self.nx as i64 {
             for j in 0..=self.ny as i64 {
                 let k = 2 * (i as usize * n + j as usize);
-                let loaded = f.get(k).copied().unwrap_or(0.0) != 0.0 || f.get(k + 1).copied().unwrap_or(0.0) != 0.0;
+                let loaded = loads.iter().any(|f| f.get(k).copied().unwrap_or(0.0) != 0.0 || f.get(k + 1).copied().unwrap_or(0.0) != 0.0);
                 let point_support = held(i, j) && (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).filter(|&(a, b)| (a, b) != (0, 0) && held(i + a, j + b)).count() == 0;
                 if !(loaded || point_support) {
                     continue;
@@ -487,7 +555,11 @@ pub fn solve(s: &System, start: Option<Vec<f64>>, clock: &dyn Fn() -> f64) -> An
 }
 
 pub struct Iteration {
+    /// The compliance (several load cases: their sum, or the worst with `Goal::Stiffness { worst }`).
     pub compliance: f64,
+    /// `Goal::Lightest`: the highest cell stress of any load case over the limit (1 = at the limit),
+    /// cells next to point loads and supports left out; else 0.
+    pub stress_ratio: f64,
     pub volume: f64,
     pub change: f64,
     pub cg_iterations: usize,
@@ -770,8 +842,483 @@ impl Pipeline {
     }
 }
 
+/// One stiffness matrix ready to solve with several right-hand sides: the load cases and the stress
+/// adjoints of one design share its multigrid hierarchy (built once per design, not per solve).
+pub struct Prepared {
+    nx: usize,
+    ny: usize,
+    nu: f64,
+    modulus: Vec<f64>,
+    fixed: Vec<bool>,
+    solver: Solver,
+    cg_tol: f64,
+    cg_max: usize,
+    coarse_budget: usize,
+    prep: Prep,
+    /// Seconds spent building the preconditioner.
+    pub setup_s: f64,
+}
+
+enum Prep {
+    Jacobi { fine: Level, inv: Vec<f64> },
+    Multigrid { h: Hierarchy },
+    /// The GPU path builds its own setup per solve (it falls back to the CPU inside `solve`).
+    Gpu,
+}
+
+impl Prepared {
+    pub fn new(p: &Problem, modulus: &[f64], clock: &dyn Fn() -> f64) -> Prepared {
+        let t0 = clock();
+        let (fixed, _) = p.supports_and_load();
+        let settings = Settings { coarse_budget: if p.coarse_budget > 0 { p.coarse_budget } else { Settings::default().coarse_budget }, ..Settings::default() };
+        let fine = || Level { nx: p.nx, ny: p.ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(p.nu)), modulus: modulus.to_vec() }, fixed: fixed.clone() };
+        let prep = match p.solver {
+            Solver::Jacobi => {
+                let level = fine();
+                let inv = level.diagonal().iter().map(|d| 1.0 / d).collect();
+                Prep::Jacobi { fine: level, inv }
+            }
+            Solver::Multigrid => Prep::Multigrid { h: Hierarchy::new(fine(), settings) },
+            Solver::Gpu => Prep::Gpu,
+        };
+        let setup_s = clock() - t0;
+        Prepared { nx: p.nx, ny: p.ny, nu: p.nu, modulus: modulus.to_vec(), fixed, solver: p.solver, cg_tol: p.cg_tol, cg_max: p.cg_max, coarse_budget: p.coarse_budget, prep, setup_s }
+    }
+
+    /// Solves K u = f, warm-started from `start` when it fits. Fixed DOFs of `f` are ignored.
+    pub fn solve(&self, f: &[f64], start: Option<Vec<f64>>, clock: &dyn Fn() -> f64) -> Analysis {
+        let t1 = clock();
+        let mut u = start.filter(|v| v.len() == f.len()).unwrap_or_else(|| vec![0.0; f.len()]);
+        let (cg, levels) = match &self.prep {
+            Prep::Jacobi { fine, inv } => {
+                let apply = |x: &[f64], y: &mut [f64]| fine.apply(x, y);
+                let jacobi = |r: &[f64], z: &mut [f64]| z.iter_mut().zip(r).zip(inv).for_each(|((z, a), d)| *z = a * d);
+                (pcg(apply, jacobi, f, &mut u, &self.fixed, self.cg_tol, self.cg_max), 1)
+            }
+            Prep::Multigrid { h } => match h.fine() {
+                Some(op) => {
+                    let apply = |x: &[f64], y: &mut [f64]| op.apply(x, y);
+                    let multigrid = |r: &[f64], z: &mut [f64]| z.copy_from_slice(&h.precondition(r));
+                    (pcg(apply, multigrid, f, &mut u, &self.fixed, self.cg_tol, self.cg_max), h.depth())
+                }
+                None => (crate::linalg::Cg { iterations: 0, stop: Stop::Breakdown, relative_residual: f64::INFINITY }, 0),
+            },
+            Prep::Gpu => {
+                let system = System { nx: self.nx, ny: self.ny, nu: self.nu, modulus: &self.modulus, fixed: self.fixed.clone(), load: f, solver: self.solver, cg_tol: self.cg_tol, cg_max: self.cg_max, coarse_budget: self.coarse_budget };
+                return solve(&system, Some(u), clock);
+            }
+        };
+        let t2 = clock();
+        let compliance = dot(f, &u);
+        Analysis { u, compliance, cg_iterations: cg.iterations, stop: cg.stop, levels, setup_s: 0.0, solve_s: t2 - t1 }
+    }
+}
+
+/// The stress side of `Goal::Lightest` for one evaluation.
+struct StressSpec<'a> {
+    /// Stress limit (grid units) and p-norm exponent.
+    limit: f64,
+    p_norm: f64,
+    /// Cells the p-norm counts: not void, not next to a point load or point support.
+    counted: &'a [bool],
+    /// The scale of each load case's p-norm (Le et al. 2010): c in c * PN <= 1.
+    scale: &'a [f64],
+    /// Warm starts of the adjoint solves, one per load case.
+    adjoint_starts: &'a mut Vec<Option<Vec<f64>>>,
+}
+
+/// One load case's stress result: the p-norm over the limit (unscaled), the highest cell stress
+/// over the limit, and the gradient of (scale x p-norm) with respect to the design variables.
+struct StressValue {
+    pnorm: f64,
+    max_ratio: f64,
+    gradient: Vec<f64>,
+    adjoint_cg: usize,
+}
+
+/// Several load cases of one design evaluated together.
+struct Cases {
+    analyses: Vec<Analysis>,
+    /// Compliance gradient per load case, with respect to x.
+    dc: Vec<Vec<f64>>,
+    /// Gradient of the printed volume (sum of cell densities) with respect to x.
+    dv: Vec<f64>,
+    stress: Vec<StressValue>,
+}
+
+/// Relaxed stress exponent (Bruggi's qp-approach, q < penal): stress = density^q x solid stress.
+const STRESS_Q: f64 = 0.5;
+
+/// A counted cell's stress: (cell, solid von Mises, stress (sx, sy, txy), density).
+type CellStress = (usize, f64, [f64; 3], f64);
+
+/// Strain (exx, eyy, gxy) at the centre of a unit cell from its 8 node movements, and the
+/// weights of the transpose (for a strain gradient back onto the nodes).
+const BX: [f64; 4] = [-0.5, 0.5, 0.5, -0.5];
+const BY: [f64; 4] = [-0.5, -0.5, 0.5, 0.5];
+
+fn centre_strain(ue: &[f64; 8]) -> [f64; 3] {
+    let mut e = [0.0; 3];
+    for (n, (bx, by)) in BX.iter().zip(&BY).enumerate() {
+        let (ux, uy) = (ue.get(2 * n).copied().unwrap_or(0.0), ue.get(2 * n + 1).copied().unwrap_or(0.0));
+        let [exx, eyy, gxy] = &mut e;
+        *exx += bx * ux;
+        *eyy += by * uy;
+        *gxy += by * ux + bx * uy;
+    }
+    e
+}
+
+impl Pipeline {
+    /// The cell densities of a design: the stiffness density `stiff` (printed when a build
+    /// direction is set), the projection slope `drho` and what the chain rule needs.
+    fn densities(&self, phys: &[f64], beta: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let n = phys.len();
+        let (mut rho, mut drho): (Vec<f64>, Vec<f64>) = if beta > 0.0 { phys.iter().map(|v| project(*v, beta)).unzip() } else { (phys.to_vec(), vec![1.0; n]) };
+        for &i in &self.void {
+            if let Some(v) = rho.get_mut(i) {
+                *v = 0.0;
+            }
+            if let Some(v) = drho.get_mut(i) {
+                *v = 0.0;
+            }
+        }
+        for &i in &self.passive {
+            if let Some(v) = rho.get_mut(i) {
+                *v = 1.0;
+            }
+            if let Some(v) = drho.get_mut(i) {
+                *v = 0.0;
+            }
+        }
+        let printed = match &self.am {
+            Some(a) => a.forward(&rho),
+            None => Vec::new(),
+        };
+        (rho, drho, printed)
+    }
+
+    /// A gradient with respect to the stiffness density, carried back to the design variables:
+    /// through the layer filter, the projection, the density filter and the symmetry.
+    fn chain(&self, p: &Problem, rho: &[f64], drho: &[f64], printed: &[f64], g: &[f64]) -> Vec<f64> {
+        let through: Vec<f64> = match &self.am {
+            Some(a) => a.backward(rho, printed, g).iter().zip(drho).map(|(g, r)| g * r).collect(),
+            None => g.iter().zip(drho).map(|(g, r)| g * r).collect(),
+        };
+        let mut d = self.filter.backward(&through);
+        p.symmetrise(&mut d);
+        d
+    }
+
+    /// Every load case of the design `phys`: solves, compliance gradients, the volume gradient and,
+    /// with `stress`, each case's p-norm stress constraint and its gradient (one adjoint solve each).
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_cases(&self, p: &Problem, loads: &[Vec<f64>], phys: &[f64], penal: f64, beta: f64, starts: &mut [Option<Vec<f64>>], stress: Option<StressSpec>, clock: &dyn Fn() -> f64, phases: &mut Phases) -> Cases {
+        let n = p.nx * p.ny;
+        let (rho, drho, printed) = self.densities(phys, beta);
+        let stiff: &[f64] = if self.am.is_some() { &printed } else { &rho };
+        let mut modulus: Vec<f64> = stiff.iter().map(|d| EMIN + d.powf(penal) * (E0 - EMIN)).collect();
+        for &i in &self.void {
+            if let Some(m) = modulus.get_mut(i) {
+                *m = 1e-6;
+            }
+        }
+        let dv = self.chain(p, &rho, &drho, &printed, &vec![1.0; n]);
+        let prepared = Prepared::new(p, &modulus, clock);
+        phases.setup_s += prepared.setup_s;
+        let mut analyses = Vec::with_capacity(loads.len());
+        for (k, f) in loads.iter().enumerate() {
+            let start = starts.get_mut(k).and_then(Option::take);
+            let a = prepared.solve(f, start, clock);
+            phases.solve_s += a.solve_s;
+            phases.setup_s += a.setup_s;
+            analyses.push(a);
+        }
+        let ts = clock();
+        // the slope of the stiffness of cell e: d K_e / d stiff_e = penal stiff^(penal-1) (E0 - EMIN) Ke
+        let dk: Vec<f64> = stiff.iter().map(|d| penal * d.powf(penal - 1.0) * (E0 - EMIN)).collect();
+        let element_u = |u: &[f64], ex: usize, ey: usize| -> [f64; 8] {
+            let mut ue = [0.0; 8];
+            for (slot, d) in ue.iter_mut().zip(p.element_dofs(ex, ey)) {
+                *slot = u.get(d).copied().unwrap_or(0.0);
+            }
+            ue
+        };
+        let energy = |a: &[f64; 8], b: &[f64; 8]| -> f64 { self.ke.iter().zip(a).map(|(row, ai)| ai * row.iter().zip(b).map(|(k, bj)| k * bj).sum::<f64>()).sum() };
+        let mut dc = Vec::with_capacity(loads.len());
+        // the stress goal uses no compliance gradient (only the stiffness goals do)
+        for a in analyses.iter().filter(|_| stress.is_none()) {
+            let mut g = vec![0.0; n];
+            for ex in 0..p.nx {
+                for ey in 0..p.ny {
+                    let e = ex * p.ny + ey;
+                    let ue = element_u(&a.u, ex, ey);
+                    if let Some(slot) = g.get_mut(e) {
+                        *slot = -dk.get(e).copied().unwrap_or(0.0) * energy(&ue, &ue);
+                    }
+                }
+            }
+            dc.push(self.chain(p, &rho, &drho, &printed, &g));
+        }
+        let mut stress_out = Vec::new();
+        if let Some(spec) = stress {
+            let c = 1.0 / (1.0 - p.nu * p.nu);
+            let d = [[c, c * p.nu, 0.0], [c * p.nu, c, 0.0], [0.0, 0.0, c * (1.0 - p.nu) / 2.0]];
+            let (fixed, _) = p.supports_and_load();
+            for (k, a) in analyses.iter().enumerate() {
+                // cell stresses: solid von Mises from the strain, relaxed by density^q
+                let mut cells: Vec<CellStress> = Vec::new();
+                let mut sum = 0.0;
+                let mut max_ratio = 0.0f64;
+                for ex in 0..p.nx {
+                    for ey in 0..p.ny {
+                        let e = ex * p.ny + ey;
+                        if !spec.counted.get(e).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        let ue = element_u(&a.u, ex, ey);
+                        let strain = centre_strain(&ue);
+                        let s3 = d.map(|row| row.iter().zip(&strain).map(|(a, b)| a * b).sum::<f64>());
+                        let [sx, sy, txy] = s3;
+                        let vm = (sx * sx - sx * sy + sy * sy + 3.0 * txy * txy).max(0.0).sqrt();
+                        let dens = stiff.get(e).copied().unwrap_or(0.0).max(1e-6);
+                        let ratio = dens.powf(STRESS_Q) * vm / spec.limit;
+                        sum += ratio.powf(spec.p_norm);
+                        max_ratio = max_ratio.max(ratio);
+                        cells.push((e, vm, s3, dens));
+                    }
+                }
+                let pn = sum.powf(1.0 / spec.p_norm);
+                let scale = spec.scale.get(k).copied().unwrap_or(1.0);
+                // explicit part (through density^q) and the adjoint load (through u)
+                let mut g = vec![0.0; n];
+                let mut rhs = vec![0.0; p.ndof()];
+                if pn > 0.0 {
+                    for &(e, vm, [sx, sy, txy], dens) in &cells {
+                        let (ex, ey) = (e / p.ny, e % p.ny);
+                        let ratio = dens.powf(STRESS_Q) * vm / spec.limit;
+                        // d PN / d sigma_e
+                        let dpn = pn.powf(1.0 - spec.p_norm) * ratio.powf(spec.p_norm - 1.0) / spec.limit;
+                        if let Some(slot) = g.get_mut(e) {
+                            *slot += dpn * STRESS_Q * dens.powf(STRESS_Q - 1.0) * vm;
+                        }
+                        if vm <= 0.0 {
+                            continue;
+                        }
+                        // d vm / d s, then through D (symmetric) to the strain, then B^T onto the nodes
+                        let dvds = [(2.0 * sx - sy) / (2.0 * vm), (2.0 * sy - sx) / (2.0 * vm), 3.0 * txy / vm];
+                        let [wx, wy, wxy] = d.map(|row| row.iter().zip(&dvds).map(|(a, b)| a * b).sum::<f64>());
+                        let factor = dpn * dens.powf(STRESS_Q);
+                        let dofs = p.element_dofs(ex, ey);
+                        for (nn, (bx, by)) in BX.iter().zip(&BY).enumerate() {
+                            if let Some(slot) = dofs.get(2 * nn).and_then(|&dof| rhs.get_mut(dof)) {
+                                *slot += factor * (bx * wx + by * wxy);
+                            }
+                            if let Some(slot) = dofs.get(2 * nn + 1).and_then(|&dof| rhs.get_mut(dof)) {
+                                *slot += factor * (by * wy + bx * wxy);
+                            }
+                        }
+                    }
+                }
+                for (r, f) in rhs.iter_mut().zip(&fixed) {
+                    if *f {
+                        *r = 0.0;
+                    }
+                }
+                let start = spec.adjoint_starts.get_mut(k).and_then(Option::take);
+                let adj = prepared.solve(&rhs, start, clock);
+                phases.solve_s += adj.solve_s;
+                // implicit part: - mu_e^T dK_e u_e
+                for ex in 0..p.nx {
+                    for ey in 0..p.ny {
+                        let e = ex * p.ny + ey;
+                        let (ue, me) = (element_u(&a.u, ex, ey), element_u(&adj.u, ex, ey));
+                        if let Some(slot) = g.get_mut(e) {
+                            *slot -= dk.get(e).copied().unwrap_or(0.0) * energy(&me, &ue);
+                        }
+                    }
+                }
+                let g: Vec<f64> = g.iter().map(|v| v * scale).collect();
+                let gradient = self.chain(p, &rho, &drho, &printed, &g);
+                let adjoint_cg = adj.cg_iterations;
+                if let Some(slot) = spec.adjoint_starts.get_mut(k) {
+                    *slot = Some(adj.u);
+                }
+                stress_out.push(StressValue { pnorm: pn, max_ratio, gradient, adjoint_cg });
+            }
+        }
+        phases.sensitivity_s += clock() - ts;
+        Cases { analyses, dc, dv, stress: stress_out }
+    }
+}
+
+/// SIMP with MMA: `Goal::Stiffness { worst: true }` (the worst load case's compliance at the material
+/// share) and `Goal::Lightest` (least material under the stress limit of every load case). The same
+/// filter, projection, symmetry and printing limit as the optimality-criteria path.
+fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize, &Iteration) -> bool) -> Outcome {
+    let mut phases = Phases::default();
+    let n = p.nx * p.ny;
+    let pipe = Pipeline::new(p);
+    let loads = p.load_vectors();
+    let cases = loads.len();
+    let n_active = (n - pipe.void.len()).max(1);
+    let lightest = matches!(p.goal, Goal::Lightest { .. });
+    // fixed cells stay out of MMA: void at 0, passive at 1
+    let mut fixed_value: Vec<Option<f64>> = vec![None; n];
+    for &i in &pipe.void {
+        if let Some(v) = fixed_value.get_mut(i) {
+            *v = Some(0.0);
+        }
+    }
+    for &i in &pipe.passive {
+        if let Some(v) = fixed_value.get_mut(i) {
+            *v = Some(1.0);
+        }
+    }
+    let free: Vec<usize> = (0..n).filter(|&i| fixed_value.get(i).is_some_and(Option::is_none)).collect();
+    let start = if lightest { 0.5 } else { p.volfrac };
+    let mut x: Vec<f64> = fixed_value.iter().map(|v| v.unwrap_or(start)).collect();
+    let mut phys = pipe.filter.forward(&x);
+    // Constraints: lightest: one stress constraint per load case. Worst stiffness: one compliance row
+    // per load case (MMA's min-max form, a_i = 1) and the volume row.
+    let m = if lightest { cases } else { cases + 1 };
+    // Stress: a move limit of 0.05. At 0.1 (the papers' value) a 60 x 30 cantilever collapsed to a few
+    // per cent volume when the projection sharpened (28 Nov); at 0.05 it held the limit throughout.
+    let mut mma = crate::mma::Mma::new(free.len(), m, if lightest { 0.05 } else { 0.2 });
+    let a: Vec<f64> = (0..m).map(|i| if !lightest && i < cases { 1.0 } else { 0.0 }).collect();
+    let (c, d) = (vec![1000.0; m], vec![1.0; m]);
+    let (xmin, xmax) = (vec![0.0; free.len()], vec![1.0; free.len()]);
+    let singular = p.singular_cells();
+    let void_set: std::collections::BTreeSet<usize> = pipe.void.iter().copied().collect();
+    let counted: Vec<bool> = (0..n).map(|e| !singular.get(e).copied().unwrap_or(false) && !void_set.contains(&e)).collect();
+    let mut scale: Vec<f64> = Vec::new();
+    let mut compliance_scale = 0.0;
+    let mut starts: Vec<Option<Vec<f64>>> = vec![None; cases];
+    let mut adjoint_starts: Vec<Option<Vec<f64>>> = vec![None; cases];
+    let mut history = Vec::new();
+    let (mut converged, mut cancelled) = (false, false);
+    let mut beta = 0.0;
+    let mut last_beta = -1.0;
+    // lightest: iterations since the projection last sharpened, and the best design so far (least volume
+    // that held the limit at the final sharpness), returned instead of the last when the run ends worse
+    let mut since_step = 0usize;
+    let mut best: Option<(f64, Vec<f64>)> = None;
+    for it in 0..p.max_iterations {
+        let penal_ramp = (p.max_iterations / 3).clamp(10, 100);
+        // stress: the full penalty from the start (a low penalty makes grey material look strong and cheap)
+        let penal = if p.beta_final > 0.0 && !lightest { (1.0 + (p.penal - 1.0) * it as f64 / penal_ramp as f64).min(p.penal) } else { p.penal };
+        beta = if p.beta_final > 0.0 && it >= penal_ramp {
+            // stress: beta rises by 1 per step (Wang and Qian), not doubling: a jump in sharpness makes the
+            // stress jump too, and the design collapsed after the 2 -> 4 step in a test
+            if lightest { (1.0 + ((it - penal_ramp) / p.beta_every) as f64).min(p.beta_final) } else { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) }
+        } else { 0.0 };
+        if beta != last_beta {
+            // a sharper projection is a new problem: restart the asymptotes
+            mma.reset();
+            last_beta = beta;
+            since_step = 0;
+        }
+        since_step += 1;
+        let spec = match p.goal {
+            Goal::Lightest { limit, p_norm } => Some(StressSpec { limit, p_norm, counted: &counted, scale: &scale, adjoint_starts: &mut adjoint_starts }),
+            Goal::Stiffness { .. } => None,
+        };
+        let ev = pipe.evaluate_cases(p, &loads, &phys, penal, beta, &mut starts, spec, clock, &mut phases);
+        let tu = clock();
+        let volume = pipe.printed(&phys, beta).iter().sum::<f64>() / n_active as f64;
+        let pick = |g: &[f64]| -> Vec<f64> { free.iter().map(|&i| g.get(i).copied().unwrap_or(0.0)).collect() };
+        let (values, gradients, df0): (Vec<f64>, Vec<Vec<f64>>, Vec<f64>) = if lightest {
+            // the scale of each p-norm: the mean of its last value and peak / p-norm (Le et al. 2010)
+            let fresh: Vec<f64> = ev.stress.iter().map(|s| if s.pnorm > 0.0 { s.max_ratio / s.pnorm } else { 1.0 }).collect();
+            let used = if scale.len() == cases { scale.clone() } else { fresh.clone() };
+            let values = ev.stress.iter().zip(&used).map(|(s, c)| c * s.pnorm - 1.0).collect();
+            // the gradients were taken with the scale in force (1 on the first iteration): rescale to `used`
+            let gradients = ev.stress.iter().zip(&used).enumerate().map(|(k, (s, c))| {
+                let had = scale.get(k).copied().unwrap_or(1.0);
+                pick(&s.gradient).iter().map(|g| g * c / had).collect()
+            }).collect();
+            // updated every 10 iterations, not every one: a scale that moves each step makes a new problem
+            // each step and the design kept moving at the move limit (Le et al.'s scheme is known to be noisy)
+            let every = 10;
+            if scale.len() != cases {
+                scale = fresh;
+            } else if it % every == 0 {
+                scale = scale.iter().zip(&fresh).map(|(a, b)| 0.5 * (a + b)).collect();
+            }
+            (values, gradients, pick(&ev.dv).iter().map(|g| g / n_active as f64).collect())
+        } else {
+            if compliance_scale <= 0.0 {
+                compliance_scale = 1.0 / ev.analyses.iter().map(|a| a.compliance).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
+            }
+            let mut values: Vec<f64> = ev.analyses.iter().map(|a| a.compliance * compliance_scale).collect();
+            let mut gradients: Vec<Vec<f64>> = ev.dc.iter().map(|g| pick(g).iter().map(|v| v * compliance_scale).collect()).collect();
+            values.push(volume / p.volfrac - 1.0);
+            gradients.push(pick(&ev.dv).iter().map(|g| g / (n_active as f64 * p.volfrac)).collect());
+            (values, gradients, vec![0.0; free.len()])
+        };
+        if lightest {
+            // small steps for 5 iterations after the projection sharpens, and while the stress is well over the
+            // limit (after Norato et al.: 0.02 until the peak is under 1.2 times the limit): the collapses seen in
+            // tests on 28 Nov followed a sharpening step, or a step taken far outside the limit
+            let over = ev.stress.iter().map(|s| s.max_ratio).fold(0.0, f64::max);
+            mma.move_limit = if since_step <= 5 || over > 1.2 { 0.02 } else { 0.05 };
+            let at_final = p.beta_final == 0.0 || beta >= p.beta_final;
+            if at_final && over <= 1.02 && best.as_ref().is_none_or(|b| volume < b.0) {
+                best = Some((volume, pipe.printed(&phys, beta)));
+            }
+        }
+        let mut xf = pick(&x);
+        let change = mma.update(&mut xf, &xmin, &xmax, &df0, &crate::mma::Constraints { values: &values, gradients: &gradients }, &crate::mma::Terms { a0: 1.0, a: &a, c: &c, d: &d });
+        for (&i, v) in free.iter().zip(&xf) {
+            if let Some(slot) = x.get_mut(i) {
+                *slot = *v;
+            }
+        }
+        // the MMA step is symmetric for symmetric gradients; average away round-off
+        p.symmetrise(&mut x);
+        phys = pipe.filter.forward(&x);
+        phases.update_s += clock() - tu;
+        let comps: Vec<f64> = ev.analyses.iter().map(|a| a.compliance).collect();
+        let stress_ratio = ev.stress.iter().map(|s| s.max_ratio).fold(0.0, f64::max);
+        let iteration = Iteration {
+            compliance: if lightest { comps.iter().sum() } else { comps.iter().copied().fold(0.0, f64::max) },
+            stress_ratio,
+            volume,
+            change,
+            cg_iterations: ev.analyses.iter().map(|a| a.cg_iterations).sum::<usize>() + ev.stress.iter().map(|s| s.adjoint_cg).sum::<usize>(),
+            cg_stop: ev.analyses.iter().map(|a| a.stop).find(|s| *s != Stop::Converged).unwrap_or(Stop::Converged),
+            levels: ev.analyses.first().map_or(0, |a| a.levels),
+        };
+        for (slot, a) in starts.iter_mut().zip(ev.analyses) {
+            *slot = Some(a.u);
+        }
+        let feasible = values.iter().take(if lightest { cases } else { 0 }).all(|g| *g <= 0.01) && (lightest || values.last().is_some_and(|g| *g <= 0.01));
+        let go_on = step(it, &iteration);
+        history.push(iteration);
+        if change < p.change_tol && feasible && (p.beta_final == 0.0 || beta >= p.beta_final) {
+            converged = true;
+            break;
+        }
+        if !go_on {
+            cancelled = true;
+            break;
+        }
+    }
+    let last_ok = history.last().is_some_and(|i: &Iteration| i.stress_ratio <= 1.02);
+    let density = match best {
+        Some((_, d)) if lightest && !converged && !last_ok => d,
+        _ => pipe.printed(&phys, beta),
+    };
+    Outcome { density, history, converged, cancelled, phases }
+}
+
 /// [`optimise`] with a clock (seconds) for the phase split in `Outcome::phases`.
 pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize, &Iteration) -> bool) -> Outcome {
+    if p.goal != (Goal::Stiffness { worst: false }) {
+        return optimise_mma(p, clock, step);
+    }
+    let loads = p.load_vectors();
+    let mut starts: Vec<Option<Vec<f64>>> = vec![None; loads.len()];
     let mut phases = Phases::default();
     let n = p.nx * p.ny;
     let pipe = Pipeline::new(p);
@@ -822,7 +1369,21 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         let penal = if p.beta_final > 0.0 { (1.0 + (p.penal - 1.0) * it as f64 / penal_ramp as f64).min(p.penal) } else { p.penal };
         beta = if p.beta_final > 0.0 && it >= penal_ramp { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) } else { 0.0 };
         let sharp = beta > 0.0 || general || am.is_some();
-        let Evaluation { analysis: a, dc, dv: dv_it } = pipe.evaluate(p, &phys, penal, beta, u.take(), clock, &mut phases);
+        let (compliance, dc, dv_it, cg_iterations, cg_stop, levels) = if loads.len() == 1 {
+            let Evaluation { analysis: a, dc, dv: dv_it } = pipe.evaluate(p, &phys, penal, beta, u.take(), clock, &mut phases);
+            let out = (a.compliance, dc, dv_it, a.cg_iterations, a.stop, a.levels);
+            u = Some(a.u);
+            out
+        } else {
+            // several load cases: the sum of their compliances, and of their gradients
+            let ev = pipe.evaluate_cases(p, &loads, &phys, penal, beta, &mut starts, None, clock, &mut phases);
+            let mut dc = vec![0.0; n];
+            for g in &ev.dc {
+                dc.iter_mut().zip(g).for_each(|(a, b)| *a += b);
+            }
+            let worst_stop = ev.analyses.iter().map(|a| a.stop).find(|s| *s != Stop::Converged).unwrap_or(Stop::Converged);
+            (ev.analyses.iter().map(|a| a.compliance).sum(), dc, ev.dv, ev.analyses.iter().map(|a| a.cg_iterations).sum(), worst_stop, ev.analyses.first().map_or(0, |a| a.levels))
+        };
         let tu = clock();
         // Optimality criteria with bisection on the volume multiplier.
         let mv = 0.2;
@@ -898,14 +1459,14 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         phys = filter.forward(&x);
         phases.update_s += clock() - tu;
         let iteration = Iteration {
-            compliance: a.compliance,
+            compliance,
+            stress_ratio: 0.0,
             volume: printed(&phys, beta).iter().sum::<f64>() / n_active as f64,
             change,
-            cg_iterations: a.cg_iterations,
-            cg_stop: a.stop,
-            levels: a.levels,
+            cg_iterations,
+            cg_stop,
+            levels,
         };
-        u = Some(a.u);
         let go_on = step(it, &iteration);
         history.push(iteration);
         if change < p.change_tol && (p.beta_final == 0.0 || beta >= p.beta_final) {
@@ -1025,6 +1586,7 @@ mod tests {
             mirror_x: false,
             mirror_y: false,
             build: Build::None,
+            goal: Goal::default(),
         }
     }
 
@@ -1181,6 +1743,100 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The p-norm stress (and each load case's compliance) of the design x, with its gradients,
+    /// through `evaluate_cases` (scale 1).
+    #[allow(clippy::type_complexity)]
+    fn stress_at(p: &Problem, x: &[f64], beta: f64, limit: f64) -> (Vec<f64>, Vec<f64>, Vec<Vec<f64>>, Vec<Vec<f64>>) {
+        let pipe = Pipeline::new(p);
+        let phys = pipe.filter.forward(x);
+        let loads = p.load_vectors();
+        let n = p.nx * p.ny;
+        let singular = p.singular_cells();
+        let counted: Vec<bool> = (0..n).map(|e| !singular[e]).collect();
+        let scale = vec![1.0; loads.len()];
+        let mut adj = vec![None; loads.len()];
+        let mut starts = vec![None; loads.len()];
+        let spec = StressSpec { limit, p_norm: 8.0, counted: &counted, scale: &scale, adjoint_starts: &mut adj };
+        let ev = pipe.evaluate_cases(p, &loads, &phys, 3.0, beta, &mut starts, Some(spec), &|| 0.0, &mut Phases::default());
+        // the compliance gradients come from the stiffness path (the stress path skips them)
+        let plain = pipe.evaluate_cases(p, &loads, &phys, 3.0, beta, &mut vec![None; loads.len()], None, &|| 0.0, &mut Phases::default());
+        (ev.stress.iter().map(|s| s.pnorm).collect(), plain.analyses.iter().map(|a| a.compliance).collect(), ev.stress.iter().map(|s| s.gradient.clone()).collect(), plain.dc)
+    }
+
+    /// The stress gradient (explicit density^q part plus the adjoint part) and the per-case compliance
+    /// gradients of two load cases against central finite differences, plain and projected.
+    #[test]
+    fn the_stress_gradient_matches_finite_differences() {
+        let (nx, ny) = (24, 12);
+        let n = nx * ny;
+        let x0: Vec<f64> = (0..n).map(|i| 0.5 + 0.3 * ((i * 7919 % 101) as f64 / 100.0 - 0.5)).collect();
+        let nodes = ny + 1;
+        let custom = Custom { fixed_nodes: (0..nodes).collect(), loads: vec![(nx * nodes + ny / 2, 0.0, -1.0)], cases: vec![vec![(nx * nodes + ny, 1.0, 0.0)]], ..Default::default() };
+        let cells = [ny / 2 + 30, 5 * ny + 3, 11 * ny + 6, 17 * ny + 1, 20 * ny + 9];
+        for (name, beta) in [("plain", 0.0), ("projected", 3.0)] {
+            let p = Problem { cg_tol: 1e-13, cg_max: 20_000, load: LoadCase::Custom, custom: custom.clone(), ..beam(nx, ny) };
+            let (_, _, ds, dc) = stress_at(&p, &x0, beta, 1.0);
+            assert_eq!(ds.len(), 2);
+            for &e in &cells {
+                let h = 1e-6;
+                let at = |d: f64| {
+                    let mut x = x0.clone();
+                    x[e] += d;
+                    stress_at(&p, &x, beta, 1.0)
+                };
+                let ((sp, cp, _, _), (sm, cm, _, _)) = (at(h), at(-h));
+                for k in 0..2 {
+                    let fd = (sp[k] - sm[k]) / (2.0 * h);
+                    let scale = ds[k].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                    assert!((fd - ds[k][e]).abs() <= 1e-3 * ds[k][e].abs() + 1e-5 * scale, "{name}: case {k} cell {e}: adjoint {:.6e}, finite difference {fd:.6e}", ds[k][e]);
+                    let fdc = (cp[k] - cm[k]) / (2.0 * h);
+                    let cscale = dc[k].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                    assert!((fdc - dc[k][e]).abs() <= 1e-4 * dc[k][e].abs() + 1e-6 * cscale, "{name}: case {k} cell {e}: compliance {:.6e}, finite difference {fdc:.6e}", dc[k][e]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lightest_meets_the_stress_limit_with_less_material() {
+        // cantilever 40 x 20, unit tip load: the half-density start peaks at about twice a limit of 1.2,
+        // and the optimiser takes material away until the peak sits at the limit
+        let base = Problem { max_iterations: 120, beta_final: 6.0, beta_every: 15, ..beam(40, 20) };
+        let p = Problem { goal: Goal::Lightest { limit: 1.2, p_norm: 8.0 }, ..base.clone() };
+        assert!(p.check().is_ok());
+        let out = optimise(&p, |_, _| true);
+        let last = out.history.last().unwrap();
+        assert!(last.volume < 0.5, "volume {}", last.volume);
+        assert!(last.stress_ratio <= 1.1, "peak / limit {}", last.stress_ratio);
+        // a tighter limit needs more material
+        let tight = optimise(&Problem { goal: Goal::Lightest { limit: 0.8, p_norm: 8.0 }, ..base }, |_, _| true);
+        let t = tight.history.last().unwrap();
+        assert!(t.volume > last.volume, "{} vs {}", t.volume, last.volume);
+        assert!(t.stress_ratio <= 1.1, "peak / limit {}", t.stress_ratio);
+    }
+
+    #[test]
+    fn worst_case_balances_two_mirrored_loads() {
+        // fixed left edge, a load up at the top-right and one down at the bottom-right: mirror images,
+        // so the min-max design should give both about the same compliance (and a symmetric part)
+        let (nx, ny) = (40, 20);
+        let nodes = ny + 1;
+        let custom = Custom { fixed_nodes: (0..nodes).collect(), loads: vec![(nx * nodes + ny, 0.0, 1.0)], cases: vec![vec![(nx * nodes, 0.0, -1.0)]], ..Default::default() };
+        let p = Problem { load: LoadCase::Custom, custom, volfrac: 0.4, max_iterations: 60, goal: Goal::Stiffness { worst: true }, ..beam(nx, ny) };
+        let out = optimise(&p, |_, _| true);
+        let last = out.history.last().unwrap();
+        assert!((last.volume - 0.4).abs() < 0.02, "volume {}", last.volume);
+        let pipe = Pipeline::new(&p);
+        let modulus: Vec<f64> = out.density.iter().map(|d| EMIN + d.powf(3.0) * (E0 - EMIN)).collect();
+        let prep = Prepared::new(&p, &modulus, &|| 0.0);
+        let c: Vec<f64> = p.load_vectors().iter().map(|f| prep.solve(f, None, &|| 0.0).compliance).collect();
+        assert!((c[0] / c[1] - 1.0).abs() < 0.05, "compliances {c:?}");
+        let _ = pipe;
+        // and the sum (optimality criteria) runs on several cases too
+        let sum = optimise(&Problem { goal: Goal::Stiffness { worst: false }, ..p }, |_, _| true);
+        assert!((sum.history.last().unwrap().volume - 0.4).abs() < 0.02);
     }
 
     #[test]
