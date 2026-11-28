@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
-capability `commands@0.1`). Version 0.14.3: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.1`). Version 0.15.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are five command-line tools (3D stress check,
@@ -75,7 +75,7 @@ printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimis
    `plugin.install {"path": ".../gen-design-engine-<version>.zip", "replace": true}`.
 3. The entries are on the **Model** tab, in the **Plugins** group.
 
-It needs SolidCraft 0.45.0 or newer and is tested with **SolidCraft 0.50.0**
+It needs SolidCraft 0.45.0 or newer and is tested with **SolidCraft 0.51.1**
 ([all tested versions](#tested-solidcraft-versions)). The plugin needs no command groups, folders,
 clock or network.
 
@@ -558,6 +558,7 @@ tests/cli-test.sh       # end to end in the installed SolidCraft (headless solid
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
+| 0.15.0 | **0.51.1** | optimise-plate's strength estimate also reports the peak next to point loads and point supports, with the cell size (#165); stress-check gets an optional fatigue check (`cycling`: Goodman against the endurance limit of the wrought steels, #166). `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 14 cases in `plugin-tests/`. |
 | 0.14.3 | **0.50.0** | The plugin is unchanged; the README (new layout, pictures, install steps) now ships in the zip (#162). `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`. |
 | 0.14.2 | **0.50.0** | The plugin is unchanged; the manual says how to test a changed version with `tests/run-all.sh`, and the README gets the 3D showcase renders. `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`. |
 | 0.14.1 | **0.50.0** | The plugin is unchanged; adds `tests/run-all.sh`, one command that runs every check headless. All 8 stages, including `tests/cli-test.sh` and `solidcraft-cli plugin check`; `plugin test --require-cases` on the 13 cases. |
