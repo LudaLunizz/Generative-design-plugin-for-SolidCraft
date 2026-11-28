@@ -99,6 +99,7 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <tr><td>Cells along the longer side</td><td>10 to 400, default 240. More is finer and slower.</td></tr>
 <tr><td>Text heat map</td><td>A picture of the stress made of characters, in the reply.</td></tr>
 <tr><td>Verify with the grid</td><td>Off by default. Solves the same part again at half the cells and compares (see "Verify" below). About a quarter more time.</td></tr>
+<tr><td>Fatigue (cycling load)</td><td>None by default. <b>Pulsating</b>: the load goes from 0 to the full force and back. <b>Reversed</b>: the full force one way, then the other. Adds a fatigue check (see "Fatigue" below).</td></tr>
 </table>
 <h3>Naming faces</h3>
 <ul>
@@ -125,6 +126,9 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <p>The 100 × 10 × 5 mm aluminium cantilever with 100 N, in SolidCraft 0.49.1 (beam theory: 120 MPa). A verdict at a clamped corner can therefore change against 0.13.0: this cantilever now passes a safety factor of 2 (2.02; it failed at 1.94 on the corner value). A support on a <b>hole</b> keeps the plain surface peak: the stress beside a pin hole is real, not a grid effect.</p>
 <h3>Verify</h3>
 <p>Tick <b>Verify with the grid</b> to have the part solved again at half the cells. The reply then holds <code>verification</code>: <code>converged</code> when the largest displacement moved at most 2 % and the peak at most 5 % between the two grids, otherwise <code>unverifiable</code> with the reason. When it is unverifiable the verdict reads "Not checked (verify: …)": no pass and no fail. The cantilever above settles from 120 cells up (peak change 4.0, 1.5, 0.9, 0.2 % at 120, 200, 240, 400 cells); at 40 or 80 cells it is unverifiable because the bending itself has not settled yet.</p>
+<h3>Fatigue</h3>
+<p>With <b>Fatigue (cycling load)</b> set, the check also asks whether the part lasts under a load that keeps coming back. It takes the peak stress, splits it into an amplitude and a mean (pulsating: half the peak each; reversed: the whole peak, no mean), and uses the Goodman line: safety factor = 1 / (amplitude / endurance limit + mean / tensile strength). The verdict then needs this safety factor too, and the reply holds the numbers in <code>fatigue</code>.</p>
+<div class="box"><b>Only wrought steels have fatigue data for now.</b> Their endurance limit is 0.5 &times; tensile strength at a million cycles, the rule of thumb COMSOL uses for steel without test data. Aluminium, titanium, printed metals, maraging steel and every plastic have none: with cycling on, the verdict reads "Not checked (no fatigue data ...)", with no pass. For printed parts, test your own coupons. Notches, surface finish and part size are not counted, so keep a margin.</div>
 <p>Checked against beam theory: that cantilever gives 1.170 mm tip deflection (theory 1.17) and 119.5 MPa peak (theory 120) at 240 cells.</p>
 
 <h2>6. Plate optimiser</h2>

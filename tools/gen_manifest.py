@@ -64,7 +64,12 @@ manifest = {
                  "resolution": {"type": "integer", "title": "Cells along the longer side", "default": 240, "minimum": 10, "maximum": 400},
                  "picture": {"type": "boolean", "title": "Text heat map", "default": True},
                  "verify": {"type": "boolean", "title": "Verify with the grid", "default": False,
-                            "description": "Also solve at half the resolution: the reply says converged only when peak stress and displacement settle (5 % / 2 %); else no verdict"}}}},
+                            "description": "Also solve at half the resolution: the reply says converged only when peak stress and displacement settle (5 % / 2 %); else no verdict"},
+                 "cycling": {"type": "string", "title": "Fatigue (cycling load)", "default": "none",
+                             "oneOf": [{"const": "none", "title": "None (static load only)"},
+                                       {"const": "pulsating", "title": "Pulsating (0 to the full force)"},
+                                       {"const": "reversed", "title": "Reversed (full force both ways)"}],
+                             "description": "Goodman check against the material's endurance limit (wrought steels only for now); no fatigue data means no pass"}}}},
             {"name": "optimise-plate", "effect": "edit",
              "input_schema": {"type": "object", "properties": {
                  "width_mm": {"type": "number", "title": "Width", "unit": "mm", "default": 200, "minimum": 1, "maximum": 10000,

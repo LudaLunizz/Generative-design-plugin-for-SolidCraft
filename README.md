@@ -269,6 +269,20 @@ In full:
   cantilever above settles at 120 cells and finer (peak change 4.0 %, 1.5 %, 0.9 %, 0.2 % at 120,
   200, 240, 400 cells), not at 40 or 80 cells, where the displacement still moves more than 2 %.
   (Before the clamped-edge peak was extrapolated, it never settled: the singular corner value grew.)
+- `cycling` (since 0.15, default `none`) adds a fatigue check: `pulsating` (the load goes from 0
+  to the full force and back) or `reversed` (the full force one way, then the other). The peak
+  gives the stress amplitude and mean (pulsating: half the peak each; reversed: the whole peak, no
+  mean), and the Goodman line with tensile mean stress only gives the safety factor:
+  1 / (amplitude / endurance limit + mean / tensile strength). Von Mises has no sign, so the mean
+  counts as tensile (conservative). The reply's `fatigue` holds the numbers, and the verdict needs
+  this safety factor too. The endurance limit comes from the material's `fatigue` field in the
+  library (not part of SolidCraft's card). For now only the eight wrought steels have one: 0.5 x
+  tensile strength at 1e6 cycles, the approximation COMSOL's Fatigue Module uses for steel with no
+  S-N data. Every other material (aluminium, titanium, printed metals, maraging steel, every
+  plastic) has no fatigue data: with cycling on, the verdict is "Not checked" and there is no pass.
+  Printed plastics need your own test coupons. Not covered: notch, surface, size and reliability
+  factors, printed-metal roughness and porosity, finite life (Basquin) and cycle counting.
+  Research: `Fatigue for Generative Design - Goodman, Basquin and Endurance Limits, November 2026`.
 
 ### Plate optimiser
 

@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "sources": {
+    "comsol-approx-sn-steel": {
+      "title": "COMSOL Fatigue Module: approximate S-N curve for steel with no S-N data (endurance limit about 0.5 x tensile strength at 1e6 cycles)",
+      "kind": "public_reference",
+      "reference": "COMSOL Multiphysics 6.0 Fatigue Module User's Guide, S-N and approximate S-N models (doc.comsol.com/6.0); an approximation for wrought steel, not a measured value"
+    },
     "asm-typical": {
       "title": "ASM handbook-style typical room-temperature values (typical, not guaranteed minimums)",
       "kind": "public_reference",
@@ -232,7 +237,8 @@
         {"source_id": "en10025-2", "data": {"kind": "yield_strength", "pa": 235e6}, "conditions": {"temperature_k": 293.15, "state": "hot rolled, t <= 16 mm"}},
         {"source_id": "en10025-2", "data": {"kind": "tensile_strength", "pa": 360e6}, "conditions": {"temperature_k": 293.15, "state": "hot rolled, 3 <= t <= 100 mm"}},
         {"source_id": "eurocode-steel", "data": {"kind": "thermal_expansion", "per_k": [12e-6, 12e-6, 12e-6], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "hot rolled"}}
-      ]
+      ],
+      "fatigue": {"kind": "half_tensile", "source_id": "comsol-approx-sn-steel"}
     },
     {
       "id": "steel-s355jr",
@@ -247,7 +253,8 @@
         {"source_id": "en10025-2", "data": {"kind": "yield_strength", "pa": 355e6}, "conditions": {"temperature_k": 293.15, "state": "hot rolled, t <= 16 mm"}},
         {"source_id": "en10025-2", "data": {"kind": "tensile_strength", "pa": 470e6}, "conditions": {"temperature_k": 293.15, "state": "hot rolled, 3 <= t <= 100 mm"}},
         {"source_id": "eurocode-steel", "data": {"kind": "thermal_expansion", "per_k": [12e-6, 12e-6, 12e-6], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "hot rolled"}}
-      ]
+      ],
+      "fatigue": {"kind": "half_tensile", "source_id": "comsol-approx-sn-steel"}
     },
     {
       "id": "stainless-304",
@@ -264,7 +271,8 @@
         {"source_id": "asm-typical", "data": {"kind": "thermal_conductivity", "w_m_k": [16.2, 16.2, 16.2], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "annealed"}},
         {"source_id": "asm-typical", "data": {"kind": "thermal_expansion", "per_k": [17.3e-6, 17.3e-6, 17.3e-6], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "annealed"}},
         {"source_id": "asm-typical", "data": {"kind": "specific_heat", "j_kg_k": 500.0}, "conditions": {"temperature_k": 293.15, "state": "annealed"}}
-      ]
+      ],
+      "fatigue": {"kind": "half_tensile", "source_id": "comsol-approx-sn-steel"}
     },
     {
       "id": "stainless-316l",
@@ -281,7 +289,8 @@
         {"source_id": "asm-typical", "data": {"kind": "thermal_conductivity", "w_m_k": [16.3, 16.3, 16.3], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "annealed"}},
         {"source_id": "asm-typical", "data": {"kind": "thermal_expansion", "per_k": [15.9e-6, 15.9e-6, 15.9e-6], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "annealed"}},
         {"source_id": "asm-typical", "data": {"kind": "specific_heat", "j_kg_k": 500.0}, "conditions": {"temperature_k": 293.15, "state": "annealed"}}
-      ]
+      ],
+      "fatigue": {"kind": "half_tensile", "source_id": "comsol-approx-sn-steel"}
     },
     {
       "id": "titanium-ti6al4v",
@@ -452,7 +461,8 @@
         {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 196e9, "poisson_ratio": 0.27}}, "conditions": {"temperature_k": 293.15, "state": "H900"}},
         {"source_id": "astm-a564", "data": {"kind": "yield_strength", "pa": 1170e6}, "conditions": {"temperature_k": 293.15, "state": "H900"}},
         {"source_id": "astm-a564", "data": {"kind": "tensile_strength", "pa": 1310e6}, "conditions": {"temperature_k": 293.15, "state": "H900"}}
-      ]
+      ],
+      "fatigue": {"kind": "half_tensile", "source_id": "comsol-approx-sn-steel"}
     },
     {
       "id": "stainless-17-4ph-h1025",
@@ -466,7 +476,8 @@
         {"source_id": "handbook-typical", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 196e9, "poisson_ratio": 0.27}}, "conditions": {"temperature_k": 293.15, "state": "H1025"}},
         {"source_id": "astm-a564", "data": {"kind": "yield_strength", "pa": 1000e6}, "conditions": {"temperature_k": 293.15, "state": "H1025"}},
         {"source_id": "astm-a564", "data": {"kind": "tensile_strength", "pa": 1070e6}, "conditions": {"temperature_k": 293.15, "state": "H1025"}}
-      ]
+      ],
+      "fatigue": {"kind": "half_tensile", "source_id": "comsol-approx-sn-steel"}
     },
     {
       "id": "aluminium-a356-t6",
@@ -494,7 +505,8 @@
         {"source_id": "eurocode-steel", "data": {"kind": "elasticity", "model": {"symmetry": "isotropic", "young_modulus_pa": 210e9, "poisson_ratio": 0.3}}, "conditions": {"temperature_k": 293.15, "state": "+QT, 16-40 mm"}},
         {"source_id": "iso-683-2", "data": {"kind": "yield_strength", "pa": 750e6}, "conditions": {"temperature_k": 293.15, "state": "+QT, 16-40 mm"}},
         {"source_id": "iso-683-2", "data": {"kind": "tensile_strength", "pa": 1000e6}, "conditions": {"temperature_k": 293.15, "state": "+QT, 16-40 mm"}}
-      ]
+      ],
+      "fatigue": {"kind": "half_tensile", "source_id": "comsol-approx-sn-steel"}
     },
     {
       "id": "pc-printed",
@@ -565,7 +577,8 @@
         {"source_id": "matweb-1018", "data": {"kind": "yield_strength", "pa": 3.7e8}, "conditions": {"temperature_k": 293.15, "state": "cold drawn"}},
         {"source_id": "matweb-1018", "data": {"kind": "tensile_strength", "pa": 4.4e8}, "conditions": {"temperature_k": 293.15, "state": "cold drawn"}},
         {"source_id": "matweb-1018", "data": {"kind": "thermal_expansion", "per_k": [1.17e-5, 1.17e-5, 1.17e-5], "axes": "material123"}, "conditions": {"temperature_k": 293.15, "state": "cold drawn"}}
-      ]
+      ],
+      "fatigue": {"kind": "half_tensile", "source_id": "comsol-approx-sn-steel"}
     },
     {
       "id": "cocrmo-pbf",

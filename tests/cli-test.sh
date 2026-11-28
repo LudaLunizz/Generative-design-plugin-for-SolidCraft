@@ -95,6 +95,20 @@ python3 -I -c "import sys; sys.exit(0 if 100 <= $p99 <= 135 and 1.11 <= $disp <=
 python3 -I -c "import sys; sys.exit(0 if 116 <= $peak <= 124 else 1)" \
   || fail "cantilever peak off beam theory (120 MPa): $peak MPa (singular corner value $singular)"
 jq -e '.[2].result.peak_read.method == "extrapolated to the edge of a support"' stress.out >/dev/null || fail "peak not extrapolated: $(jq -c '.[2].result.peak_read' stress.out)"
+# 5a. fatigue in the real app: S235JR, reversed: endurance 180 MPa (0.5 x 360), SF = 180 / peak
+{
+  echo '['
+  echo '{"command":"solid.box","params":{"length":100,"width":10,"height":5,"body_name":"Bar"}},'
+  run_step stress-check '{"fixed":"-x","load":"+x","force_y":-100,"resolution":120,"picture":false,"material":"steel-s235jr","cycling":"reversed"}'; echo ','
+  run_step stress-check '{"fixed":"-x","load":"+x","force_y":-100,"resolution":120,"picture":false,"material":"petg-printed","cycling":"pulsating"}'
+  echo ']'
+} > fatigue.json
+solidcraft-cli run fatigue.json --results --json-out fatigue.out --quiet || fail "fatigue run failed: $(head -c 2000 fatigue.out 2>/dev/null)"
+jq -e '.[1].result | .fatigue.endurance_limit_mpa == 180 and ((.fatigue.safety_factor * .max_von_mises_mpa / 180) - 1 | fabs < 0.01)' fatigue.out >/dev/null \
+  || fail "fatigue check off: $(jq -c '.[1].result.fatigue' fatigue.out)"
+jq -e '.[2].result | .passes == false and (.verdict | contains("no fatigue data"))' fatigue.out >/dev/null \
+  || fail "PETG with cycling should give no pass: $(jq -r '.[2].result.verdict' fatigue.out)"
+echo "fatigue: $(jq -r '.[1].result.verdict' fatigue.out)"
 echo "stress check: cantilever peak $peak MPa, p99 $p99 MPa (beam theory 120; singular corner $singular), tip $disp mm (1.17); $(jq -r '.[2].result.verdict' stress.out)"
 {
   echo '['
