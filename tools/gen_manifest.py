@@ -64,7 +64,7 @@ manifest = {
                  "resolution": {"type": "integer", "title": "Cells along the longer side", "default": 240, "minimum": 10, "maximum": 400},
                  "picture": {"type": "boolean", "title": "Text heat map", "default": True},
                  "verify": {"type": "boolean", "title": "Verify with the grid", "default": False,
-                            "description": "Also solve at half the resolution: the reply says converged only when peak stress and displacement settle (5 % / 2 %); else no verdict"},
+                            "description": "Also solve at half the resolution (needs 20 cells or more): the reply says converged only when peak stress and displacement settle (5 % / 2 %); else no verdict"},
                  "cycling": {"type": "string", "title": "Fatigue (cycling load)", "default": "none",
                              "oneOf": [{"const": "none", "title": "None (static load only)"},
                                        {"const": "pulsating", "title": "Pulsating (0 to the full force)"},
@@ -83,7 +83,7 @@ manifest = {
                      {"const": "mbb", "title": "MBB half beam (symmetric, load at top left)"},
                      {"const": "custom", "title": "Custom (from Setup)"}]},
                  "force_n": {"type": "number", "title": "Force", "unit": "N", "default": 500, "minimum": 0.001, "maximum": 1000000000,
-                             "description": "Used for the deflection estimate only; the shape does not depend on it"},
+                             "description": "Sets the stress level: the deflection and strength estimates, and with goal Lightest also the shape. Not used with load case Custom (the setup gives the forces)"},
                  "goal": {"type": "string", "title": "Goal", "default": "stiffness", "oneOf": [
                      {"const": "stiffness", "title": "Stiffest at the material share"},
                      {"const": "lightest", "title": "Lightest under the stress limit (yield / safety factor)"}],

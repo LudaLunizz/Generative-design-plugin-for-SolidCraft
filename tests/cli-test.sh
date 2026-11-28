@@ -211,10 +211,12 @@ jq -e '.[0].bodies | length == 1 and .[0].closed and .[0].bbox.min[0] > -0.01 an
 echo "bar-bracket: $(jq -r '.[0].result.summary | "\(.bars) bars of \(.candidates), \(.joined) of \(.pieces) pieces joined in the call, SF \(.lowest_sf_strength) / \(.lowest_sf_buckling), tip \(.tip_moves_mm) mm"' bars.out); $([ "$combine" != null ] && echo "Combine joined the rest; ")one closed body; one undo removes it"
 
 # 5d. SolidCraft's own test runner on the package's test cases (tests/*.json), every entry covered.
-if solidcraft-cli plugin test --help >/dev/null 2>&1 || solidcraft-cli 2>&1 | grep -q "plugin test"; then
-  solidcraft-cli plugin test gen-design-engine --require-cases > plugin-test.out 2>&1 || fail "plugin test: $(cat plugin-test.out)"
-  echo "plugin test: $(tail -n 1 plugin-test.out)"
-fi
+# Required: `plugin test` is in every SolidCraft the plugin supports (0.45 and newer). The old fallback
+# (`solidcraft-cli | grep`) could never match under pipefail, so a missing runner skipped this stage
+# without a word and the script still said PASS.
+solidcraft-cli plugin test --help >/dev/null 2>&1 || fail "this solidcraft-cli has no 'plugin test' (SolidCraft 0.45 or newer needed)"
+solidcraft-cli plugin test gen-design-engine --require-cases > plugin-test.out 2>&1 || fail "plugin test: $(cat plugin-test.out)"
+echo "plugin test: $(tail -n 1 plugin-test.out)"
 
 # 6. The saved design reopens and keeps its materials with no plugin present.
 rm -rf gen-design-engine

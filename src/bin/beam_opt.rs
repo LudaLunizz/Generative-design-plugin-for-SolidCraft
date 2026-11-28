@@ -5,7 +5,8 @@
 //!   length=5000 depth=400 elem=10 load=98.1 pad=100 defl=25 sf=2 lsf=3 rmin=3 its=80
 //!   gpu=1 (solve on the GPU; needs a build with --features gpu, else the CPU is used)
 //!   jobs=10 (threads at most; default 10)
-//!   e=68900 nu=0.33 rho=2.70 yield=276 thick=8,10,12,15,20,25,30 weight=1 tol=
+//!   e=68900 nu=0.33 rho=2.70 yield=240 thick=6,8,10,12,15,20,25 weight=1 tol=
+//!   (yield 240 MPa: the library's 6061-T6, the guaranteed minimum; 276 is the typical value, not for design)
 use generative_design_engine::beam::{self, BeamSpec};
 use generative_design_engine::cli::Args;
 use std::io::Write;
@@ -44,7 +45,7 @@ fn run() -> Result<(), String> {
         e_mpa: num("e", 68_900.0)?,
         nu: num("nu", 0.33)?,
         density_g_cm3: num("rho", 2.70)?,
-        yield_mpa: num("yield", 276.0)?,
+        yield_mpa: num("yield", 240.0)?,
         load_n: num("load", 98.1)?,
         pad_mm: num("pad", 100.0)?,
         safety: num("sf", 2.0)?,
@@ -92,10 +93,14 @@ fn run() -> Result<(), String> {
                 continue;
             }
         };
-        let evals: Vec<(f64, Result<beam::Design, String>)> = std::thread::scope(|sc| {
-            let hs: Vec<_> = thick.iter().map(|&t| { let (s, solid) = (&s, solid); sc.spawn(move || (t, beam::evaluate(s, solid, *top_ok, t))) }).collect();
-            hs.into_iter().map(|h| h.join().unwrap()).collect()
-        });
+        // jobs= caps these threads too (one per thickness, in groups of `jobs`)
+        let mut evals: Vec<(f64, Result<beam::Design, String>)> = Vec::new();
+        for ts in thick.chunks(jobs) {
+            evals.extend(std::thread::scope(|sc| {
+                let hs: Vec<_> = ts.iter().map(|&t| { let (s, solid) = (&s, solid); sc.spawn(move || (t, beam::evaluate(s, solid, *top_ok, t))) }).collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+            }));
+        }
         for (t, e) in evals {
             let Ok(d) = e else { continue };
             let ratio = d.ltb_pcr_n / s.load_n;

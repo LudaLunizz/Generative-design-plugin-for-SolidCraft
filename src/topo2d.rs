@@ -1344,7 +1344,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
     let n = p.nx * p.ny;
     let pipe = Pipeline::new(p);
     let (filter, passive, void, am, general) = (&pipe.filter, &pipe.passive, &pipe.void, &pipe.am, pipe.general);
-    let n_active = n - void.len();
+    let n_active = (n - void.len()).max(1);
     let mut x = vec![p.volfrac; n];
     for &i in void {
         if let Some(v) = x.get_mut(i) {
@@ -1371,10 +1371,11 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
             *v = 0.0;
         }
     }
+    // not symmetrised: with a mirror the void and kept cells are not mirrored, so the design is not
+    // symmetric and a mirror-averaged dv_free would measure another design's volume (0.42 for 0.40 in a
+    // 40 x 20 test with one void block on one side)
     let dv_free = if general {
-        let mut d = filter.backward(&free);
-        p.symmetrise(&mut d);
-        d
+        filter.backward(&free)
     } else {
         Vec::new()
     };
@@ -1955,6 +1956,18 @@ mod tests {
         let m = vec![1.0; 40 * 20];
         let (ca, cb) = (analyse(&a, &m, None).compliance, analyse(&b, &m, None).compliance);
         assert!(ca > 0.0 && (ca - cb).abs() <= 1e-9 * ca, "{ca} vs {cb}");
+    }
+
+    #[test]
+    fn mirror_with_one_sided_void_keeps_the_share() {
+        // top-bottom mirror, a void block only in the top-left: the void is not mirrored, so the design
+        // is not symmetric. The optimality-criteria share must still be the real one (it read 0.424).
+        let (nx, ny) = (40, 20);
+        let void: Vec<usize> = (0..10).flat_map(|i| (16..20).map(move |j| i * ny + j)).collect();
+        let base = Problem { custom: Custom { void, ..Default::default() }, mirror_y: true, volfrac: 0.4, max_iterations: 40, ..beam(nx, ny) };
+        let oc = optimise(&base, |_, _| true);
+        let v = oc.history.last().unwrap().volume;
+        assert!((v - 0.4).abs() < 0.005, "optimality criteria share {v}");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! stress3d_printed PART.stl --material ID --fix SIDE --pin AXIS,C1,C2,R --case NAME:FX,FY,FZ[:MX,MY,MZ] ...
 //!          [--voxel MM] [--walls 8] [--wall-first 0.42] [--wall-step 0.45] [--top-layers 8]
 //!          [--bottom-layers 3] [--layer 0.2] [--infill 0.25] [--infill-exp 1] [--z-tensile MPA (default: the library value)]
-//!          [--z-long 10] [--z-modulus GPA] [--density 1.24] [--out DIR]
+//!          [--z-long 10] [--z-modulus GPA] [--density G_CM3 (default: the library value)] [--out DIR]
 //!
 //! The walls and skins are the full material (stiffness 1); the infill core is a homogenised cell whose
 //! stiffness is infill^infill-exp (exp 1 = stretch-dominated, the upper bound; exp 2 = bending-dominated,
@@ -118,7 +118,7 @@ fn run() -> Result<(), String> {
     let mut stl = None;
     let (mut voxel, mut material, mut fix, mut pin, mut out) = (1.5, String::from("pla-printed"), None, None, None);
     let (mut walls, mut wall_first, mut wall_step, mut top_layers, mut bottom_layers, mut layer) = (8.0, 0.42, 0.45, 8.0, 3.0, 0.2);
-    let (mut infill, mut infill_exp, mut z_tensile, mut z_long, mut density) = (0.25, 1.0, None, 10.0, 1.24);
+    let (mut infill, mut infill_exp, mut z_tensile, mut z_long, mut density) = (0.25, 1.0, None, 10.0, None);
     let mut mass_only = false;
     let mut z_modulus: Option<f64> = None;
     let mut multigrid = true;
@@ -145,7 +145,7 @@ fn run() -> Result<(), String> {
             "--z-long" => z_long = ranged(&value("--z-long")?, "--z-long", 0.01, 1000.0)?,
             "--z-modulus" => z_modulus = Some(ranged(&value("--z-modulus")?, "--z-modulus", 0.001, 1000.0)?),
             "--mass-only" => mass_only = true,
-            "--density" => density = ranged(&value("--density")?, "--density", 0.01, 25.0)?,
+            "--density" => density = Some(ranged(&value("--density")?, "--density", 0.01, 25.0)?),
             "--case" => cases.push(case(&value("--case")?)?),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             s if stl.is_some() => return Err(format!("{s}: one STL file only (or an option without --)")),
@@ -165,6 +165,8 @@ fn run() -> Result<(), String> {
     let library = Library::builtin()?;
     let m = library.find(&material).ok_or(format!("material {material:?} is not in the library"))?;
     let s = m.strengths();
+    // g/cm3: --density, else the library's (it was always 1.24, PLA, whatever --material said)
+    let density = density.or(m.density_kg_m3().map(|d| d / 1000.0)).ok_or(format!("{material} has no density in the library: give --density"))?;
     let (e_gpa, nu) = (s.young_modulus_gpa.ok_or("material has no stiffness")?, s.poisson_ratio.ok_or("material has no Poisson ratio")?);
     let strength = s.yield_mpa.or(s.tensile_mpa).ok_or("material has no strength")?; // as the library and eso3d
     let z_tensile = match z_tensile.or(s.z_tensile_mpa) {
