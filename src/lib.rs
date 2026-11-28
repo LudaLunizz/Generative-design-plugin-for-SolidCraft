@@ -11,6 +11,7 @@ pub mod library;
 pub mod linalg;
 pub mod mg2d;
 pub mod mg3d;
+pub mod mma;
 pub mod outline;
 pub mod overhang;
 pub mod schema;

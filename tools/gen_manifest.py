@@ -84,7 +84,14 @@ manifest = {
                      {"const": "custom", "title": "Custom (from Setup)"}]},
                  "force_n": {"type": "number", "title": "Force", "unit": "N", "default": 500, "minimum": 0.001, "maximum": 1000000000,
                              "description": "Used for the deflection estimate only; the shape does not depend on it"},
+                 "goal": {"type": "string", "title": "Goal", "default": "stiffness", "oneOf": [
+                     {"const": "stiffness", "title": "Stiffest at the material share"},
+                     {"const": "lightest", "title": "Lightest under the stress limit (yield / safety factor)"}],
+                     "description": "Lightest ignores the material share and keeps the stress of every load case under yield / safety factor"},
                  "volume_share": {"type": "number", "title": "Material share", "default": 0.4, "minimum": 0.1, "maximum": 0.9},
+                 "combine": {"type": "string", "title": "Several load cases", "default": "sum", "oneOf": [
+                     {"const": "sum", "title": "Sum of the load cases"}, {"const": "worst", "title": "Worst load case"}],
+                     "description": "Custom setups with load cases split by | in load=; with goal stiffness: add them up, or make the worst one as stiff as possible"},
                  "cells": {"type": "integer", "title": "Cells across the width", "default": 80, "minimum": 20, "maximum": 240,
                            "description": "More cells give finer detail and take longer; rounded to a multiple of 4; the whole grid is capped at 30000 cells"},
                  "iterations": {"type": "integer", "title": "Design iterations", "default": 60, "minimum": 10, "maximum": 150},
@@ -93,7 +100,7 @@ manifest = {
                               "description": "Fillet radius where members meet (0 = none); adds a little material, never thins a member"},
                  "name": {"type": "string", "title": "Body name", "default": "Optimised plate"},
                  "setup": {"type": "string", "title": "Setup", "default": "",
-                           "description": "Custom only, mm from the lower-left corner: fixed=bottom,left; load=x:y:fx:fy (N); keep=x0:y0:x1:y1; hole=x:y:d:ring"},
+                           "description": "Custom only, mm from the lower-left corner: fixed=bottom,left; load=x:y:fx:fy (N), | before the next load case; keep=x0:y0:x1:y1; hole=x:y:d:ring"},
                  "symmetry": {"type": "string", "title": "Symmetry", "default": "none", "oneOf": [
                      {"const": "none", "title": "None"}, {"const": "left-right", "title": "Left-right mirror"},
                      {"const": "top-bottom", "title": "Top-bottom mirror"}, {"const": "both", "title": "Both"}],

@@ -548,6 +548,7 @@ impl BenchParams {
             mirror_x: false,
             mirror_y: false,
             build: crate::overhang::Build::None,
+            goal: crate::topo2d::Goal::default(),
         };
         p.check().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the fields the message names"))?;
         Ok(p)
@@ -1018,6 +1019,8 @@ const MAX_THROUGH_SHARE: f64 = 0.05;
 /// iterations at that size run out, so this leaves about a sixth to spare for other shapes.
 pub const MAX_PLATE_WORK: usize = 2_400_000;
 const MAX_PLATE_LOOPS: usize = 400;
+/// Fewest design iterations goal lightest runs with (the projection needs five steps of at least 8).
+const MIN_LIGHTEST_ITERATIONS: usize = 60;
 const MAX_PLATE_POINTS: usize = 20_000;
 
 #[derive(Debug, Deserialize)]
@@ -1047,6 +1050,11 @@ pub struct PlateParams {
     pub build_direction: String,
     /// Safety factor the strength estimate is checked against (stress = yield / safety factor).
     pub safety_factor: f64,
+    /// stiffness: the stiffest plate at `volume_share`. lightest: the least material whose stress stays
+    /// under yield / safety_factor in every load case (volume_share is then not used).
+    pub goal: String,
+    /// With several load cases and goal stiffness: sum (their compliances added) or worst (the worst one).
+    pub combine: String,
 }
 
 /// How big a plate run may get: the plugin's limits (fuel and 30 s inside SolidCraft) or larger
@@ -1085,19 +1093,22 @@ impl Default for PlateParams {
             symmetry: "none".into(),
             build_direction: "none".into(),
             safety_factor: 2.0,
+            goal: "stiffness".into(),
+            combine: "sum".into(),
         }
     }
 }
 
 const MAX_SETUP_ITEMS: usize = 64;
 
-/// Reads the `setup` text of a custom plate onto the grid (`nx` x `ny` cells of `cell` mm). The
-/// second value is the sum of the force sizes, N.
-fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate::topo2d::Custom, f64), Failure<E>> {
-    let bad = |why: String| Failure::refuse("setup", Code::BadText, why, "write setup as fixed=left; load=x:y:fx:fy; keep=x0:y0:x1:y1; hole=x:y:d:ring (mm from the lower-left corner)");
+/// Reads the `setup` text of a custom plate onto the grid (`nx` x `ny` cells of `cell` mm). In a
+/// `load=` list, `|` starts the next load case (each acts on its own). The second value is the sum
+/// of the force sizes of each load case, N.
+fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate::topo2d::Custom, Vec<f64>), Failure<E>> {
+    let bad = |why: String| Failure::refuse("setup", Code::BadText, why, "write setup as fixed=left; load=x:y:fx:fy (| before the next load case); keep=x0:y0:x1:y1; hole=x:y:d:ring (mm from the lower-left corner)");
     let (w, h) = (nx as f64 * cell, ny as f64 * cell);
     let mut c = crate::topo2d::Custom::default();
-    let mut total = 0.0;
+    let mut totals: Vec<f64> = vec![0.0];
     let node = |i: usize, j: usize| i * (ny + 1) + j;
     let numbers = |item: &str| -> Result<[f64; 4], Failure<E>> {
         let v: Vec<f64> = item.split(':').map(|t| t.trim().parse::<f64>().unwrap_or(f64::NAN)).collect();
@@ -1115,11 +1126,24 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
     };
     for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
         let Some((key, list)) = part.split_once('=') else { return Err(bad(format!("{part:?}: expected key=values"))) };
-        let items: Vec<&str> = list.split(',').map(str::trim).filter(|i| !i.is_empty()).collect();
+        if key.trim() != "load" && list.contains('|') {
+            return Err(bad(format!("{}: '|' only separates load cases in load=", key.trim())));
+        }
+        // (load case, item): `|` in a load list starts the next case
+        let groups: Vec<&str> = list.split('|').collect();
+        if groups.len() > crate::topo2d::MAX_CASES {
+            return Err(bad(format!("load: at most {} load cases", crate::topo2d::MAX_CASES)));
+        }
+        let items: Vec<(usize, &str)> = groups.iter().enumerate().flat_map(|(g, l)| l.split(',').map(str::trim).filter(|i| !i.is_empty()).map(move |i| (g, i))).collect();
         if items.len() > MAX_SETUP_ITEMS {
             return Err(bad(format!("{key}: at most {MAX_SETUP_ITEMS} items")));
         }
-        for item in items {
+        for g in 1..groups.len() {
+            if !items.iter().any(|(k, _)| *k == g) {
+                return Err(bad(format!("load: load case {} has no load", g + 1)));
+            }
+        }
+        for (case, item) in items {
             match key.trim() {
                 "fixed" => {
                     let edge: Vec<usize> = match item {
@@ -1135,8 +1159,22 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
                     let [x, y, fx, fy] = numbers(item)?;
                     inside(x, y, "a load")?;
                     let (i, j) = (((x / cell).round() as usize).min(nx), ((y / cell).round() as usize).min(ny));
-                    c.loads.push((node(i, j), fx, fy));
-                    total += fx.hypot(fy);
+                    if case == 0 {
+                        c.loads.push((node(i, j), fx, fy));
+                    } else {
+                        while c.cases.len() < case {
+                            c.cases.push(Vec::new());
+                        }
+                        if let Some(list) = c.cases.get_mut(case - 1) {
+                            list.push((node(i, j), fx, fy));
+                        }
+                    }
+                    while totals.len() <= case {
+                        totals.push(0.0);
+                    }
+                    if let Some(t) = totals.get_mut(case) {
+                        *t += fx.hypot(fy);
+                    }
                 }
                 "keep" => {
                     let [ax, ay, bx, by] = numbers(item)?;
@@ -1159,10 +1197,13 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
             }
         }
     }
-    if c.fixed_nodes.is_empty() || c.loads.is_empty() || total <= 0.0 {
-        return Err(bad("a custom plate needs at least one fixed edge and one load above 0 N".into()));
+    if c.fixed_nodes.is_empty() || c.loads.is_empty() || totals.iter().any(|t| *t <= 0.0) {
+        return Err(bad("a custom plate needs at least one fixed edge, and every load case a load above 0 N".into()));
     }
-    Ok((c, total))
+    if totals.len() > crate::topo2d::MAX_CASES {
+        return Err(bad(format!("load: at most {} load cases", crate::topo2d::MAX_CASES)));
+    }
+    Ok((c, totals))
 }
 
 /// The grid for a plate: square cells across the width (at most `cells` of them, fewer so that
@@ -1190,7 +1231,7 @@ fn plate_grid(width: f64, height: f64, cells: usize, max_cells: usize) -> (usize
 /// native refine pass (`plate_refine`) passes larger ones and the GPU solver.
 pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, limits: PlateLimits) -> Result<Value, Failure<H::Error>> {
     use crate::outline::{Mask, Piece, Shape, smooth_outlines};
-    use crate::topo2d::{LoadCase, Problem, analyse, optimise};
+    use crate::topo2d::{LoadCase, Problem, optimise};
 
     const E: &str = "optimise-plate";
     let width = number(E, "width_mm", p.width_mm)?;
@@ -1202,6 +1243,9 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let radius = number_within("filter_radius", p.filter_radius, bounds(E, "filter_radius")?.0, limits.max_filter)?;
     let round_mm = number(E, "round_mm", p.round_mm)?;
     let needed_sf = number(E, "safety_factor", p.safety_factor)?;
+    let goal_word = choice(E, "goal", &p.goal)?;
+    let combine_word = choice(E, "combine", &p.combine)?;
+    let lightest = goal_word == "lightest";
     let (mirror_x, mirror_y) = match choice(E, "symmetry", &p.symmetry)? {
         "left-right" => (true, false),
         "top-bottom" => (false, true),
@@ -1240,17 +1284,63 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if !crate::mg2d::coarsest_is_direct_for(nx, ny) {
         return Err(Failure::refuse("height_mm", Code::Conflict, "too tall and narrow for the solver", "make the plate wider compared with its height, or lower the cells"));
     }
+    if lightest && p.iterations < MIN_LIGHTEST_ITERATIONS {
+        return Err(Failure::refuse(
+            "iterations",
+            Code::OutOfRange,
+            format!("goal lightest needs at least {MIN_LIGHTEST_ITERATIONS} iterations (given {}): the stress limit is reached step by step", p.iterations),
+            format!("set iterations to {MIN_LIGHTEST_ITERATIONS} or more, with fewer cells if the work limit stops it"),
+        ));
+    }
+    let height_used = ny as f64 * cell;
+    let (custom, case_totals) = if load == LoadCase::Custom { plate_setup(&p.setup, nx, ny, cell)? } else { (Default::default(), vec![force]) };
+    let cases = case_totals.len();
+    let custom_force = case_totals.first().copied().unwrap_or(0.0);
     // the layer filter of a build direction runs inside every volume trial of every iteration: 1.5 to 1.7 times the
-    // time measured natively, counted double here so the fuel (a sixth spare at the limit) still holds
+    // time measured natively, counted double here so the fuel (a sixth spare at the limit) still holds. Each load
+    // case counts per iteration: once for a single case; twice with the sum of several (their solves need more
+    // steps); three times with the worst case (MMA with a row per case); four times with goal lightest (its stress
+    // adjoint, the stress sensitivities, MMA, and sharper designs that take more solver steps late in the run).
+    // Measured in SolidCraft on 28 Nov, optimised tier: lightest 120 cells x 100 iterations fit the 1e11 fuel,
+    // x 107 did not; worst case with 3 cases 240 x 13 fit, 160 x 31 did not; sum of 3 cases 240 x 27 did not.
     let weight = if build == crate::overhang::Build::None { 1 } else { 2 };
-    if nx * ny * p.iterations * weight > limits.max_work {
+    let worst_case = !lightest && combine_word == "worst" && cases > 1;
+    let per_case = if lightest {
+        4
+    } else if worst_case {
+        3
+    } else if cases > 1 {
+        2
+    } else {
+        1
+    };
+    let solves = cases * per_case;
+    // lightest: up to 7 cuts of the result, one solve per load case each (about 4 iterations' work)
+    if nx * ny * (p.iterations + if lightest { 4 } else { 0 }) * weight * solves > limits.max_work {
         return Err(Failure::refuse(
             "iterations",
             Code::TooMuch,
             format!(
-                "{nx} x {ny} cells times {} iterations{} is more work than this run allows ({} cell-iterations at most)",
+                "{nx} x {ny} cells times {} iterations{}{} is more work than this run allows ({} cell-iterations at most)",
                 p.iterations,
                 if weight > 1 { " (counted double with a build direction)" } else { "" },
+                if solves > 1 {
+                    format!(
+                        " times {solves} for {cases} load case{}{}",
+                        if cases > 1 { "s" } else { "" },
+                        if lightest {
+                            " with goal lightest (4 per load case)"
+                        } else if worst_case {
+                            " with the worst case (3 per load case)"
+                        } else if cases > 1 {
+                            " (2 per load case)"
+                        } else {
+                            ""
+                        }
+                    )
+                } else {
+                    String::new()
+                },
                 limits.max_work,
             ),
             format!(
@@ -1259,8 +1349,6 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             ),
         ));
     }
-    let height_used = ny as f64 * cell;
-    let (custom, custom_force) = if load == LoadCase::Custom { plate_setup(&p.setup, nx, ny, cell)? } else { (Default::default(), 0.0) };
     // Cells the cleanup keeps everything joined to: the fixed edge (left, or the custom held nodes).
     let seeds: Vec<usize> = if load == LoadCase::Custom {
         custom.fixed_nodes.iter().flat_map(|&n| {
@@ -1275,6 +1363,22 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if body_names(host)?.iter().any(|b| b == &name) {
         return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
     }
+    // custom loads are in N already; the built-in cases use a unit force
+    let to_mpa = if load == LoadCase::Custom { 1.0 } else { force } / (thickness * cell);
+    let goal = if lightest {
+        let Some((allowed_mpa, _)) = strengths.allowable_mpa(needed_sf) else {
+            return Err(Failure::refuse("material", Code::MissingValues, format!("{} has no yield or tensile strength for a stress limit", material.name), "pick a material with a strength"));
+        };
+        crate::topo2d::Goal::Lightest { limit: allowed_mpa / to_mpa, p_norm: 8.0 }
+    } else {
+        crate::topo2d::Goal::Stiffness { worst: worst_case }
+    };
+    // stress: projection to beta 6 in steps of 1 (the optimiser's linear schedule), the last step about 70 %
+    // of the way through the iterations after the first third
+    let ramp = (p.iterations / 3).clamp(10, 100);
+    // (sharper, beta 10 or 16 in steps this fast, collapsed the design in a test on 28 Nov)
+    // at least 8 iterations per step: at 3 (20 iterations in all) the design collapsed in SolidCraft on 28 Nov
+    let (beta_final, beta_every) = if lightest { (6.0, ((p.iterations.saturating_sub(ramp) as f64 * 0.7 / 5.0) as usize).max(8)) } else { (0.0, 30) };
     let problem = Problem {
         nx,
         ny,
@@ -1290,8 +1394,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         cg_tol: 1e-4,
         cg_max: 20_000,
         solver: limits.solver,
-        beta_final: 0.0,
-        beta_every: 30,
+        beta_final,
+        beta_every,
         tip_rows: 0,
         coarse_budget: 0,
         pad_rows: 0,
@@ -1299,21 +1403,75 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         mirror_x,
         mirror_y,
         build,
+        goal,
     };
     problem.check().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the fields the message names"))?;
 
     let total = problem.max_iterations;
     let out = optimise(&problem, |it, i| {
-        host.progress(0.05 + 0.65 * (it + 1) as f32 / total as f32, &format!("Iteration {} of {total}, compliance {:.3}", it + 1, i.compliance));
+        let what = if lightest { format!("material {:.0} %, peak stress {:.0} % of the limit", 100.0 * i.volume, 100.0 * i.stress_ratio) } else { format!("compliance {:.3}", i.compliance) };
+        host.progress(0.05 + 0.65 * (it + 1) as f32 / total as f32, &format!("Iteration {} of {total}, {what}", it + 1));
         !host.cancelled()
     });
     if out.cancelled {
         return Err(Failure::Cancelled);
     }
 
+    // Goal lightest: where to cut the density field. The optimiser holds its stress on a field with grey
+    // edges; cut at 0.5 those edges harden and the drawn part reads higher (a 120 x 60 cantilever on 28 Nov:
+    // safety factor 1.64 for 2 needed). So the cut is lowered in steps of 0.05 (down to 0.2) until the drawn
+    // part holds the limit on the grid, every load case, away from the point cells: the least material that
+    // passes. One solve per load case per try.
+    let singular_cells = problem.singular_cells();
+    let grid_peak = |m: &Mask| -> f64 {
+        let solid: Vec<bool> = (0..nx * ny).map(|e| m.get((e / ny) as i64, (e % ny) as i64)).collect();
+        let modulus: Vec<f64> = solid.iter().map(|s| if *s { 1.0 } else { 1e-9 }).collect();
+        let prep = crate::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
+        problem
+            .load_vectors()
+            .iter()
+            .map(|f| {
+                let a = prep.solve(f, None, &|| 0.0);
+                crate::topo2d::cell_von_mises(&problem, &a.u, &solid)
+                    .iter()
+                    .enumerate()
+                    .filter(|&(e, _)| solid.get(e).copied().unwrap_or(false) && !singular_cells.get(e).copied().unwrap_or(false))
+                    .map(|(_, v)| v * to_mpa)
+                    .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max)
+    };
+    let mut cut = 0.5;
+    let mut cuts_tried: Vec<Value> = Vec::new();
+    if lightest && let Some((allowed, _)) = strengths.allowable_mpa(needed_sf) {
+        host.progress(0.71, "Choosing where to cut the density");
+        let void_cells = problem.void_cells();
+        for t in [0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2] {
+            // the part as it will be drawn: the same clean-up, rounding and refill as below
+            let Some(mut m) = Mask::from_density(&out.density, nx, ny, t) else { break };
+            m.keep_connected_to(&seeds);
+            if m.count() == 0 {
+                continue;
+            }
+            m.round_inside_corners(round_mm / cell);
+            m.clear(&void_cells);
+            if m.close_diagonal_contacts().is_err() {
+                continue;
+            }
+            let peak = grid_peak(&m);
+            cuts_tried.push(json!({ "cut": t, "peak_mpa": round(peak, 2), "share": round(m.count() as f64 / (nx * ny) as f64, 4) }));
+            if peak <= allowed {
+                cut = t;
+                break;
+            }
+        }
+        // none passes: the optimiser's own cut (a lower one only adds material); the warning gives the
+        // safety factor and the thickness that would reach it
+    }
+
     // Density -> solid cells connected to the fixed edge -> outlines.
     host.progress(0.72, "Tracing the outline");
-    let mut mask = Mask::from_density(&out.density, nx, ny, 0.5).ok_or_else(|| Failure::Internal("density grid has the wrong size".into()))?;
+    let mut mask = Mask::from_density(&out.density, nx, ny, cut).ok_or_else(|| Failure::Internal("density grid has the wrong size".into()))?;
     let dropped = mask.keep_connected_to(&seeds);
     let kept_lost = problem.custom.keep.iter().filter(|&&c| !mask.get((c / ny) as i64, (c % ny) as i64)).count();
     if mask.count() == 0 {
@@ -1352,18 +1510,19 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             }
         }
     }
-    let solved = analyse(&problem, &modulus, None);
+    // every load case of the result, solved on one prepared stiffness; the strength estimate reports the
+    // case with the lowest safety factor
+    let prepared = crate::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
     let e_mpa = e_gpa * 1000.0;
-    // Custom loads are in N already: compliance / total force is the work-weighted movement.
-    let deflection_mm = if load == LoadCase::Custom { solved.compliance / (e_mpa * thickness * custom_force) } else { solved.compliance * force / (e_mpa * thickness) };
+    let solid: Vec<bool> = (0..nx * ny).map(|e| mask.get((e / ny) as i64, (e % ny) as i64)).collect();
+    let singular = problem.singular_cells();
+    let at_mm = |at: usize| json!([round(((at / ny) as f64 + 0.5) * cell, 2), round(((at % ny) as f64 + 0.5) * cell, 2)]);
+    let strength = strengths.allowable_mpa(1.0);
+    let estimate = |solved: &crate::topo2d::Analysis| {
 
     // Strength estimate on the grid: stress at the cell centres of the result, the peak taken away from
     // point loads and point supports (there a grid stress only grows with refinement).
-    let solid: Vec<bool> = (0..nx * ny).map(|e| mask.get((e / ny) as i64, (e % ny) as i64)).collect();
-    // custom loads are in N already; the built-in cases use a unit force
-    let to_mpa = if load == LoadCase::Custom { 1.0 } else { force } / (thickness * cell);
     let vm = crate::topo2d::cell_von_mises(&problem, &solved.u, &solid);
-    let singular = problem.singular_cells();
     // Cells away from the points (the estimate) and the cells left out next to them: their peak grows
     // as the cells shrink (a point force has no finite stress), so it is reported beside the estimate,
     // with the cell size, not hidden.
@@ -1380,9 +1539,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if near_only {
         std::mem::swap(&mut counted, &mut near);
     }
-    let at_mm = |at: usize| json!([round(((at / ny) as f64 + 0.5) * cell, 2), round(((at % ny) as f64 + 0.5) * cell, 2)]);
-    let strength = strengths.allowable_mpa(1.0);
-    let strength_estimate = match (counted.last().copied(), strength) {
+    match (counted.last().copied(), strength) {
         (Some((peak, at)), Some((strength_mpa, based_on))) if peak > 0.0 && solved.converged() => {
             let p99 = counted.get((counted.len() * 99 / 100).min(counted.len() - 1)).map_or(peak, |c| c.0);
             let sf = strength_mpa / peak;
@@ -1414,7 +1571,33 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             }), sf, near_peak.zip(near_sf)))
         }
         _ => None,
+    }
     };
+    let mut per_case = Vec::with_capacity(cases);
+    for (k, f) in problem.load_vectors().iter().enumerate() {
+        let solved = prepared.solve(f, None, &|| 0.0);
+        // Custom loads are in N already: compliance / total force is the work-weighted movement.
+        let case_force = case_totals.get(k).copied().unwrap_or(1.0);
+        let deflection = if load == LoadCase::Custom { solved.compliance / (e_mpa * thickness * case_force) } else { solved.compliance * force / (e_mpa * thickness) };
+        let est = estimate(&solved);
+        per_case.push((solved, deflection, est));
+    }
+    let all_converged = per_case.iter().all(|c| c.0.converged());
+    let case_rows: Vec<Value> = per_case
+        .iter()
+        .enumerate()
+        .map(|(k, (a, d, e))| json!({ "load_case": k + 1, "force_n": round(case_totals.get(k).copied().unwrap_or(0.0), 3), "deflection_mm": round(*d, 4), "safety_factor": e.as_ref().map(|e| round(e.1, 2)), "solver_converged": a.converged() }))
+        .collect();
+    // the case with the lowest safety factor (the first when none has an estimate)
+    let worst = per_case.iter().enumerate().filter_map(|(k, c)| c.2.as_ref().map(|e| (k, e.1))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |w| w.0);
+    let Some((solved, deflection_mm, mut strength_estimate)) = per_case.into_iter().nth(worst) else {
+        return Err(Failure::Internal("no load case to check".into()));
+    };
+    if cases > 1
+        && let Some((Value::Object(obj), _, _)) = strength_estimate.as_mut()
+    {
+        obj.insert("load_case".into(), json!(worst + 1));
+    }
 
     if host.cancelled() {
         return Err(Failure::Cancelled);
@@ -1475,8 +1658,15 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         let why = if breakdowns > 0 { format!(" ({breakdowns} broke down)") } else { String::new() };
         warnings.push(format!("{unsolved} of the optimiser's {} stiffness solves did not converge{why}; the shape may be off.", out.history.len()));
     }
-    if !solved.converged() {
+    if !all_converged {
         warnings.push("The stiffness check of the result did not converge; its deflection and strength estimate are unreliable (no strength estimate given).".into());
+    }
+    let last_ratio = out.history.last().map_or(0.0, |i| i.stress_ratio);
+    if lightest && last_ratio > 1.05 {
+        warnings.push(format!(
+            "The optimiser ended with its stress {:.0} % over the limit (yield / {needed_sf}): give it more iterations, or a lower safety factor, or a thicker plate.",
+            100.0 * (last_ratio - 1.0)
+        ));
     }
     if let Some((_, _, Some(((v, at), nsf)))) = &strength_estimate
         && *nsf < needed_sf
@@ -1508,8 +1698,21 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         ));
     }
     let share_found = mask.count() as f64 / (nx * ny) as f64;
-    if (share_found - share).abs() > 0.05 {
+    if !lightest && (share_found - share).abs() > 0.05 {
         warnings.push(format!("The result holds {:.0} % of the cells, the target was {:.0} %.", share_found * 100.0, share * 100.0));
+    }
+    // a load whose node touches no solid cell acts on nothing: the deflection and stresses mean nothing
+    let off_part = problem
+        .load_vectors()
+        .iter()
+        .flat_map(|f| (0..f.len() / 2).filter(move |&nd| f.get(2 * nd).copied().unwrap_or(0.0) != 0.0 || f.get(2 * nd + 1).copied().unwrap_or(0.0) != 0.0))
+        .filter(|&nd| {
+            let (i, j) = ((nd / (ny + 1)) as i64, (nd % (ny + 1)) as i64);
+            ![(i, j), (i - 1, j), (i, j - 1), (i - 1, j - 1)].iter().any(|&(a, b)| a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < ny && mask.get(a, b))
+        })
+        .count();
+    if off_part > 0 {
+        warnings.push(format!("{off_part} load point(s) are not on the drawn part (the material there was dropped or never formed): its deflection and stresses mean nothing. Give the optimiser more iterations, more material or a keep area at the load."));
     }
     if kept_lost > 0 {
         warnings.push(format!("{kept_lost} cells of the keep areas or hole rings were not joined to a held edge and were dropped: put a load on them or join them with a keep area."));
@@ -1530,8 +1733,21 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         "plate": { "width_mm": round(width, 4), "height_mm": round(height_used, 4), "thickness_mm": round(thickness, 4), "cell_mm": round(cell, 4), "cells_x": nx, "cells_y": ny },
         "load_case": load_note,
         "force_n": if load == LoadCase::Custom { custom_force } else { force },
+        "goal": if lightest {
+            json!({
+                "goal": "lightest",
+                "stress_limit_mpa": strengths.allowable_mpa(needed_sf).map(|a| round(a.0, 2)),
+                "optimiser_peak_over_limit": round(last_ratio, 3),
+                "density_cut": cut,
+                "cuts_tried": cuts_tried,
+                "note": "The least material whose stress stays under yield (or tensile strength) / safety_factor in every load case: one p-norm of the cell stresses per load case (exponent 8, stress relaxation 0.5), scaled to the true peak every 10 iterations, and MMA. The drawn part is cut from the density field at density_cut: 0.5, or lower (down to 0.2) when a lower cut makes the drawn part hold the limit on the grid in every load case (cuts_tried; when none does, 0.5). The fillets of round_mm are added after the optimisation and can raise the stress where members meet a held edge. The cells at a point load or point support are left out of the stress and kept solid (a small load pad), so check them with stress-check. volume_share is not used.",
+            })
+        } else {
+            json!({ "goal": "stiffness", "combine": if cases > 1 { combine_word } else { "single load case" } })
+        },
+        "load_cases": case_rows,
         "design": {
-            "volume_share_target": share,
+            "volume_share_target": if lightest { Value::Null } else { json!(share) },
             "volume_share_found": round(share_found, 4),
             "area_mm2": round(area_mm2, 2),
             "volume_mm3": round(volume_mm3, 1),
@@ -1568,7 +1784,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         "refine": "For a finer, rounder result, run the refine pass: plate_refine (a command-line tool in this repository) with the same values; it solves on the GPU at up to 800 cells across, keeps members at least min_member mm wide, rounds the inside corners (round, mm) and writes a script that builds the body.",
         "dropped_cells": dropped,
         "warnings": warnings,
-        "next": format!("The shape is optimised for stiffness; its strength is only estimated on the grid and buckling is NOT checked. {}", match load {
+        "next": format!("{} {}", if lightest { "The shape is the lightest the optimiser found under the stress limit, on its grid; the stress at the load and support points and buckling are NOT checked." } else { "The shape is optimised for stiffness; its strength is only estimated on the grid and buckling is NOT checked." }, match load {
             LoadCase::Mbb => "The half beam stands on a symmetry plane and a roller, which stress-check holds rigidly: mirror it to the full beam and run stress-check on that, held at its two supports, before relying on it.",
             LoadCase::Custom => "Run stress-check on the new body, held where the setup holds it and loaded where it is loaded, before relying on it.",
             _ => "Run stress-check on the new body (fixed: -x, and the load face) before relying on it.",
@@ -2619,6 +2835,72 @@ mod tests {
         let s = &out["strength_estimate"];
         assert!(s["near_points"]["peak_von_mises_mpa"].as_f64().unwrap() < s["peak_von_mises_mpa"].as_f64().unwrap());
         assert!(!out["warnings"].to_string().contains("Next to a point load"));
+    }
+
+    #[test]
+    fn optimise_plate_lightest_needs_more_material_for_more_safety() {
+        let run_sf = |sf: f64| {
+            let mut p = json!({"cells": 60, "iterations": 70, "width_mm": 120.0, "height_mm": 60.0, "thickness_mm": 8.0, "force_n": 1500.0, "goal": "lightest"});
+            p["safety_factor"] = json!(sf);
+            run(&mut Fake::default(), "optimise-plate", p).unwrap()
+        };
+        let (low, high) = (run_sf(2.0), run_sf(3.0));
+        let share = |o: &Value| o["design"]["volume_share_found"].as_f64().unwrap();
+        assert!(share(&low) < share(&high), "{} vs {}", share(&low), share(&high));
+        assert!(share(&low) < 0.3, "{}", share(&low));
+        assert_eq!(low["goal"]["goal"], "lightest");
+        assert!(low["design"]["volume_share_target"].is_null());
+        // yield 240 MPa / 2
+        assert_eq!(low["goal"]["stress_limit_mpa"], 120.0);
+        assert!(low["goal"]["optimiser_peak_over_limit"].as_f64().unwrap() <= 1.1, "{}", low["goal"]);
+        // the drawn part, checked on its own grid, holds the safety factor asked for (within 10 %)
+        for (o, want) in [(&low, 2.0), (&high, 3.0)] {
+            let sf = o["strength_estimate"]["safety_factor"].as_f64().unwrap();
+            assert!(sf >= 0.9 * want, "estimated SF {sf} for {want}");
+        }
+    }
+
+    #[test]
+    fn optimise_plate_takes_load_cases() {
+        let mut p = small_plate();
+        p["load_case"] = json!("custom");
+        p["setup"] = json!("fixed=left; load=120:60:0:-500 | 120:0:0:500");
+        let sum = run(&mut Fake::default(), "optimise-plate", p.clone()).unwrap();
+        let rows = sum["load_cases"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["force_n"], 500.0);
+        assert_eq!(sum["goal"]["combine"], "sum");
+        assert!(sum["strength_estimate"]["load_case"].as_u64().is_some());
+        p["combine"] = json!("worst");
+        let worst = run(&mut Fake::default(), "optimise-plate", p.clone()).unwrap();
+        assert_eq!(worst["goal"]["combine"], "worst");
+        // mirrored loads: the worst-case design treats both alike
+        let w = worst["load_cases"].as_array().unwrap();
+        let (a, b) = (w[0]["deflection_mm"].as_f64().unwrap(), w[1]["deflection_mm"].as_f64().unwrap());
+        assert!((a / b - 1.0).abs() < 0.15, "{a} vs {b}");
+        // one case only: no load_case field, combine says so
+        let mut one = p.clone();
+        one["setup"] = json!("fixed=left; load=120:60:0:-500");
+        let single = run(&mut Fake::default(), "optimise-plate", one).unwrap();
+        assert_eq!(single["goal"]["combine"], "single load case");
+        assert!(single["strength_estimate"]["load_case"].is_null());
+        // refusals: | outside load, an empty case, too many cases, and the work counts every solve
+        for (setup, why) in [
+            ("fixed=left|bottom; load=120:60:0:-500", "only separates load cases"),
+            ("fixed=left; load=120:60:0:-500 | ", "has no load"),
+            ("fixed=left; load=1:1:0:1|2:2:0:1|3:3:0:1|4:4:0:1|5:5:0:1", "at most 4 load cases"),
+        ] {
+            let mut bad = p.clone();
+            bad["setup"] = json!(setup);
+            let e = run(&mut Fake::default(), "optimise-plate", bad).unwrap_err();
+            assert!(format!("{e:?}").contains(why), "{setup}: {e:?}");
+        }
+        let mut big = p;
+        big["cells"] = json!(240);
+        big["iterations"] = json!(60);
+        big["goal"] = json!("lightest");
+        let e = run(&mut Fake::default(), "optimise-plate", big).unwrap_err();
+        assert!(format!("{e:?}").contains("times 8 for 2 load cases with goal lightest"), "{e:?}");
     }
 
     #[test]

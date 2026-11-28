@@ -151,6 +151,22 @@ jq -e '.[0].result.strength_estimate | (.cell_mm > 0) and (.near_points.peak_von
   || fail "optimise-plate strength estimate lacks near_points/cell_mm: $(jq -c '.[0].result.strength_estimate' plate.out)"
 echo "optimise-plate: $(jq -r '.[0].result.design | "\(.outlines) outlines, \(.mass_g) g, share \(.volume_share_found)"' plate.out), solid $got mm3 = optimiser $want mm3; one undo removes it"
 
+# 5b'. goal lightest and load cases in the real app: the lightest plate holds yield / 2 on its grid (the drawn
+# part's estimate, within 10 %), with less material than the stiffness run above; the worst case of two
+# mirrored loads gives both about the same deflection.
+{
+  echo '['
+  run_step optimise-plate '{"width_mm":120,"height_mm":60,"thickness_mm":8,"force_n":1500,"cells":60,"iterations":70,"goal":"lightest","name":"Light"}'; echo ','
+  run_step optimise-plate '{"load_case":"custom","width_mm":120,"height_mm":60,"thickness_mm":8,"setup":"fixed=left; load=120:60:0:-500 | 120:0:0:500","combine":"worst","cells":80,"iterations":40,"name":"Worst"}'
+  echo ']'
+} > light.json
+solidcraft-cli run light.json --results --json-out light.out --quiet || fail "lightest / load-case run failed: $(head -c 3000 light.out 2>/dev/null)"
+jq -e '.[0].result | .goal.goal == "lightest" and .strength_estimate.safety_factor >= 1.8 and .design.volume_share_found < 0.4' light.out >/dev/null \
+  || fail "lightest plate off: $(jq -c '.[0].result | {goal, sf: .strength_estimate.safety_factor, share: .design.volume_share_found, warnings}' light.out)"
+jq -e '.[1].result.load_cases | length == 2 and ((.[0].deflection_mm / .[1].deflection_mm) - 1 | fabs < 0.15)' light.out >/dev/null \
+  || fail "worst case of two mirrored loads not balanced: $(jq -c '.[1].result.load_cases' light.out)"
+echo "optimise-plate lightest: share $(jq -r '.[0].result.design.volume_share_found' light.out), SF $(jq -r '.[0].result.strength_estimate.safety_factor' light.out) (needed 2, cut $(jq -r '.[0].result.goal.density_cut' light.out)); worst case deflections $(jq -c '[.[1].result.load_cases[].deflection_mm]' light.out)"
+
 # 5b2. The same plate with a build direction: drawn as the optimiser says, self-supporting on the
 # grid (a few cells may remain after smoothing), and one undo removes it.
 {
