@@ -74,7 +74,11 @@ fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--out" {
-            out = args.next().unwrap_or(out);
+            let Some(path) = args.next() else {
+                eprintln!("--out needs a file name");
+                std::process::exit(2)
+            };
+            out = path;
         } else {
             rest.push(a);
         }
@@ -154,11 +158,22 @@ fn main() {
         eprintln!("material library: {e}");
         std::process::exit(1)
     });
+    // the script is written after the run (minutes to hours): a path that cannot be written fails now
+    if let Err(e) = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&out) {
+        eprintln!("{out}: {e}");
+        std::process::exit(1);
+    }
     let t0 = std::time::Instant::now();
     let mut host = Recorder { steps: Vec::new(), last_progress: -1.0 };
     match optimise_plate(&mut host, &library, p, limits) {
         Ok(mut report) => {
-            std::fs::write(&out, serde_json::to_string_pretty(&json!({ "commands": host.steps })).unwrap()).unwrap();
+            let script = serde_json::to_string_pretty(&json!({ "commands": host.steps })).unwrap_or_default();
+            if let Err(e) = std::fs::write(&out, script) {
+                // keep the run's report: print it, then fail
+                eprintln!("{out}: {e} (the report follows; the drawing script is lost)");
+                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                std::process::exit(1);
+            }
             if let Some(o) = report.as_object_mut() {
                 o.insert("script".into(), json!(out));
                 o.insert("seconds".into(), json!((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0));

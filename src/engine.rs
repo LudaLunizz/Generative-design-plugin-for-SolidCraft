@@ -722,6 +722,9 @@ pub fn fatigue_check(cycling: &'static str, peak_mpa: f64, material: &Material) 
     })
 }
 
+/// The lowest grid the stress check solves on; verify needs twice this.
+const VERIFY_MIN_RESOLUTION: usize = 10;
+
 /// How much the peak stress and the largest displacement may move between half and full resolution for
 /// the check to count as settled with the grid.
 const VERIFY_PEAK_TOL: f64 = 0.05;
@@ -763,6 +766,16 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     const E: &str = "stress-check";
     let sf = number(E, "safety_factor", p.safety_factor)?;
     integer(E, "resolution", p.resolution, None)?;
+    // verify compares with half the cells; below 20 that half would be clamped to the lowest grid (10), so
+    // at 10 the check would compare the grid with itself and always read "converged"
+    if p.verify && p.resolution < 2 * VERIFY_MIN_RESOLUTION {
+        return Err(Failure::refuse(
+            "resolution",
+            Code::OutOfRange,
+            format!("verify solves again at half the cells, so it needs a resolution of at least {} (got {})", 2 * VERIFY_MIN_RESOLUTION, p.resolution),
+            "raise the resolution, or check without verify",
+        ));
+    }
     let plane = match choice(E, "plane", &p.plane)? {
         "xy" => PlaneChoice::Xy,
         "xz" => PlaneChoice::Xz,
@@ -918,7 +931,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
             return Err(Failure::Cancelled);
         }
         host.progress(0.8, "Verifying at half the resolution");
-        let coarse_resolution = (p.resolution / 2).max(10);
+        let coarse_resolution = p.resolution / 2;
         let coarse = check(&Input { resolution: coarse_resolution, ..input })
             .map_err(|reason| Failure::refuse("verify", Code::NoResult, format!("the check at half the resolution failed: {reason}"), "raise the resolution, or check without verify"))?;
         Some(verify_report(&out, &coarse, coarse_resolution))
@@ -1238,7 +1251,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let height = number(E, "height_mm", p.height_mm)?;
     let thickness = number(E, "thickness_mm", p.thickness_mm)?;
     let force = number(E, "force_n", p.force_n)?;
-    let share = number(E, "volume_share", p.volume_share)?;
+    // goal lightest finds its own share (volume_share is not used): no refusal for a field without effect
+    let share = if p.goal == "lightest" { 0.5 } else { number(E, "volume_share", p.volume_share)? };
     // the native refine pass widens the plugin's limits (plugin.json's maxima are PlateLimits::PLUGIN's)
     let radius = number_within("filter_radius", p.filter_radius, bounds(E, "filter_radius")?.0, limits.max_filter)?;
     let round_mm = number(E, "round_mm", p.round_mm)?;
@@ -1425,23 +1439,30 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     // part holds the limit on the grid, every load case, away from the point cells: the least material that
     // passes. One solve per load case per try.
     let singular_cells = problem.singular_cells();
-    let grid_peak = |m: &Mask| -> f64 {
+    // None when a solve did not converge: its peak is no measurement, so the design is no candidate.
+    // A part whose every solid cell lies next to a point reads its near-point peak (as the estimate does),
+    // not 0, which would pass any limit.
+    let grid_peak = |m: &Mask| -> Option<f64> {
         let solid: Vec<bool> = (0..nx * ny).map(|e| m.get((e / ny) as i64, (e % ny) as i64)).collect();
         let modulus: Vec<f64> = solid.iter().map(|s| if *s { 1.0 } else { 1e-9 }).collect();
         let prep = crate::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
-        problem
-            .load_vectors()
-            .iter()
-            .map(|f| {
-                let a = prep.solve(f, None, &|| 0.0);
-                crate::topo2d::cell_von_mises(&problem, &a.u, &solid)
-                    .iter()
+        let mut worst = 0.0f64;
+        for f in problem.load_vectors().iter() {
+            let a = prep.solve(f, None, &|| 0.0);
+            if !a.converged() {
+                return None;
+            }
+            let vm = crate::topo2d::cell_von_mises(&problem, &a.u, &solid);
+            let peak_of = |away: bool| {
+                vm.iter()
                     .enumerate()
-                    .filter(|&(e, _)| solid.get(e).copied().unwrap_or(false) && !singular_cells.get(e).copied().unwrap_or(false))
+                    .filter(|&(e, _)| solid.get(e).copied().unwrap_or(false) && singular_cells.get(e).copied().unwrap_or(false) != away)
                     .map(|(_, v)| v * to_mpa)
-                    .fold(0.0, f64::max)
-            })
-            .fold(0.0, f64::max)
+                    .fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |a| a.max(v))))
+            };
+            worst = worst.max(peak_of(true).or_else(|| peak_of(false))?);
+        }
+        Some(worst)
     };
     // Goal lightest: which design to draw. The run's designs (every 5 iterations over its second half, and the
     // last) are each cut at 0.5, 0.4 and 0.3 and checked as drawn, all load cases: the lightest that holds the
@@ -1501,7 +1522,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
                 if off_part_count(&m) > 0 {
                     continue;
                 }
-                let peak = grid_peak(&m);
+                let Some(peak) = grid_peak(&m) else { continue };
                 checked += 1;
                 let share = m.count() as f64 / (nx * ny) as f64;
                 let row = (share, peak, iteration, t, density);
@@ -3220,6 +3241,29 @@ mod tests {
         assert!(matches!(err, Failure::Input { code: Code::NotAChoice, ref repair, .. } if repair == "use x, y, z or none"), "{err:?}");
         let err = run(&mut host, "bar-bracket", json!({"material": "unobtainium"})).unwrap_err();
         assert!(matches!(err, Failure::Input { code: Code::NotInLibrary, ref repair, .. } if repair.contains("petg-printed")), "{err:?}");
+    }
+
+    /// verify at a resolution under 20 would compare the grid with itself (half of 10 is clamped to 10)
+    /// and always read converged: refused, naming resolution. 20 is the lowest that verifies.
+    #[test]
+    fn verify_needs_a_grid_it_can_halve() {
+        for res in [10, 19] {
+            let err = run(&mut Fake::with_bodies(&["Bar"]), "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": res, "verify": true})).unwrap_err();
+            assert!(matches!(err, Failure::Input { ref field, code: Code::OutOfRange, .. } if field == "resolution"), "{res}: {err:?}");
+        }
+        let out = run(&mut Fake::with_bodies(&["Bar"]), "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": 20, "verify": true, "picture": false})).unwrap();
+        assert_eq!(out["verification"]["coarse_resolution"], 10);
+    }
+
+    /// goal lightest does not use volume_share, so a value outside its range is no refusal there
+    #[test]
+    fn lightest_ignores_volume_share() {
+        for share in [0.0, 1.0] {
+            let mut host = Fake { cancel: true, ..Default::default() };
+            let r = run(&mut host, "optimise-plate", json!({"cells": 20, "iterations": 10, "goal": "lightest", "volume_share": share}));
+            assert!(!matches!(r, Err(Failure::Input { ref field, .. }) if field == "volume_share"), "{share}: {r:?}");
+        }
+        assert_eq!(any_refusal_of("optimise-plate", "volume_share", json!(0.0)).map(|r| r.0), Some(Code::OutOfRange));
     }
 
     /// The base parameters and design for trying one field of `entry`: the rest at defaults.
