@@ -576,6 +576,21 @@ pub struct Outcome {
     /// Seconds per phase over the whole run: preconditioner setup, CG solve, sensitivities,
     /// filter + optimality-criteria update (all 0 without a clock).
     pub phases: Phases,
+    /// `Goal::Lightest`: designs kept along the way (every 5 iterations over the second half of the run, and
+    /// the last), so the caller can check each as drawn and keep the lightest that holds the limit. The run
+    /// can end worse than an earlier design (the stress constraint is not convex). Empty for other goals.
+    pub snapshots: Vec<Snapshot>,
+}
+
+/// One design kept by [`optimise`] with `Goal::Lightest`.
+pub struct Snapshot {
+    pub iteration: usize,
+    /// Material share of the active area (as `Iteration::volume`).
+    pub volume: f64,
+    /// The optimiser's highest stress over its limit at this design.
+    pub stress_ratio: f64,
+    /// Physical (printed) density per cell, as `Outcome::density`.
+    pub density: Vec<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -948,6 +963,8 @@ struct Cases {
 
 /// Relaxed stress exponent (Bruggi's qp-approach, q < penal): stress = density^q x solid stress.
 const STRESS_Q: f64 = 0.5;
+/// `Goal::Lightest` aims this share under the stress limit.
+const STRESS_MARGIN: f64 = 0.03;
 
 /// A counted cell's stress: (cell, solid von Mises, stress (sx, sy, txy), density).
 type CellStress = (usize, f64, [f64; 3], f64);
@@ -1199,26 +1216,25 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
     let (mut converged, mut cancelled) = (false, false);
     let mut beta = 0.0;
     let mut last_beta = -1.0;
-    // lightest: iterations since the projection last sharpened, and the best design so far (least volume
-    // that held the limit at the final sharpness), returned instead of the last when the run ends worse
-    let mut since_step = 0usize;
+    // lightest: the best design so far (least volume that held the limit at the final sharpness), returned
+    // instead of the last when the run ends worse
     let mut best: Option<(f64, Vec<f64>)> = None;
+    let mut snapshots: Vec<Snapshot> = Vec::new();
     for it in 0..p.max_iterations {
         let penal_ramp = (p.max_iterations / 3).clamp(10, 100);
         // stress: the full penalty from the start (a low penalty makes grey material look strong and cheap)
         let penal = if p.beta_final > 0.0 && !lightest { (1.0 + (p.penal - 1.0) * it as f64 / penal_ramp as f64).min(p.penal) } else { p.penal };
         beta = if p.beta_final > 0.0 && it >= penal_ramp {
-            // stress: beta rises by 1 per step (Wang and Qian), not doubling: a jump in sharpness makes the
-            // stress jump too, and the design collapsed after the 2 -> 4 step in a test
-            if lightest { (1.0 + ((it - penal_ramp) / p.beta_every) as f64).min(p.beta_final) } else { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) }
+            // stress: beta rises smoothly, by 1 / beta_every each iteration, not in steps: each step made the stress
+            // jump 50 to 80 % and the design ended far over the limit (doubling, or steps of 1, in tests on 28 Nov)
+            if lightest { (1.0 + (it - penal_ramp) as f64 / p.beta_every as f64).min(p.beta_final) } else { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) }
         } else { 0.0 };
-        if beta != last_beta {
-            // a sharper projection is a new problem: restart the asymptotes
+        // a sharper projection is a new problem: restart the asymptotes (lightest: once, when it starts; its
+        // beta then moves a little every iteration)
+        if beta != last_beta && !(lightest && last_beta > 0.0) {
             mma.reset();
             last_beta = beta;
-            since_step = 0;
         }
-        since_step += 1;
         let spec = match p.goal {
             Goal::Lightest { limit, p_norm } => Some(StressSpec { limit, p_norm, counted: &counted, scale: &scale, adjoint_starts: &mut adjoint_starts }),
             Goal::Stiffness { .. } => None,
@@ -1231,7 +1247,9 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
             // the scale of each p-norm: the mean of its last value and peak / p-norm (Le et al. 2010)
             let fresh: Vec<f64> = ev.stress.iter().map(|s| if s.pnorm > 0.0 { s.max_ratio / s.pnorm } else { 1.0 }).collect();
             let used = if scale.len() == cases { scale.clone() } else { fresh.clone() };
-            let values = ev.stress.iter().zip(&used).map(|(s, c)| c * s.pnorm - 1.0).collect();
+            // aim 3 % under the limit: MMA's convex model runs a little optimistic on stress, and without the margin
+            // one test plate in nine ended 3 % under the safety factor asked for
+            let values = ev.stress.iter().zip(&used).map(|(s, c)| c * s.pnorm - (1.0 - STRESS_MARGIN)).collect();
             // the gradients were taken with the scale in force (1 on the first iteration): rescale to `used`
             let gradients = ev.stress.iter().zip(&used).enumerate().map(|(k, (s, c))| {
                 let had = scale.get(k).copied().unwrap_or(1.0);
@@ -1257,11 +1275,14 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
             (values, gradients, vec![0.0; free.len()])
         };
         if lightest {
-            // small steps for 5 iterations after the projection sharpens, and while the stress is well over the
-            // limit (after Norato et al.: 0.02 until the peak is under 1.2 times the limit): the collapses seen in
-            // tests on 28 Nov followed a sharpening step, or a step taken far outside the limit
+            // small steps (0.02) once the projection is on, and while the stress is well over the limit (after
+            // Norato et al.: 0.02 until the peak is under 1.2 times the limit); 0.05 before. The collapses seen in
+            // tests on 28 Nov came with sharper projection or a step taken far outside the limit
             let over = ev.stress.iter().map(|s| s.max_ratio).fold(0.0, f64::max);
-            mma.move_limit = if since_step <= 5 || over > 1.2 { 0.02 } else { 0.05 };
+            mma.move_limit = if beta > 0.0 || over > 1.2 { 0.02 } else { 0.05 };
+            if it >= p.max_iterations / 2 && (it % 5 == 0 || it + 1 == p.max_iterations) {
+                snapshots.push(Snapshot { iteration: it, volume, stress_ratio: over, density: pipe.printed(&phys, beta) });
+            }
             let at_final = p.beta_final == 0.0 || beta >= p.beta_final;
             if at_final && over <= 1.02 && best.as_ref().is_none_or(|b| volume < b.0) {
                 best = Some((volume, pipe.printed(&phys, beta)));
@@ -1309,7 +1330,7 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
         Some((_, d)) if lightest && !converged && !last_ok => d,
         _ => pipe.printed(&phys, beta),
     };
-    Outcome { density, history, converged, cancelled, phases }
+    Outcome { density, history, converged, cancelled, phases, snapshots }
 }
 
 /// [`optimise`] with a clock (seconds) for the phase split in `Outcome::phases`.
@@ -1479,7 +1500,7 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
         }
     }
     let density = printed(&phys, beta);
-    Outcome { density, history, converged, cancelled, phases }
+    Outcome { density, history, converged, cancelled, phases, snapshots: Vec::new() }
 }
 
 /// Profiling aid for the benchmark: runs one part of a design iteration `repeat` times on a
