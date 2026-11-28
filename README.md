@@ -319,7 +319,14 @@ In full:
   stress of the result for the given force, the safety factor against yield (or tensile strength)
   and whether it reaches `safety_factor` (default 2). Below it, a warning gives the thickness
   that would reach it (in-plane stress goes with 1 / thickness). Cells within 2.5 cells of a point
-  load or point support are left out (there a grid stress only grows with refinement). It is an
+  load or point support are left out of that peak (there a grid stress only grows with refinement),
+  but not hidden: `near_points` gives their own peak, place, safety factor and pass, and `cell_mm`
+  gives the cell size both peaks were read at. When the peak next to a point is below the safety
+  factor needed, a warning says so and suggests spreading the load or support (a pad or a hole ring)
+  and reading it with `stress-check`. If every solid cell is that close to a point, the estimate uses
+  those cells and says so (`peak_read`: `near_points_only`). Since 0.15; research: `Stress
+  Singularities in Generative Design, November 2026` (ignoring the peaks near loads is not a safe
+  rule; give the mesh size with every peak). It is an
   estimate on the optimiser's grid: tested against beam theory within 3 %, but it can differ from
   `stress-check`, which reads round edges at the surface and extrapolates the peak to the corners of a
   held edge (120 x 60 cantilever, 500 N, in SolidCraft 0.48: peak 16.6 MPa here, 13.9 MPa in
