@@ -283,6 +283,8 @@ fn material_row(library: &Library, m: &Material, sf: f64) -> Value {
         "shear_mpa": s.shear_mpa.map(|v| round(v, 1)),
         "across_layers_tensile_mpa": s.z_tensile_mpa.map(|v| round(v, 1)),
         "across_layers_young_modulus_gpa": s.z_young_modulus_gpa.map(|v| round(v, 2)),
+        "endurance_limit_mpa": m.endurance().map(|(e, _)| round(e.mpa, 1)),
+        "endurance_basis": m.endurance().map(|(e, _)| e.basis),
         "allowable_mpa": allowable.map(|(a, _)| round(a, 1)),
         "allowable_basis": allowable.map(|(_, b)| b),
         "illustrative_values": illustrative,
@@ -635,6 +637,8 @@ pub struct StressParams {
     pub picture: bool,
     /// Solve again at half the resolution and say whether the answer has settled with the grid.
     pub verify: bool,
+    /// Fatigue check: none, pulsating (0 to the full force) or reversed (the full force both ways).
+    pub cycling: String,
 }
 
 impl Default for StressParams {
@@ -652,8 +656,69 @@ impl Default for StressParams {
             resolution: 240,
             picture: true,
             verify: false,
+            cycling: "none".into(),
         }
     }
+}
+
+/// A fatigue check of the peak: the stress amplitude and mean of the cycling load, Goodman against
+/// the material's endurance limit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FatigueCheck {
+    pub cycling: &'static str,
+    pub amplitude_mpa: f64,
+    pub mean_mpa: f64,
+    pub endurance_mpa: Option<f64>,
+    pub cycles: Option<f64>,
+    pub basis: Option<&'static str>,
+    pub source: Option<String>,
+    pub tensile_mpa: Option<f64>,
+    /// None when the material has no fatigue data.
+    pub safety_factor: Option<f64>,
+}
+
+impl FatigueCheck {
+    fn to_json(&self, needed: f64) -> Value {
+        json!({
+            "cycling": self.cycling,
+            "amplitude_mpa": round(self.amplitude_mpa, 3),
+            "mean_mpa": round(self.mean_mpa, 3),
+            "endurance_limit_mpa": self.endurance_mpa.map(|v| round(v, 1)),
+            "endurance_cycles": self.cycles,
+            "endurance_basis": self.basis,
+            "endurance_source": self.source,
+            "tensile_strength_mpa": self.tensile_mpa.map(|v| round(v, 1)),
+            "safety_factor": self.safety_factor.map(|v| round(v, 3)),
+            "passes": self.safety_factor.map(|v| v >= needed),
+            "method": "Goodman line, tensile mean stress only: safety factor = 1 / (amplitude / endurance limit + mean / tensile strength); with no mean stress (reversed) it is endurance limit / amplitude. Amplitude and mean come from the peak von Mises stress of this check, scaled linearly; von Mises has no sign, so the mean counts as tensile (conservative). High-cycle fatigue of the smooth material only: no notch, surface, size or reliability factors, no printed-metal effects (roughness, porosity). With no fatigue data for the material there is no fatigue check and no pass.",
+        })
+    }
+}
+
+/// The fatigue check of a peak von Mises stress `peak_mpa` under `cycling` ("none" gives None).
+pub fn fatigue_check(cycling: &'static str, peak_mpa: f64, material: &Material) -> Option<FatigueCheck> {
+    let (amplitude, mean) = match cycling {
+        "pulsating" => (0.5 * peak_mpa, 0.5 * peak_mpa),
+        "reversed" => (peak_mpa, 0.0),
+        _ => return None,
+    };
+    let tensile = material.strengths().tensile_mpa;
+    let endurance = material.endurance();
+    let safety_factor = endurance.and_then(|(e, _)| {
+        let demand = amplitude / e.mpa + if mean > 0.0 { mean / tensile? } else { 0.0 };
+        Some(if demand > 0.0 { 1.0 / demand } else { f64::INFINITY })
+    });
+    Some(FatigueCheck {
+        cycling,
+        amplitude_mpa: amplitude,
+        mean_mpa: mean,
+        endurance_mpa: endurance.map(|(e, _)| e.mpa),
+        cycles: endurance.map(|(e, _)| e.cycles),
+        basis: endurance.map(|(e, _)| e.basis),
+        source: endurance.map(|(_, s)| s.to_string()),
+        tensile_mpa: tensile,
+        safety_factor,
+    })
 }
 
 /// How much the peak stress and the largest displacement may move between half and full resolution for
@@ -713,6 +778,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         return Err(Failure::refuse("body", Code::BadText, "the body name is too long or has control characters", "give the body name as at most 256 printable characters"));
     }
 
+    let cycling = choice("stress-check", "cycling", &p.cycling)?;
     // The body and its material.
     host.progress(0.05, "Reading the body");
     let args = if p.body.trim().is_empty() { json!({}) } else { json!({ "bodies": [p.body.trim()] }) };
@@ -861,6 +927,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     host.progress(1.0, "Done");
 
     let found_sf = if out.max_vm > 0.0 { strength / out.max_vm } else { f64::INFINITY };
+    let fatigue = fatigue_check(cycling, out.max_vm, material);
     // a pass needs a real check: a converged solve, a measured peak, and a force that mostly lies in the plate
     let total = force.iter().map(|f| f * f).sum::<f64>().sqrt();
     let through = force.get(out.axes[2]).copied().unwrap_or(0.0).abs();
@@ -873,10 +940,15 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         Some("no stress was measured".to_string())
     } else if through > MAX_THROUGH_SHARE * total {
         Some(format!("{:.0} % of the force points through the plate, which a plane-stress check does not cover", 100.0 * through / total))
+    } else if let Some(f) = &fatigue
+        && f.safety_factor.is_none()
+    {
+        Some(format!("no fatigue data for {}, so the cycling load cannot be checked", material.name))
     } else {
         None
     };
-    let passes = not_checked.is_none() && found_sf >= sf;
+    let fatigue_passes = fatigue.as_ref().is_none_or(|f| f.safety_factor.is_some_and(|v| v >= sf));
+    let passes = not_checked.is_none() && found_sf >= sf && fatigue_passes;
     let axis = |k: usize| ["x", "y", "z"].get(k).copied().unwrap_or("?");
     let plane_name = format!("{}{}", axis(out.axes[0]), axis(out.axes[1]));
     let pt = |v: [f64; 3]| v.map(|c| round(c, 2));
@@ -892,7 +964,10 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         if basis == "yield_strength" { "yield" } else { "tensile strength" },
         found_sf,
         sf
-    );
+    ) + &match fatigue.as_ref().and_then(|f| f.safety_factor.map(|v| (f, v))) {
+        Some((f, v)) => format!("; fatigue ({}): safety factor {v:.2} against an endurance limit of {:.0} MPa", f.cycling, f.endurance_mpa.unwrap_or(0.0)),
+        None => String::new(),
+    };
     host.log(Level::Info, &verdict);
     Ok(json!({
         "verdict": verdict,
@@ -911,6 +986,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
             crate::stress2d::PeakRead::Extrapolated { r_mm } => json!({ "method": "extrapolated to the edge of a support", "r_mm": round(r_mm, 3) }),
         },
         "singular_peak_mpa": out.singular_peak.map(|v| round(v, 3)),
+        "fatigue": fatigue.as_ref().map(|f| f.to_json(sf)),
         "p99_von_mises_mpa": round(out.p99_vm, 3),
         "max_displacement_mm": round(out.max_disp, 5),
         "max_displacement_at_mm": pt(out.max_disp_at),
@@ -2261,6 +2337,63 @@ mod tests {
         assert_eq!(out["strength_basis"], "yield_strength");
         assert!(out["verdict"].as_str().unwrap().contains("safety factor"));
         assert!(host.calls.ends_with(&["inspect.measure".to_string(), "model.mesh".into(), "model.faces".into()]));
+    }
+
+    #[test]
+    fn fatigue_check_follows_goodman_and_needs_data() {
+        let lib = Library::builtin().unwrap();
+        let s235 = lib.find("steel-s235jr").unwrap();
+        // Su 360 MPa, Se = 180 MPa; peak 100 MPa
+        let rev = fatigue_check("reversed", 100.0, s235).unwrap();
+        assert_eq!((rev.amplitude_mpa, rev.mean_mpa), (100.0, 0.0));
+        assert!((rev.safety_factor.unwrap() - 1.8).abs() < 1e-12);
+        let pul = fatigue_check("pulsating", 100.0, s235).unwrap();
+        // 1 / (50/180 + 50/360) = 2.4
+        assert!((pul.safety_factor.unwrap() - 2.4).abs() < 1e-12, "{pul:?}");
+        assert!(fatigue_check("none", 100.0, s235).is_none());
+        // no fatigue data: a check with no safety factor (printed plastic, aluminium, printed metal)
+        for id in ["petg-printed", "aluminium-6061-t6", "stainless-316l-pbf", "maraging-1-2709-aged"] {
+            let f = fatigue_check("pulsating", 100.0, lib.find(id).unwrap()).unwrap();
+            assert!(f.safety_factor.is_none() && f.endurance_mpa.is_none(), "{id}");
+        }
+        // only wrought steels carry the half-tensile shortcut
+        for m in &lib.materials {
+            if m.endurance().is_some() {
+                assert!(m.id.starts_with("steel-") || m.id.starts_with("stainless-"), "{}", m.id);
+                assert!(!m.id.ends_with("-pbf"), "{}", m.id);
+            }
+        }
+    }
+
+    #[test]
+    fn stress_check_with_cycling() {
+        let check = |material: &str, cycling: &str| {
+            let mut host = Fake::with_bodies(&["Bar"]);
+            run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "force_y": -100, "resolution": 80, "material": material, "cycling": cycling})).unwrap()
+        };
+        let stat = check("steel-s235jr", "none");
+        assert!(stat["fatigue"].is_null());
+        let pul = check("steel-s235jr", "pulsating");
+        let f = &pul["fatigue"];
+        let peak = pul["max_von_mises_mpa"].as_f64().unwrap();
+        assert!((f["amplitude_mpa"].as_f64().unwrap() - 0.5 * peak).abs() < 1e-2);
+        assert_eq!(f["endurance_limit_mpa"], 180.0);
+        let fsf = f["safety_factor"].as_f64().unwrap();
+        // Goodman, pulsating: 1 / (0.5 peak / 180 + 0.5 peak / 360) = 240 / peak (static: 235 / peak)
+        assert!((fsf * peak / 240.0 - 1.0).abs() < 0.01, "{fsf} {peak}");
+        let rev = check("steel-s235jr", "reversed");
+        let rsf = rev["fatigue"]["safety_factor"].as_f64().unwrap();
+        assert!(rsf < rev["safety_factor_found"].as_f64().unwrap(), "reversed fatigue (180 / peak) is below the static SF (235 / peak)");
+        assert_eq!(pul["passes"].as_bool().unwrap(), stat["passes"].as_bool().unwrap() && fsf >= 2.0);
+        assert!(pul["verdict"].as_str().unwrap().contains("fatigue (pulsating)"), "{}", pul["verdict"]);
+        // no data: no pass, and the verdict says why
+        let petg = check("petg-printed", "reversed");
+        assert_eq!(petg["passes"], false);
+        assert!(petg["verdict"].as_str().unwrap().contains("no fatigue data"), "{}", petg["verdict"]);
+        // a wrong word is refused before any work
+        let mut host = Fake::with_bodies(&["Bar"]);
+        assert!(matches!(run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "cycling": "often"})), Err(Failure::Input { .. })));
+        assert!(host.calls.is_empty(), "{:?}", host.calls);
     }
 
     #[test]

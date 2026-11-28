@@ -73,6 +73,30 @@ pub struct Material {
     /// Printed parts only: the strength across the layers (Z). Library data, not part of SolidCraft's card.
     #[serde(default)]
     pub across_layers: Option<AcrossLayers>,
+    /// Where the endurance limit for a fatigue check comes from. Library data, not part of
+    /// SolidCraft's card. None: no fatigue data, so no fatigue check.
+    #[serde(default)]
+    pub fatigue: Option<Fatigue>,
+}
+
+/// The endurance limit (fully reversed stress amplitude a part survives without end, or for the
+/// given number of cycles) of a material.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Fatigue {
+    /// The approximation for wrought steel with no S-N data: Se = 0.5 x tensile strength at 1e6
+    /// cycles (COMSOL Fatigue Module, approximate S-N curve). Only for wrought steels.
+    HalfTensile { source_id: String },
+    /// A sourced or measured endurance limit.
+    Endurance { source_id: String, pa: f64, cycles: f64 },
+}
+
+/// An endurance limit ready to use: MPa, the cycles it holds for and how it was found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Endurance {
+    pub mpa: f64,
+    pub cycles: f64,
+    pub basis: &'static str,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -179,6 +203,16 @@ impl Strengths {
 }
 
 impl Material {
+    /// The endurance limit for a fatigue check, or None (no fatigue data).
+    pub fn endurance(&self) -> Option<(Endurance, &str)> {
+        match self.fatigue.as_ref()? {
+            Fatigue::HalfTensile { source_id } => {
+                self.strengths().tensile_mpa.map(|t| (Endurance { mpa: 0.5 * t, cycles: 1e6, basis: "0.5 x tensile strength (wrought steel approximation)" }, source_id.as_str()))
+            }
+            Fatigue::Endurance { source_id, pa, cycles } => Some((Endurance { mpa: pa / 1e6, cycles: *cycles, basis: "endurance limit from the source" }, source_id.as_str())),
+        }
+    }
+
     pub fn density_kg_m3(&self) -> Option<f64> {
         self.properties.iter().find_map(|p| match p.data {
             PropertyData::Density { kg_m3 } => Some(kg_m3),
@@ -339,6 +373,29 @@ impl Library {
                     return Err(at("across_layers young_modulus_pa must be above 0"));
                 }
             }
+            match &m.fatigue {
+                None => {}
+                Some(Fatigue::HalfTensile { source_id }) => {
+                    if !self.sources.contains_key(source_id) {
+                        return Err(at(&format!("fatigue cites unknown source {source_id}")));
+                    }
+                    if m.family != Family::Metal || s.tensile_mpa.is_none() {
+                        return Err(at("fatigue half_tensile is for wrought steel with a tensile strength"));
+                    }
+                }
+                Some(Fatigue::Endurance { source_id, pa, cycles }) => {
+                    if !self.sources.contains_key(source_id) {
+                        return Err(at(&format!("fatigue cites unknown source {source_id}")));
+                    }
+                    let top = s.tensile_mpa.or(s.yield_mpa).unwrap_or(0.0);
+                    if !(pa.is_finite() && *pa > 0.0 && pa / 1e6 < top) {
+                        return Err(at("fatigue pa must be above 0 and below the tensile strength"));
+                    }
+                    if !(cycles.is_finite() && *cycles >= 1e3) {
+                        return Err(at("fatigue cycles must be at least 1e3"));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -448,7 +505,8 @@ mod tests {
     #[test]
     fn every_cited_source_exists_and_every_source_is_cited() {
         let lib = Library::builtin().unwrap();
-        let cited: BTreeSet<_> = lib.materials.iter().flat_map(|m| m.properties.iter().map(|p| p.source_id.clone())).collect();
+        let fatigue = lib.materials.iter().filter_map(|m| m.endurance().map(|(_, s)| s.to_string()));
+        let cited: BTreeSet<_> = lib.materials.iter().flat_map(|m| m.properties.iter().map(|p| p.source_id.clone())).chain(fatigue).collect();
         let declared: BTreeSet<_> = lib.sources.keys().cloned().collect();
         assert_eq!(cited, declared);
     }
