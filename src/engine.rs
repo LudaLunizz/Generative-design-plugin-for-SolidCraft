@@ -547,6 +547,8 @@ impl BenchParams {
             custom: Default::default(),
             mirror_x: false,
             mirror_y: false,
+            repeat_x: 1,
+            repeat_y: 1,
             build: crate::overhang::Build::None,
             goal: crate::topo2d::Goal::default(),
         };
@@ -1068,6 +1070,14 @@ pub struct PlateParams {
     pub goal: String,
     /// With several load cases and goal stiffness: sum (their compliances added) or worst (the worst one).
     pub combine: String,
+    /// Goal lightest: the largest load-weighted deflection allowed in every load case, mm (0 = no limit).
+    /// With goal stiffness it is only checked.
+    pub max_deflection_mm: f64,
+    /// Pattern repetition: equal sections along the width and the height (1 = none).
+    pub repeat_x: usize,
+    pub repeat_y: usize,
+    /// Also report the drawn shape in every library material (mass, deflection, safety factor).
+    pub compare_materials: bool,
 }
 
 /// How big a plate run may get: the plugin's limits (fuel and 30 s inside SolidCraft) or larger
@@ -1108,28 +1118,43 @@ impl Default for PlateParams {
             safety_factor: 2.0,
             goal: "stiffness".into(),
             combine: "sum".into(),
+            max_deflection_mm: 0.0,
+            repeat_x: 1,
+            repeat_y: 1,
+            compare_materials: false,
         }
     }
 }
 
 const MAX_SETUP_ITEMS: usize = 64;
 
-/// Reads the `setup` text of a custom plate onto the grid (`nx` x `ny` cells of `cell` mm). In a
-/// `load=` list, `|` starts the next load case (each acts on its own). The second value is the sum
-/// of the force sizes of each load case, N.
+/// How the `setup` text reads, for refusals and the form.
+const SETUP_HELP: &str = "write setup as fixed=left (or x0:y0:x1:y1); roller=bottom (or x0:y0:x1:y1:x|y); pin=x:y:d:ring; load=x:y:fx:fy; line=x0:y0:x1:y1:fx:fy; bearing=x:y:d:ring:fx:fy; moment=x:y:d:ring:Nmm; keep=x0:y0:x1:y1; hole=x:y:d:ring (mm from the lower-left corner, | before the next load case in the load lists)";
+
+/// A setup hole on the grid: its empty cells, its ring of kept cells and the nodes on its rim.
+type HoleCells = (Vec<usize>, Vec<usize>, Vec<usize>);
+
+/// `N` numbers joined by ':' in one setup item.
+fn setup_numbers<const N: usize, E>(item: &str) -> Result<[f64; N], Failure<E>> {
+    let v: Vec<f64> = item.split(':').map(|t| t.trim().parse::<f64>().unwrap_or(f64::NAN)).collect();
+    match <[f64; N]>::try_from(v) {
+        Ok(v) if v.iter().all(|x| x.is_finite()) => Ok(v),
+        _ => Err(Failure::refuse("setup", Code::BadText, format!("{item:?}: expected {N} numbers joined by ':'"), SETUP_HELP)),
+    }
+}
+
+/// Reads the `setup` text of a custom plate onto the grid (`nx` x `ny` cells of `cell` mm). In the
+/// load lists (`load`, `line`, `bearing`, `moment`), `|` starts the next load case (each acts on its
+/// own). The second value is the sum of the force sizes of each load case, N (0 for a case that
+/// only has a moment).
 fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate::topo2d::Custom, Vec<f64>), Failure<E>> {
-    let bad = |why: String| Failure::refuse("setup", Code::BadText, why, "write setup as fixed=left; load=x:y:fx:fy (| before the next load case); keep=x0:y0:x1:y1; hole=x:y:d:ring (mm from the lower-left corner)");
+    let bad = |why: String| Failure::refuse("setup", Code::BadText, why, SETUP_HELP);
     let (w, h) = (nx as f64 * cell, ny as f64 * cell);
     let mut c = crate::topo2d::Custom::default();
     let mut totals: Vec<f64> = vec![0.0];
+    // load cases with a moment (they count as loaded without a force)
+    let mut turning: Vec<bool> = vec![false];
     let node = |i: usize, j: usize| i * (ny + 1) + j;
-    let numbers = |item: &str| -> Result<[f64; 4], Failure<E>> {
-        let v: Vec<f64> = item.split(':').map(|t| t.trim().parse::<f64>().unwrap_or(f64::NAN)).collect();
-        match <[f64; 4]>::try_from(v) {
-            Ok(v) if v.iter().all(|x| x.is_finite()) => Ok(v),
-            _ => Err(bad(format!("{item:?}: expected 4 numbers joined by ':'"))),
-        }
-    };
     let inside = |x: f64, y: f64, what: &str| -> Result<(), Failure<E>> {
         if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) { Ok(()) } else { Err(bad(format!("{what} at {x}:{y} is outside the {w:.2} x {h:.2} mm plate"))) }
     };
@@ -1137,15 +1162,61 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
     let cells = |test: &dyn Fn(f64, f64) -> bool| -> Vec<usize> {
         (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).filter(|&(i, j)| test((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell)).map(|(i, j)| i * ny + j).collect()
     };
+    let edge_nodes = |name: &str| -> Option<Vec<usize>> {
+        Some(match name {
+            "bottom" => (0..=nx).map(|i| node(i, 0)).collect(),
+            "top" => (0..=nx).map(|i| node(i, ny)).collect(),
+            "left" => (0..=ny).map(|j| node(0, j)).collect(),
+            "right" => (0..=ny).map(|j| node(nx, j)).collect(),
+            _ => return None,
+        })
+    };
+    // nodes in a box, half a cell of slack so a box drawn on an edge catches it
+    let box_nodes = |[ax, ay, bx, by]: [f64; 4], what: &str| -> Result<Vec<usize>, Failure<E>> {
+        inside(ax, ay, what)?;
+        inside(bx, by, what)?;
+        let s = 0.5 * cell + 1e-9;
+        let (x0, x1, y0, y1) = (ax.min(bx) - s, ax.max(bx) + s, ay.min(by) - s, ay.max(by) + s);
+        let found: Vec<usize> = (0..=nx).flat_map(|i| (0..=ny).map(move |j| (i, j))).filter(|&(i, j)| (x0..=x1).contains(&(i as f64 * cell)) && (y0..=y1).contains(&(j as f64 * cell))).map(|(i, j)| node(i, j)).collect();
+        if found.is_empty() { Err(bad(format!("{what} {ax}:{ay}:{bx}:{by} holds no grid node"))) } else { Ok(found) }
+    };
+    // A hole (diameter d, centre x:y): its empty cells, its ring of kept cells and the nodes on its rim
+    // (a corner of both an empty cell of the hole and a cell outside it).
+    let hole = |[hx, hy, d, ring_w]: [f64; 4], what: &str| -> Result<HoleCells, Failure<E>> {
+        inside(hx, hy, what)?;
+        if d <= 0.0 || ring_w < 0.0 {
+            return Err(bad(format!("{what} at {hx}:{hy}: the diameter must be above 0 and the ring at least 0")));
+        }
+        let (r, ring) = (d / 2.0, d / 2.0 + ring_w);
+        let empty = cells(&|x, y| (x - hx).hypot(y - hy) < r);
+        let kept = cells(&|x, y| (r..ring).contains(&(x - hx).hypot(y - hy)));
+        let set: std::collections::BTreeSet<usize> = empty.iter().copied().collect();
+        let mut rim = Vec::new();
+        for i in 0..=nx {
+            for j in 0..=ny {
+                let around: Vec<usize> = [(i.wrapping_sub(1), j.wrapping_sub(1)), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j), (i, j)].iter().filter(|&&(a, b)| a < nx && b < ny).map(|&(a, b)| a * ny + b).collect();
+                if around.iter().any(|e| set.contains(e)) && around.iter().any(|e| !set.contains(e)) {
+                    rim.push(node(i, j));
+                }
+            }
+        }
+        if empty.is_empty() || rim.is_empty() {
+            return Err(Failure::refuse("setup", Code::BadText, format!("{what} at {hx}:{hy} of {d} mm is smaller than the grid can show (cells of {cell:.2} mm)"), "make the hole at least two cells across, or raise cells"));
+        }
+        Ok((empty, kept, rim))
+    };
+    let at = |nd: usize| ((nd / (ny + 1)) as f64 * cell, (nd % (ny + 1)) as f64 * cell);
     for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
         let Some((key, list)) = part.split_once('=') else { return Err(bad(format!("{part:?}: expected key=values"))) };
-        if key.trim() != "load" && list.contains('|') {
-            return Err(bad(format!("{}: '|' only separates load cases in load=", key.trim())));
+        let key = key.trim();
+        let load_kind = matches!(key, "load" | "line" | "bearing" | "moment");
+        if !load_kind && list.contains('|') {
+            return Err(bad(format!("{key}: '|' only separates load cases in load, line, bearing and moment")));
         }
         // (load case, item): `|` in a load list starts the next case
         let groups: Vec<&str> = list.split('|').collect();
         if groups.len() > crate::topo2d::MAX_CASES {
-            return Err(bad(format!("load: at most {} load cases", crate::topo2d::MAX_CASES)));
+            return Err(bad(format!("{key}: at most {} load cases", crate::topo2d::MAX_CASES)));
         }
         let items: Vec<(usize, &str)> = groups.iter().enumerate().flat_map(|(g, l)| l.split(',').map(str::trim).filter(|i| !i.is_empty()).map(move |i| (g, i))).collect();
         if items.len() > MAX_SETUP_ITEMS {
@@ -1153,51 +1224,151 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
         }
         for g in 1..groups.len() {
             if !items.iter().any(|(k, _)| *k == g) {
-                return Err(bad(format!("load: load case {} has no load", g + 1)));
+                return Err(bad(format!("{key}: load case {} has no load", g + 1)));
             }
         }
         for (case, item) in items {
-            match key.trim() {
+            // the forces of one item: (node, fx, fy), added to its load case
+            let mut forces: Vec<(usize, f64, f64)> = Vec::new();
+            let mut total = 0.0;
+            match key {
                 "fixed" => {
-                    let edge: Vec<usize> = match item {
-                        "bottom" => (0..=nx).map(|i| node(i, 0)).collect(),
-                        "top" => (0..=nx).map(|i| node(i, ny)).collect(),
-                        "left" => (0..=ny).map(|j| node(0, j)).collect(),
-                        "right" => (0..=ny).map(|j| node(nx, j)).collect(),
-                        _ => return Err(bad(format!("fixed: {item:?} is not bottom, top, left or right"))),
+                    let nodes = match edge_nodes(item) {
+                        Some(n) => n,
+                        None if item.contains(':') => box_nodes(setup_numbers::<4, E>(item)?, "a fixed box")?,
+                        None => return Err(bad(format!("fixed: {item:?} is not bottom, top, left, right or a box x0:y0:x1:y1"))),
                     };
-                    c.fixed_nodes.extend(edge);
+                    c.fixed_nodes.extend(nodes);
+                }
+                "roller" => {
+                    // held across the edge (a bottom roller holds y), free to slide along it
+                    let (nodes, axis) = match item {
+                        "bottom" | "top" => (edge_nodes(item).unwrap_or_default(), 1),
+                        "left" | "right" => (edge_nodes(item).unwrap_or_default(), 0),
+                        _ => {
+                            let Some((nums, axis)) = item.rsplit_once(':') else { return Err(bad(format!("roller: {item:?} is not an edge or x0:y0:x1:y1:x|y"))) };
+                            let axis = match axis.trim() {
+                                "x" => 0,
+                                "y" => 1,
+                                other => return Err(bad(format!("roller: {other:?} is not x or y (the direction it is held in)"))),
+                            };
+                            (box_nodes(setup_numbers::<4, E>(nums)?, "a roller box")?, axis)
+                        }
+                    };
+                    c.fixed_dofs.extend(nodes.iter().map(|n| 2 * n + axis));
+                }
+                "pin" => {
+                    let (empty, kept, rim) = hole(setup_numbers::<4, E>(item)?, "a pin")?;
+                    c.void.extend(empty);
+                    c.keep.extend(kept);
+                    c.fixed_nodes.extend(rim);
                 }
                 "load" => {
-                    let [x, y, fx, fy] = numbers(item)?;
+                    let [x, y, fx, fy] = setup_numbers::<4, E>(item)?;
                     inside(x, y, "a load")?;
                     let (i, j) = (((x / cell).round() as usize).min(nx), ((y / cell).round() as usize).min(ny));
-                    if case == 0 {
-                        c.loads.push((node(i, j), fx, fy));
-                    } else {
-                        while c.cases.len() < case {
-                            c.cases.push(Vec::new());
-                        }
-                        if let Some(list) = c.cases.get_mut(case - 1) {
-                            list.push((node(i, j), fx, fy));
+                    forces.push((node(i, j), fx, fy));
+                    total = fx.hypot(fy);
+                }
+                "line" => {
+                    // the force spread along the segment, each node taking the length halfway to its neighbours
+                    let [ax, ay, bx, by, fx, fy] = setup_numbers::<6, E>(item)?;
+                    inside(ax, ay, "a line load")?;
+                    inside(bx, by, "a line load")?;
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let len = dx.hypot(dy);
+                    let mut on: Vec<(f64, usize)> = Vec::new();
+                    for i in 0..=nx {
+                        for j in 0..=ny {
+                            let (px, py) = (i as f64 * cell, j as f64 * cell);
+                            let s = if len > 0.0 { (((px - ax) * dx + (py - ay) * dy) / len).clamp(0.0, len) } else { 0.0 };
+                            let (qx, qy) = if len > 0.0 { (ax + dx * s / len, ay + dy * s / len) } else { (ax, ay) };
+                            if (px - qx).hypot(py - qy) <= 0.5 * cell + 1e-9 {
+                                on.push((s, node(i, j)));
+                            }
                         }
                     }
-                    while totals.len() <= case {
-                        totals.push(0.0);
+                    if on.is_empty() {
+                        return Err(bad(format!("line {item:?} touches no grid node")));
                     }
-                    if let Some(t) = totals.get_mut(case) {
-                        *t += fx.hypot(fy);
+                    on.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    // the boundaries halfway between neighbours, the segment's ends outside
+                    let mut bounds: Vec<f64> = vec![0.0];
+                    bounds.extend(on.windows(2).map(|p| 0.5 * (p.first().map_or(0.0, |a| a.0) + p.get(1).map_or(0.0, |b| b.0))));
+                    bounds.push(len);
+                    let mut weights: Vec<f64> = bounds.windows(2).map(|b| (b.get(1).copied().unwrap_or(0.0) - b.first().copied().unwrap_or(0.0)).max(0.0)).collect();
+                    let sum: f64 = weights.iter().sum();
+                    if sum <= 0.0 {
+                        weights = vec![1.0; on.len()];
+                    }
+                    let sum: f64 = weights.iter().sum();
+                    for (&(_, nd), wgt) in on.iter().zip(&weights) {
+                        forces.push((nd, fx * wgt / sum, fy * wgt / sum));
+                        // the cells at a line load stay solid (a load pad): the load needs material to act on
+                        let (i, j) = (nd / (ny + 1), nd % (ny + 1));
+                        c.keep.extend([(i.wrapping_sub(1), j.wrapping_sub(1)), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j), (i, j)].iter().filter(|&&(a, b)| a < nx && b < ny).map(|&(a, b)| a * ny + b));
+                    }
+                    total = fx.hypot(fy);
+                }
+                "bearing" => {
+                    // a pin in the hole pushes on the half of its rim the force points to, most at the middle
+                    // (cosine spread), every node force along the force
+                    let [hx, hy, d, ring_w, fx, fy] = setup_numbers::<6, E>(item)?;
+                    let (empty, kept, rim) = hole([hx, hy, d, ring_w], "a bearing load")?;
+                    c.void.extend(empty);
+                    c.keep.extend(kept);
+                    let f = fx.hypot(fy);
+                    if f > 0.0 {
+                        let weights: Vec<f64> = rim.iter().map(|&nd| {
+                            let (px, py) = at(nd);
+                            let (dx, dy) = (px - hx, py - hy);
+                            let r = dx.hypot(dy).max(f64::MIN_POSITIVE);
+                            ((dx * fx + dy * fy) / (r * f)).max(0.0)
+                        }).collect();
+                        let sum: f64 = weights.iter().sum();
+                        for (&nd, wgt) in rim.iter().zip(&weights) {
+                            let share = if sum > 0.0 { wgt / sum } else { 1.0 / rim.len() as f64 };
+                            if share > 0.0 {
+                                forces.push((nd, fx * share, fy * share));
+                            }
+                        }
+                    }
+                    total = f;
+                }
+                "moment" => {
+                    // a turning moment (N mm, counter-clockwise positive) as forces round the rim: about the rim's
+                    // own centre, so they add up to the moment and to no net force
+                    let [hx, hy, d, ring_w, torque] = setup_numbers::<5, E>(item)?;
+                    let (empty, kept, rim) = hole([hx, hy, d, ring_w], "a moment")?;
+                    c.void.extend(empty);
+                    c.keep.extend(kept);
+                    let pts: Vec<(f64, f64)> = rim.iter().map(|&nd| at(nd)).collect();
+                    let (cx, cy) = (pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64, pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64);
+                    let s: f64 = pts.iter().map(|(x, y)| (x - cx).powi(2) + (y - cy).powi(2)).sum();
+                    if s <= 0.0 {
+                        return Err(bad(format!("moment {item:?}: the hole is too small to turn")));
+                    }
+                    for (&nd, (x, y)) in rim.iter().zip(&pts) {
+                        forces.push((nd, -torque * (y - cy) / s, torque * (x - cx) / s));
+                    }
+                    if torque != 0.0 {
+                        while turning.len() <= case {
+                            turning.push(false);
+                        }
+                        if let Some(t) = turning.get_mut(case) {
+                            *t = true;
+                        }
                     }
                 }
                 "keep" => {
-                    let [ax, ay, bx, by] = numbers(item)?;
+                    let [ax, ay, bx, by] = setup_numbers::<4, E>(item)?;
                     inside(ax, ay, "a keep corner")?;
                     inside(bx, by, "a keep corner")?;
                     let (x0, x1, y0, y1) = (ax.min(bx), ax.max(bx), ay.min(by), ay.max(by));
                     c.keep.extend(cells(&|x, y| (x0..=x1).contains(&x) && (y0..=y1).contains(&y)));
                 }
                 "hole" => {
-                    let [hx, hy, d, ring_w] = numbers(item)?;
+                    let [hx, hy, d, ring_w] = setup_numbers::<4, E>(item)?;
                     inside(hx, hy, "a hole")?;
                     if d <= 0.0 || ring_w < 0.0 {
                         return Err(bad(format!("hole {item:?}: the diameter must be above 0 and the ring at least 0")));
@@ -1206,12 +1377,43 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
                     c.void.extend(cells(&|x, y| (x - hx).hypot(y - hy) < r));
                     c.keep.extend(cells(&|x, y| (r..ring).contains(&(x - hx).hypot(y - hy))));
                 }
-                other => return Err(bad(format!("{other:?}: expected fixed, load, keep or hole"))),
+                other => return Err(bad(format!("{other:?}: expected fixed, roller, pin, load, line, bearing, moment, keep or hole"))),
+            }
+            if load_kind {
+                if case == 0 {
+                    c.loads.extend(forces);
+                } else {
+                    while c.cases.len() < case {
+                        c.cases.push(Vec::new());
+                    }
+                    if let Some(list) = c.cases.get_mut(case - 1) {
+                        list.extend(forces);
+                    }
+                }
+                while totals.len() <= case {
+                    totals.push(0.0);
+                }
+                if let Some(t) = totals.get_mut(case) {
+                    *t += total;
+                }
             }
         }
     }
-    if c.fixed_nodes.is_empty() || c.loads.is_empty() || totals.iter().any(|t| *t <= 0.0) {
-        return Err(bad("a custom plate needs at least one fixed edge, and every load case a load above 0 N".into()));
+    turning.resize(totals.len(), false);
+    let loaded = |k: usize| totals.get(k).copied().unwrap_or(0.0) > 0.0 || turning.get(k).copied().unwrap_or(false);
+    if (c.fixed_nodes.is_empty() && c.fixed_dofs.is_empty()) || c.loads.is_empty() || !(0..totals.len()).all(loaded) {
+        return Err(bad("a custom plate needs at least one support (fixed, roller or pin), and every load case a load above 0 N or a moment".into()));
+    }
+    // rollers alone may leave the part free to slide or turn: at least one x and one y held, and not all on one point
+    let mut held_x: Vec<usize> = c.fixed_nodes.clone();
+    let mut held_y: Vec<usize> = c.fixed_nodes.clone();
+    held_x.extend(c.fixed_dofs.iter().filter(|d| *d % 2 == 0).map(|d| d / 2));
+    held_y.extend(c.fixed_dofs.iter().filter(|d| *d % 2 == 1).map(|d| d / 2));
+    let mut all: Vec<usize> = held_x.iter().chain(&held_y).copied().collect();
+    all.sort_unstable();
+    all.dedup();
+    if held_x.is_empty() || held_y.is_empty() || all.len() < 2 {
+        return Err(Failure::refuse("setup", Code::Conflict, "the supports leave the plate free to slide or turn: rollers hold one direction only", "add a fixed edge or box, a pin, or rollers that hold both x and y at two places or more"));
     }
     if totals.len() > crate::topo2d::MAX_CASES {
         return Err(bad(format!("load: at most {} load cases", crate::topo2d::MAX_CASES)));
@@ -1238,6 +1440,48 @@ fn plate_grid(width: f64, height: f64, cells: usize, max_cells: usize) -> (usize
     }
     let cell = width / nx as f64;
     (nx, snap(height / cell, u), cell)
+}
+
+/// The drawn shape in every library material that has a density, a stiffness and a strength: its mass,
+/// its deflection (it goes with 1 / Young's modulus; Poisson's ratio taken as the same) and its safety
+/// factor (plane stress with loads given in N does not depend on the modulus). The lightest that holds
+/// `needed_sf` first, then the others by mass.
+#[allow(clippy::too_many_arguments)]
+fn material_options(library: &Library, current: &crate::library::Material, volume_mm3: f64, deflection_mm: f64, max_deflection: f64, peak_mpa: f64, needed_sf: f64, thickness: f64) -> Value {
+    let e_now = current.strengths().young_modulus_gpa.unwrap_or(0.0);
+    let mut rows: Vec<(bool, f64, Value)> = library
+        .materials
+        .iter()
+        .filter_map(|m| {
+            let s = m.strengths();
+            let (e, rho, (strength, based_on)) = (s.young_modulus_gpa?, s.density_kg_m3?, s.allowable_mpa(1.0)?);
+            let mass = volume_mm3 * rho * 1e-6;
+            let sf = if peak_mpa > 0.0 { strength / peak_mpa } else { f64::INFINITY };
+            let deflection = if e > 0.0 && e_now > 0.0 { deflection_mm * e_now / e } else { 0.0 };
+            let stiff_enough = max_deflection <= 0.0 || deflection <= max_deflection;
+            let passes = sf >= needed_sf && stiff_enough;
+            Some((passes, mass, json!({
+                "material": m.id,
+                "name": m.name,
+                "mass_g": round(mass, 2),
+                "deflection_mm": round(deflection, 4),
+                "safety_factor": if sf.is_finite() { json!(round(sf, 2)) } else { Value::Null },
+                "passes": passes,
+                "deflection_passes": (max_deflection > 0.0).then_some(stiff_enough),
+                "based_on": based_on,
+                // in-plane stress goes with 1 / thickness
+                "thickness_for_sf_mm": (sf.is_finite() && sf > 0.0).then(|| round(thickness * needed_sf / sf, 2)),
+                "current": m.id == current.id,
+            })))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    json!({
+        "safety_factor_needed": needed_sf,
+        "max_deflection_mm": (max_deflection > 0.0).then_some(max_deflection),
+        "options": rows.into_iter().map(|r| r.2).collect::<Vec<_>>(),
+        "note": "The same shape in each material, the lightest that holds the safety factor (and the deflection limit, when set) first. The shape was optimised for the chosen material; with goal stiffness it is the same in any material (one linear material), with goal lightest another material's stress limit would give another shape. Deflection scales with 1 / Young's modulus (Poisson's ratio taken as the same), the safety factor is the material's yield (or tensile) strength over the same peak stress; thickness_for_sf_mm is the thickness that reaches the safety factor needed. Printed plastics are weaker across their layers, which this does not model.",
+    })
 }
 
 /// Optimises a plate and draws it in the design. `limits` are the plugin's inside SolidCraft; the
@@ -1271,6 +1515,12 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     if (build.along_y() && mirror_y) || (build.along_x() && mirror_x) {
         return Err(Failure::refuse("build_direction", Code::Conflict, "a mirror plane across the build direction cannot be printed", "pick another symmetry, or a build direction along the mirror plane"));
     }
+    let max_deflection = number(E, "max_deflection_mm", p.max_deflection_mm)?;
+    let repeat_x = integer(E, "repeat_x", p.repeat_x, None)?;
+    let repeat_y = integer(E, "repeat_y", p.repeat_y, None)?;
+    if (build.along_y() && repeat_y > 1) || (build.along_x() && repeat_x > 1) {
+        return Err(Failure::refuse("build_direction", Code::Conflict, "a pattern along the build direction cannot be printed as equal sections", "repeat across the build direction only, or pick another build direction"));
+    }
     integer(E, "cells", p.cells, Some((bounds(E, "cells")?.0 as usize, limits.max_across)))?;
     integer(E, "iterations", p.iterations, Some((bounds(E, "iterations")?.0 as usize, limits.max_iterations)))?;
     let name = p.name.trim().to_string();
@@ -1291,7 +1541,22 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         return Err(Failure::Internal(format!("{} lacks density or elasticity", material.id)));
     };
 
-    let (nx, ny, cell) = plate_grid(width, height, p.cells, limits.max_cells);
+    // a pattern needs whole sections: the nearest cell count whose grid divides into them
+    let mut cells_used = p.cells;
+    if repeat_x > 1 || repeat_y > 1 {
+        let fits = |c: usize| {
+            let (gx, gy, _) = plate_grid(width, height, c, limits.max_cells);
+            gx % repeat_x == 0 && gy % repeat_y == 0 && gx / repeat_x >= 4 && gy / repeat_y >= 4
+        };
+        let lo = bounds(E, "cells")?.0 as usize;
+        cells_used = (0..=limits.max_across)
+            .flat_map(|d| [p.cells.checked_sub(d), p.cells.checked_add(d)])
+            .flatten()
+            .filter(|c| (lo..=limits.max_across).contains(c))
+            .find(|&c| fits(c))
+            .ok_or_else(|| Failure::refuse("repeat_x", Code::Conflict, format!("no grid of this plate divides into {repeat_x} x {repeat_y} equal sections of at least 4 cells"), "use fewer sections, or a plate whose sides fit them"))?;
+    }
+    let (nx, ny, cell) = plate_grid(width, height, cells_used, limits.max_cells);
     if height / cell < 3.5 {
         return Err(Failure::refuse("height_mm", Code::Conflict, "too thin for the grid: the plate needs at least 4 cells across its height", "raise cells, or make the plate taller"));
     }
@@ -1310,6 +1575,16 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let (custom, case_totals) = if load == LoadCase::Custom { plate_setup(&p.setup, nx, ny, cell)? } else { (Default::default(), vec![force]) };
     let cases = case_totals.len();
     let custom_force = case_totals.first().copied().unwrap_or(0.0);
+    let e_mpa = e_gpa * 1000.0;
+    // the deflection limit in the grid's units: compliance = load-weighted deflection x total force x E x t
+    // (custom loads in N; the built-in cases use a unit force). A load case with only a moment has no force
+    // to weigh a deflection with, so it gets no limit.
+    let mut compliance_limits = [0.0; crate::topo2d::MAX_CASES];
+    if max_deflection > 0.0 {
+        for (slot, total) in compliance_limits.iter_mut().zip(&case_totals) {
+            *slot = if load == LoadCase::Custom { max_deflection * e_mpa * thickness * total } else { max_deflection * e_mpa * thickness / force };
+        }
+    }
     // the layer filter of a build direction runs inside every volume trial of every iteration: 1.5 to 1.7 times the
     // time measured natively, counted double here so the fuel (a sixth spare at the limit) still holds. Each load
     // case counts per iteration: once for a single case; twice with the sum of several (their solves need more
@@ -1367,7 +1642,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     }
     // Cells the cleanup keeps everything joined to: the fixed edge (left, or the custom held nodes).
     let seeds: Vec<usize> = if load == LoadCase::Custom {
-        custom.fixed_nodes.iter().flat_map(|&n| {
+        custom.fixed_nodes.iter().copied().chain(custom.fixed_dofs.iter().map(|d| d / 2)).flat_map(|n| {
             let (i, j) = (n / (ny + 1), n % (ny + 1));
             [(i, j), (i.wrapping_sub(1), j), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j.wrapping_sub(1))]
         }).filter(|&(i, j)| i < nx && j < ny).map(|(i, j)| i * ny + j).collect()
@@ -1385,7 +1660,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         let Some((allowed_mpa, _)) = strengths.allowable_mpa(needed_sf) else {
             return Err(Failure::refuse("material", Code::MissingValues, format!("{} has no yield or tensile strength for a stress limit", material.name), "pick a material with a strength"));
         };
-        crate::topo2d::Goal::Lightest { limit: allowed_mpa / to_mpa, p_norm: 8.0 }
+        crate::topo2d::Goal::Lightest { limit: allowed_mpa / to_mpa, p_norm: 8.0, compliance_limits }
     } else {
         crate::topo2d::Goal::Stiffness { worst: worst_case }
     };
@@ -1418,6 +1693,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         custom,
         mirror_x,
         mirror_y,
+        repeat_x,
+        repeat_y,
         build,
         goal,
     };
@@ -1442,15 +1719,19 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     // None when a solve did not converge: its peak is no measurement, so the design is no candidate.
     // A part whose every solid cell lies next to a point reads its near-point peak (as the estimate does),
     // not 0, which would pass any limit.
-    let grid_peak = |m: &Mask| -> Option<f64> {
+    let grid_peak = |m: &Mask| -> Option<(f64, f64)> {
         let solid: Vec<bool> = (0..nx * ny).map(|e| m.get((e / ny) as i64, (e % ny) as i64)).collect();
         let modulus: Vec<f64> = solid.iter().map(|s| if *s { 1.0 } else { 1e-9 }).collect();
         let prep = crate::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
         let mut worst = 0.0f64;
-        for f in problem.load_vectors().iter() {
+        let mut bent = 0.0f64;
+        for (k, f) in problem.load_vectors().iter().enumerate() {
             let a = prep.solve(f, None, &|| 0.0);
             if !a.converged() {
                 return None;
+            }
+            if let Some(&limit) = compliance_limits.get(k).filter(|l| **l > 0.0) {
+                bent = bent.max(a.compliance / limit);
             }
             let vm = crate::topo2d::cell_von_mises(&problem, &a.u, &solid);
             let peak_of = |away: bool| {
@@ -1462,7 +1743,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             };
             worst = worst.max(peak_of(true).or_else(|| peak_of(false))?);
         }
-        Some(worst)
+        Some((worst, bent))
     };
     // Goal lightest: which design to draw. The run's designs (every 5 iterations over its second half, and the
     // last) are each cut at 0.5, 0.4 and 0.3 and checked as drawn, all load cases: the lightest that holds the
@@ -1522,14 +1803,16 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
                 if off_part_count(&m) > 0 {
                     continue;
                 }
-                let Some(peak) = grid_peak(&m) else { continue };
+                let Some((peak, bent)) = grid_peak(&m) else { continue };
                 checked += 1;
                 let share = m.count() as f64 / (nx * ny) as f64;
-                let row = (share, peak, iteration, t, density);
-                if peak <= allowed && lightest_ok.is_none_or(|b| share < b.0) {
+                // how far over its limits: the stress or the deflection, whichever is worse (1 = at a limit)
+                let over = (peak / allowed).max(bent);
+                let row = (share, over, iteration, t, density);
+                if over <= 1.0 && lightest_ok.is_none_or(|b| share < b.0) {
                     lightest_ok = Some(row);
                 }
-                if strongest.is_none_or(|b| peak < b.1) {
+                if strongest.is_none_or(|b| over < b.1) {
                     strongest = Some(row);
                 }
             }
@@ -1587,7 +1870,6 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     // every load case of the result, solved on one prepared stiffness; the strength estimate reports the
     // case with the lowest safety factor
     let prepared = crate::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
-    let e_mpa = e_gpa * 1000.0;
     let solid: Vec<bool> = (0..nx * ny).map(|e| mask.get((e / ny) as i64, (e % ny) as i64)).collect();
     let singular = problem.singular_cells();
     let at_mm = |at: usize| json!([round(((at / ny) as f64 + 0.5) * cell, 2), round(((at % ny) as f64 + 0.5) * cell, 2)]);
@@ -1652,15 +1934,41 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         let solved = prepared.solve(f, None, &|| 0.0);
         // Custom loads are in N already: compliance / total force is the work-weighted movement.
         let case_force = case_totals.get(k).copied().unwrap_or(1.0);
-        let deflection = if load == LoadCase::Custom { solved.compliance / (e_mpa * thickness * case_force) } else { solved.compliance * force / (e_mpa * thickness) };
+        // a case with only a moment has no force to weigh its deflection with (0)
+        let deflection = if load != LoadCase::Custom {
+            solved.compliance * force / (e_mpa * thickness)
+        } else if case_force > 0.0 {
+            solved.compliance / (e_mpa * thickness * case_force)
+        } else {
+            0.0
+        };
         let est = estimate(&solved);
         per_case.push((solved, deflection, est));
     }
     let all_converged = per_case.iter().all(|c| c.0.converged());
+    // (load case, deflection) of the cases over the deflection limit
+    let too_bent: Vec<(usize, f64)> = per_case
+        .iter()
+        .enumerate()
+        .filter(|(k, c)| max_deflection > 0.0 && (load != LoadCase::Custom || case_totals.get(*k).copied().unwrap_or(0.0) > 0.0) && c.1 > max_deflection)
+        .map(|(k, c)| (k + 1, c.1))
+        .collect();
+    let peak_mpa = per_case.iter().filter_map(|c| c.2.as_ref()).filter_map(|e| e.0.get("peak_von_mises_mpa").and_then(Value::as_f64)).fold(0.0, f64::max);
+    let deflection_max = per_case.iter().map(|c| c.1).fold(0.0, f64::max);
     let case_rows: Vec<Value> = per_case
         .iter()
         .enumerate()
-        .map(|(k, (a, d, e))| json!({ "load_case": k + 1, "force_n": round(case_totals.get(k).copied().unwrap_or(0.0), 3), "deflection_mm": round(*d, 4), "safety_factor": e.as_ref().map(|e| round(e.1, 2)), "solver_converged": a.converged() }))
+        .map(|(k, (a, d, e))| {
+            let forced = load != LoadCase::Custom || case_totals.get(k).copied().unwrap_or(0.0) > 0.0;
+            json!({
+                "load_case": k + 1,
+                "force_n": round(case_totals.get(k).copied().unwrap_or(0.0), 3),
+                "deflection_mm": forced.then(|| round(*d, 4)),
+                "deflection_passes": (max_deflection > 0.0 && forced).then_some(*d <= max_deflection),
+                "safety_factor": e.as_ref().map(|e| round(e.1, 2)),
+                "solver_converged": a.converged(),
+            })
+        })
         .collect();
     // the case with the lowest safety factor (the first when none has an estimate)
     let worst = per_case.iter().enumerate().filter_map(|(k, c)| c.2.as_ref().map(|e| (k, e.1))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |w| w.0);
@@ -1736,6 +2044,27 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         warnings.push("The stiffness check of the result did not converge; its deflection and strength estimate are unreliable (no strength estimate given).".into());
     }
     let last_ratio = out.history.last().map_or(0.0, |i| i.stress_ratio);
+    if cells_used != p.cells {
+        warnings.push(format!("Used {cells_used} cells across (not {}) so that the grid divides into the {repeat_x} x {repeat_y} equal sections of the pattern.", p.cells));
+    }
+    // the setup's keep areas and holes repeat only when the user put them in every section
+    let repeats = |cells: &[usize]| -> bool {
+        let set: std::collections::BTreeSet<usize> = cells.iter().copied().collect();
+        let (sx, sy) = (nx / repeat_x.max(1), ny / repeat_y.max(1));
+        set.iter().all(|&c| {
+            let (i, j) = (c / ny, c % ny);
+            (0..repeat_x).all(|a| (0..repeat_y).all(|b| set.contains(&(((i % sx) + a * sx) * ny + (j % sy) + b * sy))))
+        })
+    };
+    if (repeat_x > 1 || repeat_y > 1) && load == LoadCase::Custom && !(repeats(&problem.custom.keep) && repeats(&problem.custom.void)) {
+        warnings.push("The pattern repeats the optimised shape, not the setup's keep areas, holes and rings: put those in every section yourself if they should repeat.".into());
+    }
+    for (k, d) in &too_bent {
+        warnings.push(format!("Load case {k} deflects {d:.3} mm, more than the {max_deflection} mm limit{}.", if lightest { " on the drawn part: give it more iterations or cells, or a thicker plate" } else { ": goal lightest keeps to the limit, or raise the material share or the thickness" }));
+    }
+    if max_deflection > 0.0 && load == LoadCase::Custom && case_totals.iter().any(|t| *t <= 0.0) {
+        warnings.push("A load case with only a moment has no force to weigh a deflection with: the deflection limit does not apply to it.".into());
+    }
     if lightest && !verified {
         warnings.push(format!(
             "None of the {checked} designs checked from this run held the stress limit (yield / {needed_sf}) once drawn; the strongest is drawn. Give it more cells or iterations, a thicker plate, or a lower safety factor."
@@ -1838,6 +2167,15 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         },
         "strength_estimate": strength_estimate.as_ref().map(|s| s.0.clone()),
         "symmetry": p.symmetry,
+        "pattern": (repeat_x > 1 || repeat_y > 1).then(|| json!({ "repeat_x": repeat_x, "repeat_y": repeat_y, "section_mm": [round(nx as f64 / repeat_x as f64 * cell, 3), round(ny as f64 / repeat_y as f64 * cell, 3)] })),
+        "deflection_limit": (max_deflection > 0.0).then(|| json!({
+            "max_deflection_mm": max_deflection,
+            "largest_mm": round(deflection_max, 4),
+            "passes": too_bent.is_empty(),
+            "kept_by_optimiser": lightest,
+            "note": "The load-weighted deflection of each load case (its compliance over its total force: for one point load, how far the load point moves along the force), on the grid. With goal lightest it is a limit the optimiser keeps; with goal stiffness it is only checked.",
+        })),
+        "material_options": p.compare_materials.then(|| material_options(library, material, volume_mm3, deflection_max, max_deflection, peak_mpa, needed_sf, thickness)),
         "build_direction": p.build_direction,
         "overhang": unsupported.map(|u| json!({
             "build_direction": build.name(),
@@ -2925,6 +3263,128 @@ mod tests {
             let sf = o["strength_estimate"]["safety_factor"].as_f64().unwrap();
             assert!(sf >= 0.9 * want, "estimated SF {sf} for {want}");
         }
+    }
+
+    /// The forces of one load case of a parsed setup: (sum fx, sum fy, moment about `about`).
+    fn setup_forces(c: &crate::topo2d::Custom, case: usize, ny: usize, cell: f64, about: (f64, f64)) -> (f64, f64, f64) {
+        let list = if case == 0 { &c.loads } else { &c.cases[case - 1] };
+        list.iter().fold((0.0, 0.0, 0.0), |(sx, sy, m), &(nd, fx, fy)| {
+            let (x, y) = ((nd / (ny + 1)) as f64 * cell - about.0, (nd % (ny + 1)) as f64 * cell - about.1);
+            (sx + fx, sy + fy, m + x * fy - y * fx)
+        })
+    }
+
+    #[test]
+    fn setup_reads_supports_and_spread_loads() {
+        let (nx, ny, cell) = (60, 30, 2.0);
+        // a box support on part of the left edge, a roller on the bottom, a pin
+        let (c, _) = plate_setup::<String>("fixed=0:20:0:40; roller=bottom; pin=100:30:8:2; load=120:60:0:-10", nx, ny, cell).unwrap();
+        let held: Vec<(usize, usize)> = c.fixed_nodes.iter().map(|n| (n / (ny + 1), n % (ny + 1))).collect();
+        assert!(held.contains(&(0, 10)) && held.contains(&(0, 20)) && !held.contains(&(0, 0)) && !held.contains(&(0, 25)), "{held:?}");
+        // the roller holds y only (odd DOFs), along the whole bottom edge
+        assert_eq!(c.fixed_dofs.len(), nx + 1);
+        assert!(c.fixed_dofs.iter().all(|d| d % 2 == 1 && (d / 2) % (ny + 1) == 0));
+        // the pin holds its rim: nodes about 4 mm from the centre, and the hole inside is empty
+        let rim: Vec<f64> = c.fixed_nodes.iter().filter(|n| *n / (ny + 1) > 5).map(|n| ((n / (ny + 1)) as f64 * cell - 100.0).hypot((n % (ny + 1)) as f64 * cell - 30.0)).collect();
+        assert!(!rim.is_empty() && rim.iter().all(|r| (2.0..=6.0).contains(r)), "{rim:?}");
+        assert!(!c.void.is_empty() && !c.keep.is_empty());
+
+        // a line load: the whole force, spread, its cells kept solid
+        let (c, totals) = plate_setup::<String>("fixed=left; line=60:60:120:60:0:-300", nx, ny, cell).unwrap();
+        let (fx, fy, _) = setup_forces(&c, 0, ny, cell, (0.0, 0.0));
+        assert!(fx.abs() < 1e-9 && (fy + 300.0).abs() < 1e-9, "{fx} {fy}");
+        assert_eq!(c.loads.len(), 31);
+        assert!((totals[0] - 300.0).abs() < 1e-9);
+        assert!(c.keep.len() >= 30);
+        // the middle nodes take a full cell's share, the ends half
+        let shares: Vec<f64> = c.loads.iter().map(|l| l.2).collect();
+        assert!((shares[0] - shares[15] / 2.0).abs() < 1e-9, "{shares:?}");
+
+        // a bearing load: the whole force, only on the side of the hole it points to
+        let (c, _) = plate_setup::<String>("fixed=left; bearing=90:30:10:3:0:-200", nx, ny, cell).unwrap();
+        let (fx, fy, _) = setup_forces(&c, 0, ny, cell, (0.0, 0.0));
+        assert!(fx.abs() < 1e-9 && (fy + 200.0).abs() < 1e-9, "{fx} {fy}");
+        assert!(c.loads.iter().all(|&(nd, _, _)| (nd % (ny + 1)) as f64 * cell < 30.0 + 1e-9), "a downward bearing load pushes on the lower half");
+
+        // a moment: no net force, the moment asked for (about any point, as there is no net force)
+        let (c, totals) = plate_setup::<String>("fixed=left; moment=90:30:10:3:5000", nx, ny, cell).unwrap();
+        let (fx, fy, m) = setup_forces(&c, 0, ny, cell, (17.0, 3.0));
+        assert!(fx.abs() < 1e-9 && fy.abs() < 1e-9 && (m - 5000.0).abs() < 1e-6, "{fx} {fy} {m}");
+        assert_eq!(totals[0], 0.0, "a moment adds no force");
+
+        // load cases across the load lists
+        let (c, totals) = plate_setup::<String>("fixed=left; load=120:30:0:-10 | 120:30:10:0; line=0:60:120:60:0:-5", nx, ny, cell).unwrap();
+        assert_eq!(totals.len(), 2);
+        assert!((setup_forces(&c, 1, ny, cell, (0.0, 0.0)).0 - 10.0).abs() < 1e-9);
+
+        // refusals
+        for (setup, why) in [
+            ("roller=bottom; load=120:30:0:-10", "free to slide"),
+            ("roller=0:0:0:60:q; load=120:30:0:-10", "is not x or y"),
+            ("fixed=200:0:220:10; load=120:30:0:-10", "outside"),
+            ("fixed=left; pin=60:30:0.5:1; load=120:30:0:-10", "smaller than the grid"),
+            ("fixed=left; keep=0:0:10:10 | 0:0:5:5; load=120:30:0:-10", "only separates load cases"),
+            ("fixed=left; bearing=60:30:10:2:0; load=120:30:0:-10", "expected 6 numbers"),
+        ] {
+            let e = plate_setup::<String>(setup, nx, ny, cell).unwrap_err();
+            assert!(format!("{e:?}").contains(why), "{setup}: {e:?}");
+        }
+        // two rollers at right angles hold the plate
+        assert!(plate_setup::<String>("roller=bottom; roller=left; load=120:30:0:-10", nx, ny, cell).is_ok());
+    }
+
+    #[test]
+    fn optimise_plate_pattern_deflection_limit_and_materials() {
+        // a pattern of 3: the cells are moved to fit, and the shape repeats
+        let mut p = small_plate();
+        p["cells"] = json!(20);
+        p["repeat_x"] = json!(3);
+        p["load_case"] = json!("custom");
+        p["setup"] = json!("fixed=bottom; line=0:60:120:60:0:-900");
+        let out = run(&mut Fake::default(), "optimise-plate", p.clone()).unwrap();
+        let nx = out["plate"]["cells_x"].as_u64().unwrap();
+        assert_eq!(nx % 3, 0, "{}", out["plate"]);
+        assert_eq!(out["pattern"]["repeat_x"], 3);
+        assert!(out["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("equal sections of the pattern")), "{}", out["warnings"]);
+        // refused along the build direction
+        let mut up = p.clone();
+        up["build_direction"] = json!("left");
+        let e = run(&mut Fake::default(), "optimise-plate", up).unwrap_err();
+        assert!(format!("{e:?}").contains("pattern along the build direction"), "{e:?}");
+
+        // goal lightest with a deflection limit: tighter limit, more material, and the drawn part keeps it
+        let mut q = small_plate();
+        q["goal"] = json!("lightest");
+        q["iterations"] = json!(70);
+        q["cells"] = json!(40);
+        q["force_n"] = json!(1500.0);
+        let free = run(&mut Fake::default(), "optimise-plate", q.clone()).unwrap();
+        let d_free = free["load_cases"][0]["deflection_mm"].as_f64().unwrap();
+        q["max_deflection_mm"] = json!(round(0.5 * d_free, 4));
+        let held = run(&mut Fake::default(), "optimise-plate", q.clone()).unwrap();
+        let d_held = held["load_cases"][0]["deflection_mm"].as_f64().unwrap();
+        assert!(d_held <= 0.5 * d_free * 1.05, "{d_held} for a limit of {}", 0.5 * d_free);
+        assert!(held["design"]["mass_g"].as_f64().unwrap() > free["design"]["mass_g"].as_f64().unwrap());
+        assert_eq!(held["deflection_limit"]["kept_by_optimiser"], true);
+        assert!(free["deflection_limit"].is_null());
+
+        // goal stiffness only checks it; compare the materials
+        let mut s = small_plate();
+        s["max_deflection_mm"] = json!(1e-6);
+        s["compare_materials"] = json!(true);
+        let out = run(&mut Fake::default(), "optimise-plate", s).unwrap();
+        assert_eq!(out["deflection_limit"]["passes"], false);
+        assert_eq!(out["load_cases"][0]["deflection_passes"], false);
+        let options = out["material_options"]["options"].as_array().unwrap();
+        assert!(options.len() >= 20, "{}", options.len());
+        let me = options.iter().find(|o| o["current"] == true).unwrap();
+        assert!((me["mass_g"].as_f64().unwrap() - out["design"]["mass_g"].as_f64().unwrap()).abs() < 0.02);
+        assert!((me["deflection_mm"].as_f64().unwrap() - out["load_cases"][0]["deflection_mm"].as_f64().unwrap()).abs() < 1e-3);
+        // passing ones first, lightest first among them
+        let first_fail = options.iter().position(|o| o["passes"] == false).unwrap_or(options.len());
+        assert!(options[first_fail..].iter().all(|o| o["passes"] == false));
+        let masses: Vec<f64> = options[..first_fail].iter().map(|o| o["mass_g"].as_f64().unwrap()).collect();
+        assert!(masses.windows(2).all(|w| w[0] <= w[1]), "{masses:?}");
     }
 
     #[test]

@@ -84,6 +84,9 @@ pub enum LoadCase {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Custom {
     pub fixed_nodes: Vec<usize>,
+    /// Single held directions (DOF numbers, `2 * node` for x, `2 * node + 1` for y): rollers, held
+    /// one way and free to slide the other.
+    pub fixed_dofs: Vec<usize>,
     /// (node, force along x, force along y).
     pub loads: Vec<(usize, f64, f64)>,
     /// Further load cases, each acting on its own (the first case is `loads`).
@@ -103,8 +106,10 @@ pub enum Goal {
     /// grid's units: Young's modulus 1, unit thickness and cells, the load as given). One p-norm
     /// of the relaxed cell stresses per load case (exponent `p_norm`, stress relaxation q = 0.5),
     /// scaled each iteration to the true peak (Le et al. 2010), and MMA. Cells next to a point load
-    /// or point support are left out ([`Problem::singular_cells`]).
-    Lightest { limit: f64, p_norm: f64 },
+    /// or point support are left out ([`Problem::singular_cells`]). `compliance_limits` (grid units, one per
+    /// load case, 0 = none) adds a stiffness constraint per load case: a deflection limit, since a load
+    /// case's compliance over its total force is its load-weighted deflection.
+    Lightest { limit: f64, p_norm: f64, compliance_limits: [f64; MAX_CASES] },
 }
 
 impl Default for Goal {
@@ -148,6 +153,12 @@ pub struct Problem {
     /// (left-right mirror) and of the height (top-bottom). Kept and empty cells are not mirrored.
     pub mirror_x: bool,
     pub mirror_y: bool,
+    /// Pattern repetition: the design is made of this many equal sections along the width
+    /// (`repeat_x`) and the height (`repeat_y`), all the same shape (1 = no pattern). The cell counts
+    /// must divide by them. Kept and empty cells are not repeated: the design cells share one shape.
+    /// It works through the density filter (see [`Filter`]), so every gradient carries it.
+    pub repeat_x: usize,
+    pub repeat_y: usize,
     /// Printing limit: the part grows from a baseplate on one edge and nothing may hang over
     /// (45 degrees), see [`crate::overhang`]. `Build::None` leaves the design free.
     pub build: Build,
@@ -188,11 +199,20 @@ impl Problem {
         if !(1..=5000).contains(&self.max_iterations) || !(1..=100_000).contains(&self.cg_max) {
             return Err("max_iterations 1-5000, cg_max 1-100000".into());
         }
-        if let Goal::Lightest { limit, p_norm } = self.goal {
+        if let Goal::Lightest { limit, p_norm, compliance_limits } = self.goal {
             if !(limit.is_finite() && limit > 0.0) {
                 return Err("goal: the stress limit must be above 0".into());
             }
             range(p_norm, 2.0, 30.0, "p_norm")?;
+            if compliance_limits.iter().any(|c| !(c.is_finite() && *c >= 0.0)) {
+                return Err("goal: a deflection limit must be 0 (none) or above".into());
+            }
+        }
+        if self.repeat_x == 0 || self.repeat_y == 0 || self.nx % self.repeat_x != 0 || self.ny % self.repeat_y != 0 {
+            return Err(format!("repeat: the {} x {} cells must divide into {} x {} equal sections", self.nx, self.ny, self.repeat_x, self.repeat_y));
+        }
+        if (self.build.along_y() && self.repeat_y > 1) || (self.build.along_x() && self.repeat_x > 1) {
+            return Err("build: a pattern along the build direction cannot be printed as equal sections (each rests on the one below); repeat across it only".into());
         }
         if self.custom.cases.len() > MAX_CASES - 1 {
             return Err(format!("at most {MAX_CASES} load cases"));
@@ -325,6 +345,9 @@ impl Problem {
                     set(&mut fixed, 2 * node);
                     set(&mut fixed, 2 * node + 1);
                 }
+                for &dof in &self.custom.fixed_dofs {
+                    set(&mut fixed, dof);
+                }
                 for &(node, fx, fy) in &self.custom.loads {
                     if let Some(v) = f.get_mut(2 * node) {
                         *v += fx;
@@ -422,8 +445,15 @@ impl Problem {
         let mut out = vec![false; self.nx * self.ny];
         for i in 0..=self.nx as i64 {
             for j in 0..=self.ny as i64 {
-                let k = 2 * (i as usize * n + j as usize);
-                let loaded = loads.iter().any(|f| f.get(k).copied().unwrap_or(0.0) != 0.0 || f.get(k + 1).copied().unwrap_or(0.0) != 0.0);
+                // a point load: a loaded node with no loaded neighbour in the same load case (a load spread along
+                // a line or a hole rim is not a point and has a finite stress)
+                let has_load = |f: &Vec<f64>, i: i64, j: i64| -> bool {
+                    i >= 0 && j >= 0 && i <= self.nx as i64 && j <= self.ny as i64 && {
+                        let k = 2 * (i as usize * n + j as usize);
+                        f.get(k).copied().unwrap_or(0.0) != 0.0 || f.get(k + 1).copied().unwrap_or(0.0) != 0.0
+                    }
+                };
+                let loaded = loads.iter().any(|f| has_load(f, i, j) && (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).filter(|&(a, b)| (a, b) != (0, 0) && has_load(f, i + a, j + b)).count() == 0);
                 let point_support = held(i, j) && (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).filter(|&(a, b)| (a, b) != (0, 0) && held(i + a, j + b)).count() == 0;
                 if !(loaded || point_support) {
                     continue;
@@ -558,7 +588,8 @@ pub struct Iteration {
     /// The compliance (several load cases: their sum, or the worst with `Goal::Stiffness { worst }`).
     pub compliance: f64,
     /// `Goal::Lightest`: the highest cell stress of any load case over the limit (1 = at the limit),
-    /// cells next to point loads and supports left out; else 0.
+    /// cells next to point loads and supports left out, or a deflection over its limit when that is
+    /// higher; else 0.
     pub stress_ratio: f64,
     pub volume: f64,
     pub change: f64,
@@ -601,8 +632,40 @@ pub struct Phases {
     pub update_s: f64,
 }
 
-/// Density filter: a cone of radius `rmin` around each cell, applied as `out = H in / Hs`.
+/// Averages `v` (one value per cell, `nx` x `ny`) over `rx` x `ry` equal sections, the design cells only:
+/// for every place in a section, the cells there in all sections that are not `fixed` (void or kept) get
+/// their mean, and fixed cells keep their value (the setup's holes and keep areas are not repeated). Does
+/// nothing for 1 x 1 or when the cells do not divide.
+fn pattern_average(v: &mut [f64], nx: usize, ny: usize, (rx, ry): (usize, usize), fixed: &[bool]) {
+    let (rx, ry) = (rx.max(1), ry.max(1));
+    if (rx == 1 && ry == 1) || nx % rx != 0 || ny % ry != 0 || v.len() != nx * ny {
+        return;
+    }
+    let (sx, sy) = (nx / rx, ny / ry);
+    let is_fixed = |c: usize| fixed.get(c).copied().unwrap_or(false);
+    for i in 0..sx {
+        for j in 0..sy {
+            let members: Vec<usize> = (0..rx).flat_map(|a| (0..ry).map(move |b| (i + a * sx) * ny + j + b * sy)).filter(|&c| !is_fixed(c)).collect();
+            if members.len() < 2 {
+                continue;
+            }
+            let mean = members.iter().map(|&c| v.get(c).copied().unwrap_or(0.0)).sum::<f64>() / members.len() as f64;
+            for c in members {
+                if let Some(slot) = v.get_mut(c) {
+                    *slot = mean;
+                }
+            }
+        }
+    }
+}
+
+/// Density filter: a cone of radius `rmin` around each cell, applied as `out = H in / Hs`. With a
+/// pattern the filtered field is averaged over its sections (`P H x / Hs`, and the transpose back), so
+/// the sections stay equal near the plate's edges too, where the cone is cut off.
 struct Filter {
+    /// Sections of the pattern (1 x 1 = none), and the cells it leaves alone (void or kept).
+    pattern: (usize, usize),
+    fixed: Vec<bool>,
     nx: usize,
     ny: usize,
     stencil: Vec<(isize, isize, f64)>,
@@ -614,6 +677,9 @@ struct Filter {
 
 impl Filter {
     fn new(nx: usize, ny: usize, r: f64) -> Self {
+        Self::with_pattern(nx, ny, r, (1, 1), Vec::new())
+    }
+    fn with_pattern(nx: usize, ny: usize, r: f64, pattern: (usize, usize), fixed: Vec<bool>) -> Self {
         let reach = (r.ceil() as usize).saturating_sub(1);
         // The cone's weights, once: (dx, dy, w) for every offset with w > 0.
         let reach_i = reach as isize;
@@ -627,7 +693,7 @@ impl Filter {
             }
         }
         let flat = stencil.iter().map(|&(dx, dy, w)| (dx * ny as isize + dy, w)).collect();
-        let mut f = Self { nx, ny, stencil, flat, reach, hs: Vec::new() };
+        let mut f = Self { pattern, fixed, nx, ny, stencil, flat, reach, hs: Vec::new() };
         let ones = vec![1.0; nx * ny];
         f.hs = f.weighted(&ones);
         f
@@ -659,12 +725,18 @@ impl Filter {
     }
     /// Filtered densities: H x / Hs.
     fn forward(&self, x: &[f64]) -> Vec<f64> {
-        self.weighted(x).iter().zip(&self.hs).map(|(a, h)| a / h.max(f64::MIN_POSITIVE)).collect()
+        let mut out: Vec<f64> = self.weighted(x).iter().zip(&self.hs).map(|(a, h)| a / h.max(f64::MIN_POSITIVE)).collect();
+        pattern_average(&mut out, self.nx, self.ny, self.pattern, &self.fixed);
+        out
     }
     /// The chain rule through the filter: H (g / Hs). H is symmetric.
     fn backward(&self, g: &[f64]) -> Vec<f64> {
+        let mut g = g.to_vec();
+        pattern_average(&mut g, self.nx, self.ny, self.pattern, &self.fixed);
         let scaled: Vec<f64> = g.iter().zip(&self.hs).map(|(a, h)| a / h.max(f64::MIN_POSITIVE)).collect();
-        self.weighted(&scaled)
+        let mut out = self.weighted(&scaled);
+        pattern_average(&mut out, self.nx, self.ny, self.pattern, &self.fixed);
+        out
     }
 }
 
@@ -732,7 +804,14 @@ impl Pipeline {
             }
             Overhang::new(p.nx, p.ny, p.build, kind)
         });
-        Pipeline { ke: element_stiffness(p.nu), filter: Filter::new(p.nx, p.ny, p.rmin), passive, void, am, general }
+        let mut fixed = vec![false; n];
+        for &i in void.iter().chain(&passive) {
+            if let Some(f) = fixed.get_mut(i) {
+                *f = true;
+            }
+        }
+        let filter = Filter::with_pattern(p.nx, p.ny, p.rmin, (p.repeat_x, p.repeat_y), fixed);
+        Pipeline { ke: element_stiffness(p.nu), filter, passive, void, am, general }
     }
 
     /// The design the cells really hold: projected when beta is on, void and passive cells overridden.
@@ -940,6 +1019,8 @@ struct StressSpec<'a> {
     scale: &'a [f64],
     /// Warm starts of the adjoint solves, one per load case.
     adjoint_starts: &'a mut Vec<Option<Vec<f64>>>,
+    /// Also the compliance gradients (for deflection limits).
+    with_compliance: bool,
 }
 
 /// One load case's stress result: the p-norm over the limit (unscaled), the highest cell stress
@@ -1063,8 +1144,9 @@ impl Pipeline {
         };
         let energy = |a: &[f64; 8], b: &[f64; 8]| -> f64 { self.ke.iter().zip(a).map(|(row, ai)| ai * row.iter().zip(b).map(|(k, bj)| k * bj).sum::<f64>()).sum() };
         let mut dc = Vec::with_capacity(loads.len());
-        // the stress goal uses no compliance gradient (only the stiffness goals do)
-        for a in analyses.iter().filter(|_| stress.is_none()) {
+        // the stress goal uses no compliance gradient (only the stiffness goals and deflection limits do)
+        let need_dc = stress.as_ref().is_none_or(|s| s.with_compliance);
+        for a in analyses.iter().filter(|_| need_dc) {
             let mut g = vec![0.0; n];
             for ex in 0..p.nx {
                 for ey in 0..p.ny {
@@ -1180,6 +1262,11 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
     let cases = loads.len();
     let n_active = (n - pipe.void.len()).max(1);
     let lightest = matches!(p.goal, Goal::Lightest { .. });
+    // deflection limits of goal lightest: (load case, compliance limit), one constraint each
+    let deflection_rows: Vec<(usize, f64)> = match p.goal {
+        Goal::Lightest { compliance_limits, .. } => compliance_limits.iter().copied().enumerate().filter(|&(k, c)| k < cases && c > 0.0).collect(),
+        Goal::Stiffness { .. } => Vec::new(),
+    };
     // fixed cells stay out of MMA: void at 0, passive at 1
     let mut fixed_value: Vec<Option<f64>> = vec![None; n];
     for &i in &pipe.void {
@@ -1198,7 +1285,7 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
     let mut phys = pipe.filter.forward(&x);
     // Constraints: lightest: one stress constraint per load case. Worst stiffness: one compliance row
     // per load case (MMA's min-max form, a_i = 1) and the volume row.
-    let m = if lightest { cases } else { cases + 1 };
+    let m = if lightest { cases + deflection_rows.len() } else { cases + 1 };
     // Stress: a move limit of 0.05. At 0.1 (the papers' value) a 60 x 30 cantilever collapsed to a few
     // per cent volume when the projection sharpened (28 Nov); at 0.05 it held the limit throughout.
     let mut mma = crate::mma::Mma::new(free.len(), m, if lightest { 0.05 } else { 0.2 });
@@ -1236,7 +1323,7 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
             last_beta = beta;
         }
         let spec = match p.goal {
-            Goal::Lightest { limit, p_norm } => Some(StressSpec { limit, p_norm, counted: &counted, scale: &scale, adjoint_starts: &mut adjoint_starts }),
+            Goal::Lightest { limit, p_norm, .. } => Some(StressSpec { limit, p_norm, counted: &counted, scale: &scale, adjoint_starts: &mut adjoint_starts, with_compliance: !deflection_rows.is_empty() }),
             Goal::Stiffness { .. } => None,
         };
         let ev = pipe.evaluate_cases(p, &loads, &phys, penal, beta, &mut starts, spec, clock, &mut phases);
@@ -1249,12 +1336,18 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
             let used = if scale.len() == cases { scale.clone() } else { fresh.clone() };
             // aim 3 % under the limit: MMA's convex model runs a little optimistic on stress, and without the margin
             // one test plate in nine ended 3 % under the safety factor asked for
-            let values = ev.stress.iter().zip(&used).map(|(s, c)| c * s.pnorm - (1.0 - STRESS_MARGIN)).collect();
+            let mut values: Vec<f64> = ev.stress.iter().zip(&used).map(|(s, c)| c * s.pnorm - (1.0 - STRESS_MARGIN)).collect();
             // the gradients were taken with the scale in force (1 on the first iteration): rescale to `used`
-            let gradients = ev.stress.iter().zip(&used).enumerate().map(|(k, (s, c))| {
+            let mut gradients: Vec<Vec<f64>> = ev.stress.iter().zip(&used).enumerate().map(|(k, (s, c))| {
                 let had = scale.get(k).copied().unwrap_or(1.0);
                 pick(&s.gradient).iter().map(|g| g * c / had).collect()
             }).collect();
+            // deflection limits: compliance / its limit, aimed the same 3 % under (compliance is the
+            // load-weighted deflection times the total force, so the ratio is the deflection's)
+            for &(k, limit) in &deflection_rows {
+                values.push(ev.analyses.get(k).map_or(0.0, |a| a.compliance) / limit - (1.0 - STRESS_MARGIN));
+                gradients.push(ev.dc.get(k).map(|g| pick(g).iter().map(|v| v / limit).collect()).unwrap_or_else(|| vec![0.0; free.len()]));
+            }
             // updated every 10 iterations, not every one: a scale that moves each step makes a new problem
             // each step and the design kept moving at the move limit (Le et al.'s scheme is known to be noisy)
             let every = 10;
@@ -1278,7 +1371,7 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
             // small steps (0.02) once the projection is on, and while the stress is well over the limit (after
             // Norato et al.: 0.02 until the peak is under 1.2 times the limit); 0.05 before. The collapses seen in
             // tests on 28 Nov came with sharper projection or a step taken far outside the limit
-            let over = ev.stress.iter().map(|s| s.max_ratio).fold(0.0, f64::max);
+            let over = ev.stress.iter().map(|s| s.max_ratio).chain(deflection_rows.iter().map(|&(k, limit)| ev.analyses.get(k).map_or(0.0, |a| a.compliance) / limit)).fold(0.0, f64::max);
             mma.move_limit = if beta > 0.0 || over > 1.2 { 0.02 } else { 0.05 };
             if it >= p.max_iterations / 2 && (it % 5 == 0 || it + 1 == p.max_iterations) {
                 snapshots.push(Snapshot { iteration: it, volume, stress_ratio: over, density: pipe.printed(&phys, beta) });
@@ -1300,7 +1393,7 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
         phys = pipe.filter.forward(&x);
         phases.update_s += clock() - tu;
         let comps: Vec<f64> = ev.analyses.iter().map(|a| a.compliance).collect();
-        let stress_ratio = ev.stress.iter().map(|s| s.max_ratio).fold(0.0, f64::max);
+        let stress_ratio = ev.stress.iter().map(|s| s.max_ratio).chain(deflection_rows.iter().map(|&(k, limit)| ev.analyses.get(k).map_or(0.0, |a| a.compliance) / limit)).fold(0.0, f64::max);
         let iteration = Iteration {
             compliance: if lightest { comps.iter().sum() } else { comps.iter().copied().fold(0.0, f64::max) },
             stress_ratio,
@@ -1313,7 +1406,7 @@ fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize
         for (slot, a) in starts.iter_mut().zip(ev.analyses) {
             *slot = Some(a.u);
         }
-        let feasible = values.iter().take(if lightest { cases } else { 0 }).all(|g| *g <= 0.01) && (lightest || values.last().is_some_and(|g| *g <= 0.01));
+        let feasible = values.iter().take(if lightest { m } else { 0 }).all(|g| *g <= 0.01) && (lightest || values.last().is_some_and(|g| *g <= 0.01));
         let go_on = step(it, &iteration);
         history.push(iteration);
         if change < p.change_tol && feasible && (p.beta_final == 0.0 || beta >= p.beta_final) {
@@ -1607,6 +1700,8 @@ mod tests {
             custom: Custom::default(),
             mirror_x: false,
             mirror_y: false,
+            repeat_x: 1,
+            repeat_y: 1,
             build: Build::None,
             goal: Goal::default(),
         }
@@ -1780,7 +1875,7 @@ mod tests {
         let scale = vec![1.0; loads.len()];
         let mut adj = vec![None; loads.len()];
         let mut starts = vec![None; loads.len()];
-        let spec = StressSpec { limit, p_norm: 8.0, counted: &counted, scale: &scale, adjoint_starts: &mut adj };
+        let spec = StressSpec { limit, p_norm: 8.0, counted: &counted, scale: &scale, adjoint_starts: &mut adj, with_compliance: false };
         let ev = pipe.evaluate_cases(p, &loads, &phys, 3.0, beta, &mut starts, Some(spec), &|| 0.0, &mut Phases::default());
         // the compliance gradients come from the stiffness path (the stress path skips them)
         let plain = pipe.evaluate_cases(p, &loads, &phys, 3.0, beta, &mut vec![None; loads.len()], None, &|| 0.0, &mut Phases::default());
@@ -1826,14 +1921,14 @@ mod tests {
         // cantilever 40 x 20, unit tip load: the half-density start peaks at about twice a limit of 1.2,
         // and the optimiser takes material away until the peak sits at the limit
         let base = Problem { max_iterations: 120, beta_final: 6.0, beta_every: 15, ..beam(40, 20) };
-        let p = Problem { goal: Goal::Lightest { limit: 1.2, p_norm: 8.0 }, ..base.clone() };
+        let p = Problem { goal: Goal::Lightest { limit: 1.2, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] }, ..base.clone() };
         assert!(p.check().is_ok());
         let out = optimise(&p, |_, _| true);
         let last = out.history.last().unwrap();
         assert!(last.volume < 0.5, "volume {}", last.volume);
         assert!(last.stress_ratio <= 1.1, "peak / limit {}", last.stress_ratio);
         // a tighter limit needs more material
-        let tight = optimise(&Problem { goal: Goal::Lightest { limit: 0.8, p_norm: 8.0 }, ..base }, |_, _| true);
+        let tight = optimise(&Problem { goal: Goal::Lightest { limit: 0.8, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] }, ..base }, |_, _| true);
         let t = tight.history.last().unwrap();
         assert!(t.volume > last.volume, "{} vs {}", t.volume, last.volume);
         assert!(t.stress_ratio <= 1.1, "peak / limit {}", t.stress_ratio);
@@ -1937,6 +2032,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_pattern_repeats_exactly_with_and_without_mirrors() {
+        // optimality criteria (OC), worst case (MMA) and lightest (MMA): every section the same shape
+        let goals = [Goal::Stiffness { worst: false }, Goal::Stiffness { worst: true }, Goal::Lightest { limit: 1.5, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] }];
+        for (k, goal) in goals.into_iter().enumerate() {
+            for (rx, ry, mx) in [(4, 1, false), (2, 2, false), (2, 1, true)] {
+                let p = Problem { max_iterations: 12, repeat_x: rx, repeat_y: ry, mirror_x: mx, goal, ..beam(32, 16) };
+                p.check().unwrap();
+                let d = optimise(&p, |_, _| true).density;
+                let (sx, sy) = (32 / rx, 16 / ry);
+                // kept cells (lightest keeps a pad at the point load) are not repeated: compare the rest
+                let passive = p.passive_cells();
+                for i in 0..32 {
+                    for j in 0..16 {
+                        let near_pad = |a: usize, b: usize| passive.iter().any(|&c| (c / 16).abs_diff(a) <= 3 && (c % 16).abs_diff(b) <= 3);
+                        if near_pad(i, j) || near_pad(i % sx, j % sy) {
+                            continue;
+                        }
+                        let base = d[(i % sx) * 16 + j % sy];
+                        assert!((d[i * 16 + j] - base).abs() < 1e-9, "goal {k}, {rx} x {ry}: cell {i},{j}");
+                    }
+                }
+            }
+        }
+        assert!(Problem { repeat_x: 3, ..beam(32, 16) }.check().is_err(), "32 cells do not divide by 3");
+        assert!(Problem { repeat_y: 2, build: Build::Up, ..beam(32, 16) }.check().is_err());
+        assert!(Problem { repeat_x: 2, build: Build::Up, ..beam(32, 16) }.check().is_ok());
+    }
+
+    #[test]
+    fn a_deflection_limit_holds_in_goal_lightest() {
+        let base = Problem { volfrac: 0.5, max_iterations: 80, beta_final: 6.0, beta_every: 10, ..beam(40, 20) };
+        let free = Goal::Lightest { limit: 3.0, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] };
+        let a = optimise(&Problem { goal: free, ..base.clone() }, |_, _| true);
+        let c_free = a.history.last().unwrap().compliance;
+        let limit = 0.6 * c_free;
+        let held = Goal::Lightest { limit: 3.0, p_norm: 8.0, compliance_limits: [limit, 0.0, 0.0, 0.0] };
+        let b = optimise(&Problem { goal: held, ..base }, |_, _| true);
+        let last = b.history.last().unwrap();
+        assert!(last.compliance <= 1.03 * limit, "compliance {} for a limit of {limit}", last.compliance);
+        assert!(last.volume > a.history.last().unwrap().volume, "a stiffer part needs more material");
+    }
+
+    #[test]
+    fn spread_loads_are_not_point_loads() {
+        // a load spread along the top edge marks no singular cells; a point load does
+        let mut p = beam(20, 10);
+        p.load = LoadCase::Custom;
+        let n = p.ny + 1;
+        p.custom = Custom { fixed_nodes: (0..n).collect(), loads: (5..=15).map(|i| (i * n + 10, 0.0, -0.1)).collect(), ..Default::default() };
+        assert!(p.singular_cells().iter().all(|s| !s));
+        p.custom.loads = vec![(10 * n + 10, 0.0, -1.0)];
+        assert!(p.singular_cells().iter().any(|s| *s));
+        // a roller (y held) on the bottom plus one held node: a valid support
+        p.custom = Custom { fixed_nodes: vec![0], fixed_dofs: (0..=20).map(|i| 2 * i * n + 1).collect(), loads: vec![(10 * n + 10, 1.0, -1.0)], ..Default::default() };
+        let (fixed, _) = p.supports_and_load();
+        assert!(fixed[1] && fixed[0] && fixed[2 * 5 * n + 1] && !fixed[2 * 5 * n]);
+        assert!(analyse(&p, &vec![1.0; 200], None).converged());
     }
 
     #[test]

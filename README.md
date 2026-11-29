@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
-capability `commands@0.1`). Version 0.16.1: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.1`). Version 0.17.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are five command-line tools (3D stress check,
@@ -90,7 +90,7 @@ command and field, a worked example, the command-line tools, limits and troubles
 | `apply-material` | edit | Creates a library material in the design, with its full engineering card, and assigns it to a body. |
 | `material-report` | read | Per body: material, volume, mass, stiffness, strength and the allowable stress at a safety factor. |
 | `stress-check` | read | Plane-stress analysis of a flat body: peak von Mises stress, safety factor (pass/fail), largest displacement, heat map. |
-| `optimise-plate` | edit | Topology-optimises a flat plate and draws the result as a sketch and an extrude. Optional symmetry and a printing limit. |
+| `optimise-plate` | edit | Topology-optimises a flat plate and draws the result as a sketch and an extrude. Supports on edges, boxes, rollers and bolt pins; point, line, bearing and moment loads; optional symmetry, pattern, printing limit, deflection limit and a material comparison. |
 | `bar-bracket` | edit | Designs a wall bracket of round bars, each sized for strength and Euler buckling, and builds it with screw holes. |
 | `materials` | read | Lists the library with its values. |
 | `solver-benchmark` | read | Runs the optimiser on a test case and reports the work done (development tool). |
@@ -236,7 +236,7 @@ In full:
 - **`gen-design-engine.apply-material`** (edit). Creates the chosen library material in the design (once, with its full engineering card) and assigns it to a body (empty = every body; scripts may pass a `bodies` list). One undo step.
 - **`gen-design-engine.material-report`** (read). Per body: material, volume, mass, stiffness, yield/tensile strength and the allowable stress at a safety factor.
 - **`gen-design-engine.stress-check`** (read). Plane-stress analysis of a flat body: fixed faces, load faces and a force in N; gives peak von Mises stress and where, the safety factor against the material's strength (pass/fail), the largest displacement, and a text heat map.
-- **`gen-design-engine.optimise-plate`** (edit). Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges, point loads in up to 4 load cases, solid areas and holes) for stiffness at a chosen material share (several load cases: their sum or the worst one), or for the least material under yield / safety factor (goal lightest), then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes and an optional printing limit (build direction, 45 degree overhangs). Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield).
+- **`gen-design-engine.optimise-plate`** (edit). Topology-optimises a flat plate (cantilever, MBB half beam, or a custom setup of held edges or boxes, rollers, bolt pins, point, line, bearing and moment loads in up to 4 load cases, solid areas and holes) for stiffness at a chosen material share (several load cases: their sum or the worst one), or for the least material under yield / safety factor (goal lightest), then draws the result as a sketch of closed outlines and extrudes it into a new body with the chosen library material. One undo step. Optional symmetry planes and an optional printing limit (build direction, 45 degree overhangs). Optional pattern (equal sections), deflection limit and a comparison of the drawn shape in every library material. Reports mass, outlines, holes, a rough load-point deflection and a strength estimate (safety factor against yield).
 - **`gen-design-engine.bar-bracket`** (edit). Designs a wall bracket of round bars: a ground structure of candidate bars from the plate to a load pad, a minimum-compliance layout over the load cases (down with the side load both ways, times a knock factor), every kept bar sized for strength (with the print layers) and Euler buckling, never under the thinnest printable bar. The bars are first sized one by one to their own force (fully stressed design); with `sizing` set to `gradient` (the default) a second pass then minimises the bar volume with a strength and an Euler buckling constraint per bar and load case, counting the load that moves between bars when one gets thinner (adjoint sensitivities, convex approximation), and keeps its result only when every limit holds and it is lighter. The result reports the sizing used and the saving. Bars that cross become a joint (both split there); bars that meet differ in diameter by at least 0.1 mm (rounded up). Builds plate, countersunk screw holes, pad, bars (cylinders, ends run into plate and pad) and ball joints with the library material, in one undo step. A big bracket that would run past SolidCraft's 30 s plugin limit comes back partly as separate bodies with a ready `combine` (one `solid.combine` makes one body). Reports every bar's force, diameter and safety factors. The plate, pad and joints are not checked: run a 3D check on the exported STL.
 - **`gen-design-engine.materials`** (read). Lists the library with its values. Runs no app commands.
 - **`gen-design-engine.solver-benchmark`** (read). Runs the 2D SIMP optimiser on a test case and reports the work done (development tool).
@@ -303,6 +303,54 @@ In full:
   outlines touch, a gentler pass is used (down to the plain stair-step midpoints).
 - It is checked in SolidCraft: the extruded solid has the same volume as the optimiser's own area,
   and one undo removes sketch, body and material assignment.
+- **Supports and loads of a custom setup** (since 0.17), in mm from the plate's lower-left corner,
+  N and N mm; several items of one kind are joined with commas (`pin=40:12:6:3, 120:12:6:3`):
+
+  | Item | What it does |
+  |---|---|
+  | `fixed=left` or `fixed=x0:y0:x1:y1` | Held in both directions: a whole edge, or the grid nodes in a box (half a cell of slack, so a box drawn on an edge catches it): part of an edge, a face patch. |
+  | `roller=bottom` or `roller=x0:y0:x1:y1:y` | Held one way only, free to slide the other (a frictionless support): on an edge across it (`bottom` holds y), in a box the direction named last. The supports together must hold x and y at two places or more, or the plate could slide or turn (refused). |
+  | `pin=x:y:d:ring` | A bolt hole of diameter d, its rim held (a pin support), the ring kept solid. |
+  | `load=x:y:fx:fy` | A force on the nearest grid node (a point load). |
+  | `line=x0:y0:x1:y1:fx:fy` | The force spread along a line, each node taking the length halfway to its neighbours (a load over a face or an edge); the cells at the line stay solid as a load pad. |
+  | `bearing=x:y:d:ring:fx:fy` | A pin pushing in a hole: the force on the half of the rim it points to, most at the middle (cosine spread). |
+  | `moment=x:y:d:ring:M` | A turning moment, counter-clockwise positive, as forces round the hole's rim about the rim's centre, so they add up to the moment and to no net force (a shaft or a lever). |
+  | `keep=x0:y0:x1:y1`, `hole=x:y:d:ring` | Solid areas, and empty holes with a solid ring (as before). |
+
+  `|` starts the next load case in `load`, `line`, `bearing` and `moment` (`moment= | 120:48:12:4:20000`
+  puts a moment in load case 2). A load spread along a line or a rim is not a point: its cells are not
+  left out of the stress, as a point load's are. A load case with only a moment has no deflection (no
+  force to weigh one with) and no deflection limit. Hole items need at least two cells across.
+  Commercial generative design tools have the same kinds (Fusion: fixed, pin, frictionless; force,
+  bearing load, moment).
+- **Pattern** (`repeat_x`, `repeat_y`, since 0.17): the shape is made of that many equal sections
+  along the width and the height (1 to 8 each), as the pattern repetition of other generative design
+  tools: for parts made in a row, or for a uniform look. The design cells of all sections share one
+  shape, through the density filter (the filtered field is averaged over the sections, and the
+  gradients through it), so the sections stay exactly equal (tested with optimality criteria, the
+  worst case and goal lightest, with and without a mirror). The setup's keep areas, holes and rings
+  are not repeated: put them in every section yourself if they should repeat (a warning says when
+  they differ). The cells across are moved to the nearest count whose grid divides into the
+  sections (a warning gives it). Not along the build direction (refused: each section would rest on
+  the one below). A pattern constrains the design: with supports that sit at different places in the
+  sections, it needs more iterations to settle (a 160 x 80 plate on two pins in different spots: 100
+  iterations, where 30 were enough without the pattern).
+- **Deflection limit** (`max_deflection_mm`, since 0.17; 0 = none): with goal lightest, the
+  optimiser keeps the load-weighted deflection of every load case under it, as an extra MMA
+  constraint per load case (a case's compliance over its total force is that deflection; for one
+  point load, how far the load point moves along the force). It is checked on the drawn designs as
+  the stress is: the lightest that holds both limits is drawn. Tested: a cantilever limited to 60 % of
+  its free compliance ends at or under the limit with more material. With goal stiffness it is only
+  checked (`deflection_limit.passes`, and per load case `deflection_passes`). Like the other
+  numbers, it is on the optimiser's grid.
+- **Material comparison** (`compare_materials`, since 0.17): the reply's `material_options` lists
+  the drawn shape in every library material with a density, stiffness and strength: mass,
+  deflection (it goes with 1 / Young's modulus; Poisson's ratio taken as the same), safety factor
+  (in-plane stress under loads given in newtons does not depend on the modulus), whether it holds
+  the safety factor and the deflection limit, and the thickness that would reach the safety factor.
+  The lightest that pass come first. As the outcome explorer of other tools, but for one shape: with
+  goal stiffness the shape is the same in any material; with goal lightest another material's stress
+  limit would give another shape, so run it again in the material you pick.
 - **Load cases** (since 0.16): in a custom setup, `|` in `load=` starts the next load case, which
   acts on its own (up to 4: `load=120:60:0:-500 | 120:0:0:500`). With `goal` stiffness, `combine`
   is `sum` (the default: their compliances added, optimality criteria) or `worst` (the worst case
