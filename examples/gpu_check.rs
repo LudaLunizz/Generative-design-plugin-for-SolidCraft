@@ -13,7 +13,7 @@ fn main() {
     let elem: f64 = args.first().and_then(|v| v.parse().ok()).unwrap_or(10.0);
     let truss = args.get(1).map(|s| s == "truss").unwrap_or(true);
     let (nx, ny) = ((5000.0 / elem) as usize, (800.0 / elem) as usize);
-    let p = Problem { nx, ny, volfrac: 0.2, penal: 3.0, rmin: 2.0, nu: 0.33, load: LoadCase::TipPad((100.0 / elem) as usize), max_iterations: 1, change_tol: 0.0, cg_tol: 1e-8, cg_max: 200_000, solver: Solver::Multigrid, beta_final: 0.0, beta_every: 30, tip_rows: 0, coarse_budget: 12_000_000, pad_rows: 0, custom: Default::default(), mirror_x: false, mirror_y: false, build: topo2d::Build::None, goal: Default::default() };
+    let p = Problem { nx, ny, volfrac: 0.2, penal: 3.0, rmin: 2.0, nu: 0.33, load: LoadCase::TipPad((100.0 / elem) as usize), max_iterations: 1, change_tol: 0.0, cg_tol: 1e-8, cg_max: 200_000, solver: Solver::Multigrid, beta_final: 0.0, beta_every: 30, tip_rows: 0, coarse_budget: 12_000_000, pad_rows: 0, custom: Default::default(), mirror_x: false, mirror_y: false, repeat_x: 1, repeat_y: 1, build: topo2d::Build::None, goal: Default::default() };
     let (fixed, f) = p.supports_and_load();
     // A sharp, truss-like design: two chords and diagonals, void 1e-9 elsewhere (the hard case).
     let modulus: Vec<f64> = (0..nx * ny)
