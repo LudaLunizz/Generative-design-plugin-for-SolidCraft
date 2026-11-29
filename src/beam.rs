@@ -106,6 +106,8 @@ impl BeamSpec {
             custom: Default::default(),
             mirror_x: false,
             mirror_y: false,
+            repeat_x: 1,
+            repeat_y: 1,
             build: crate::overhang::Build::None,
             goal: crate::topo2d::Goal::default(),
         };

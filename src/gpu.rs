@@ -828,6 +828,8 @@ mod tests {
             custom: Default::default(),
             mirror_x: false,
             mirror_y: false,
+            repeat_x: 1,
+            repeat_y: 1,
             build: Build::None,
             goal: crate::topo2d::Goal::default(),
         }

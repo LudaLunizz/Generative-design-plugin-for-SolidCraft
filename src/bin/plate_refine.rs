@@ -145,6 +145,10 @@ fn main() {
         safety_factor: num("sf", 2.0),
         goal: text("goal", "stiffness"),
         combine: text("combine", "sum"),
+        max_deflection_mm: num("max_deflection", 0.0),
+        repeat_x: whole("repeat_x", 1),
+        repeat_y: whole("repeat_y", 1),
+        compare_materials: false,
     };
     let limits = PlateLimits {
         max_cells: 400_000,
