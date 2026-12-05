@@ -7,6 +7,7 @@ use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let num = |i: usize, d: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+    // lint-allow(result-to-default): an unset or bad variable means the default value
     let b = BenchParams { nx: num(0, 60), ny: num(1, 30), iterations: num(2, 50), load: args.get(3).cloned().unwrap_or_else(|| "cantilever".into()), solver: args.get(4).cloned().unwrap_or_else(|| "multigrid".into()), cg_tol: std::env::var("GDE_TOL").ok().and_then(|v| v.parse().ok()).unwrap_or(1e-6), ..Default::default() };
     let p = match b.problem::<()>() {
         Ok(p) => p,
@@ -23,7 +24,9 @@ fn main() {
     println!("{}x{} {} its {} ({} levels): {:.0} ms native, cg total {}, compliance {} -> {}", p.nx, p.ny, p.max_iterations, r["solver"].as_str().unwrap_or("?"), r["multigrid_levels"], ms, r["cg_iterations_total"], r["compliance_first"], r["compliance_last"]);
     if let Some(path) = std::env::var_os("GDE_DUMP") {
         let text: Vec<String> = out.density.iter().map(|d| format!("{d:.6}")).collect();
-        let _ = std::fs::write(path, text.join("\n"));
+        if let Err(e) = std::fs::write(&path, text.join("\n")) {
+            eprintln!("could not write {}: {e}", path.to_string_lossy());
+        }
     }
     let ph = out.phases;
     println!("  phases: setup {:.0} ms, solve {:.0} ms, sensitivities {:.0} ms, filter+update {:.0} ms", ph.setup_s * 1e3, ph.solve_s * 1e3, ph.sensitivity_s * 1e3, ph.update_s * 1e3);

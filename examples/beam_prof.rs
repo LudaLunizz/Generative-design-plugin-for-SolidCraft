@@ -1,3 +1,4 @@
+// lint-allow(blanket-expect): dev example binary, a panic is the right failure for bad input
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 //! Where does a beam design iteration spend its time? beam_prof [ELEM] [ITS] [TIP_ROWS_OR_0] [RMIN]
 use generative_design_engine::topo2d::{self, LoadCase, Problem, Solver};

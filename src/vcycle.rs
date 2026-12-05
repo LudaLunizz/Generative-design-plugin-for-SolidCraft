@@ -58,13 +58,13 @@ pub fn vcycle<L: Levels + ?Sized>(h: &L, l: usize, r: &[f64]) -> Vec<f64> {
     let n = r.len();
     let mut z = vec![0.0; n];
     let mut scratch = vec![0.0; n];
-    smooth(h, l, r, &mut z, h.sweeps(), &mut scratch, true);
+    smooth(h, l, r, &mut z, h.sweeps(), &mut scratch, /* from_zero = */ true);
     h.apply(l, &z, &mut scratch);
     let residual: Vec<f64> = r.iter().zip(&scratch).map(|(a, b)| a - b).collect();
     let rc = h.restrict(l, &residual);
     let zc = vcycle(h, l + 1, &rc);
     h.prolong_add(l, &zc, &mut z);
-    smooth(h, l, r, &mut z, h.sweeps(), &mut scratch, false);
+    smooth(h, l, r, &mut z, h.sweeps(), &mut scratch, /* from_zero = */ false);
     z
 }
 
@@ -99,7 +99,6 @@ pub fn largest_eigenvalue(apply: &dyn Fn(&[f64], &mut [f64]), inv: &[f64], fixed
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
 
     /// A 1D Poisson hierarchy: n = 2^k - 1 interior points per level, linear interpolation, Galerkin

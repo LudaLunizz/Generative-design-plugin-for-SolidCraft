@@ -653,7 +653,6 @@ fn separate_diameters(nodes: &[[f64; 3]], bars: &mut [Bar]) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
     fn spec() -> Spec {

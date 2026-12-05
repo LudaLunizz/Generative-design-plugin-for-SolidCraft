@@ -1674,7 +1674,6 @@ pub fn ascii(density: &[f64], nx: usize, ny: usize, max_cols: usize) -> Vec<Stri
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
     use crate::overhang::{Kind, Overhang};
 

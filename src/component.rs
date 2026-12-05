@@ -1,5 +1,6 @@
 //! The WebAssembly component: binds the engine to SolidCraft's `craft:plugin@0.1.0` WIT.
 //! Generated binding code needs `unsafe` internally; nothing in this file adds any.
+// lint-allow(blanket-expect): generated WIT bindings need unsafe internally
 #![allow(unsafe_code)]
 
 wit_bindgen::generate!({
@@ -21,6 +22,7 @@ impl engine::Host for WitHost {
 
     fn run(&mut self, command: &str, args: &Value) -> Result<Value, Failure<PluginError>> {
         let reply = commands::run(command, &args.to_string()).map_err(Failure::Host)?;
+        // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
         serde_json::from_str(&reply).map_err(|e| Failure::Internal(format!("{command} gave a reply that is not JSON: {e}")))
     }
 

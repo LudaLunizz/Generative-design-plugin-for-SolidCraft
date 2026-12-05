@@ -1147,7 +1147,6 @@ pub fn box_stl(lo: P3, hi: P3) -> (Vec<P3>, Vec<[u32; 3]>) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
 
     #[test]

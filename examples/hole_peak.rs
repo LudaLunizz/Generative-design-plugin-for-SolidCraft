@@ -1,3 +1,4 @@
+// lint-allow(blanket-expect): dev example binary, a panic is the right failure for bad input
 #![allow(clippy::unwrap_used)]
 //! Peak stress at a round hole against the grid: plate 120 x 40 x 5, hole 10 mm, 3000 N pull.
 //! Textbook (Peterson, d/w = 0.25): Kt on the net section 2.42, net stress 20 MPa -> about 48.4.

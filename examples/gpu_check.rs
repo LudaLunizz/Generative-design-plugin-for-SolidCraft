@@ -1,3 +1,4 @@
+// lint-allow(blanket-expect): dev example binary, a panic is the right failure for bad input
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 //! GPU solve against the CPU solvers on a beam-like design: same displacements, and timings.
 //! gpu_check [ELEM] [DESIGN: solid|truss]; GPU_MAX=80 caps the GPU's busy share (percent, as plate_refine's gpu_max)
@@ -9,6 +10,7 @@ use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // lint-allow(result-to-default): an unset or bad variable means the default value
     generative_design_engine::gpu::set_max_busy(std::env::var("GPU_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(80));
     let elem: f64 = args.first().and_then(|v| v.parse().ok()).unwrap_or(10.0);
     let truss = args.get(1).map(|s| s == "truss").unwrap_or(true);

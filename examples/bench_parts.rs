@@ -1,3 +1,4 @@
+// lint-allow(blanket-expect): dev example binary, a panic is the right failure for bad input
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 //! Times the pieces of one multigrid-CG step natively: stiffness product, V-cycle, setup.
 use generative_design_engine::mg2d::{Banded, Cells, Hierarchy, Level, Settings};

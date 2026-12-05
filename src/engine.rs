@@ -116,15 +116,18 @@ pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<Strin
         "bar-bracket" => bar_bracket(host, &library, parse(params)?)?,
         other => return Err(Failure::refuse("entry", Code::BadRequest, format!("unknown entry {:?}", truncate(other, 64)), "use an entry listed in plugin.json")),
     };
+    // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
     serde_json::to_string(&result).map_err(|e| Failure::Internal(format!("could not encode the result: {e}")))
 }
 
 fn parse<T: for<'de> Deserialize<'de>, E>(params: &str) -> Result<T, Failure<E>> {
     let text = if params.trim().is_empty() { "{}" } else { params };
+    // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
     let value: Value = serde_json::from_str(text).map_err(|e| Failure::refuse("params", Code::BadRequest, format!("not JSON: {e}"), "send a JSON object"))?;
     if !value.is_object() {
         return Err(Failure::refuse("params", Code::BadRequest, "not a JSON object", "send a JSON object of this entry's fields"));
     }
+    // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
     serde_json::from_value(value).map_err(|e| Failure::refuse("params", Code::BadRequest, e.to_string(), "use only the fields plugin.json lists for this entry, with their types"))
 }
 
@@ -935,6 +938,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         host.progress(0.8, "Verifying at half the resolution");
         let coarse_resolution = p.resolution / 2;
         let coarse = check(&Input { resolution: coarse_resolution, ..input })
+            // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
             .map_err(|reason| Failure::refuse("verify", Code::NoResult, format!("the check at half the resolution failed: {reason}"), "raise the resolution, or check without verify"))?;
         Some(verify_report(&out, &coarse, coarse_resolution))
     } else {
@@ -1136,6 +1140,7 @@ type HoleCells = (Vec<usize>, Vec<usize>, Vec<usize>);
 
 /// `N` numbers joined by ':' in one setup item.
 fn setup_numbers<const N: usize, E>(item: &str) -> Result<[f64; N], Failure<E>> {
+    // lint-allow(result-to-default): a bad number becomes NaN and the finite check right after rejects it
     let v: Vec<f64> = item.split(':').map(|t| t.trim().parse::<f64>().unwrap_or(f64::NAN)).collect();
     match <[f64; N]>::try_from(v) {
         Ok(v) if v.iter().all(|x| x.is_finite()) => Ok(v),
@@ -2546,7 +2551,6 @@ fn bar_bracket_pieces(d: &crate::truss::Design, plate_t: f64, pad: f64) -> Vec<P
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
 
     /// A fake SolidCraft holding bodies and design materials, recording every command.
@@ -3075,6 +3079,7 @@ mod tests {
     }
 
     #[test]
+    // lint-allow(smoke-test): smoke test that only proves hostile input never panics
     fn hostile_params_never_panic() {
         let mut host = Fake::with_bodies(&["Bracket"]);
         let long = "x".repeat(100_000);
@@ -3091,6 +3096,7 @@ mod tests {
         ];
         for entry in ["materials", "apply-material", "material-report", "solver-benchmark", "stress-check", "", &long] {
             for s in &samples {
+                // lint-allow(drop-call-result): only a panic matters here, the reply to hostile input is not checked
                 let _ = execute(&mut host, entry, s);
             }
         }

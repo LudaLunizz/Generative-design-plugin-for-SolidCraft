@@ -226,12 +226,12 @@ impl Level {
         for ex in 0..cx {
             for ey in 0..cy {
                 let coarse = cell_dofs(cy, ex, ey);
-                let coarse_fixed = |ci: usize| coarse.get(ci).is_none_or(|d| fixed.get(*d).copied().unwrap_or(true));
+                let coarse_pinned = |ci: usize| coarse.get(ci).is_none_or(|d| fixed.get(*d).copied().unwrap_or(true));
                 // Does any support touch this coarse cell's 3 x 3 patch of fine nodes?
                 let touches = (0..3).any(|p| (0..3).any(|q| {
                     let node = (2 * ex + p) * (self.ny + 1) + 2 * ey + q;
                     is_fixed(2 * node) || is_fixed(2 * node + 1)
-                })) || (0..8).any(coarse_fixed);
+                })) || (0..8).any(coarse_pinned);
                 let mut kc = [[0.0f64; 8]; 8];
                 // A fine level of one shared matrix times a modulus per cell: the four products
                 // P^T Ke P are the same for every cell, so a coarse cell away from the supports
@@ -258,7 +258,7 @@ impl Level {
                     let entries: &[(usize, usize, f64)] = if touches {
                         let fine = cell_dofs(self.ny, fx, fy);
                         filtered.clear();
-                        filtered.extend(list.iter().filter(|(fi, ci, _)| !fine.get(*fi).is_none_or(|d| is_fixed(*d)) && !coarse_fixed(*ci)));
+                        filtered.extend(list.iter().filter(|(fi, ci, _)| !fine.get(*fi).is_none_or(|d| is_fixed(*d)) && !coarse_pinned(*ci)));
                         &filtered
                     } else {
                         list
@@ -783,7 +783,7 @@ impl Levels for Hierarchy {
             Coarsest::Direct(chol) => chol.solve(r),
             Coarsest::Sweeps(sweeps) => {
                 let (mut z, mut scratch) = (vec![0.0; r.len()], vec![0.0; r.len()]);
-                smooth(self, self.levels.len().saturating_sub(1), r, &mut z, *sweeps, &mut scratch, true);
+                smooth(self, self.levels.len().saturating_sub(1), r, &mut z, *sweeps, &mut scratch, /* from_zero = */ true);
                 z
             }
         }
@@ -792,7 +792,6 @@ impl Levels for Hierarchy {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
     use crate::topo2d::element_stiffness;
 

@@ -15,6 +15,7 @@
 //!
 //! Native-only code (the plugin never runs it): indexing is by grid dimensions throughout and the
 //! tests check every operator against a slow reference, so the crate's no-indexing lint is off.
+// lint-allow(blanket-expect): native-only code indexed by grid dimensions, tests check every operator
 #![allow(clippy::indexing_slicing)]
 
 use crate::stress3d::{CORNERS, Mat24};
@@ -570,7 +571,6 @@ impl Levels for WithFine<'_> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
     use crate::stress3d::brick_stiffness;
 

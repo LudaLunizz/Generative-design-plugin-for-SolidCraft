@@ -100,7 +100,7 @@ fn main() {
             std::process::exit(2)
         })
     };
-    let gpu = kv.flag("gpu", true).unwrap_or_else(|e| {
+    let gpu = kv.flag("gpu", /* default = */ true).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2)
     });

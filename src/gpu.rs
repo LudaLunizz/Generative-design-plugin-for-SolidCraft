@@ -90,6 +90,7 @@ fn open_device() -> Result<(wgpu::Device, wgpu::Queue, String), GpuError> {
             required_limits: limits,
             ..Default::default()
         }))
+        // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
         .map_err(|e| GpuError::Device(e.to_string()))?;
         Ok((device, queue, adapter_name))
 }
@@ -239,9 +240,11 @@ impl GpuPcg {
             self.queue.submit([enc.finish()]);
             let slice = staging.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
+            // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
             d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
             let mut out = [0.0; 8];
             {
+                // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
                 let view = slice.get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?;
                 out.copy_from_slice(bytemuck::cast_slice(&view));
             }
@@ -282,8 +285,10 @@ impl GpuPcg {
         self.queue.submit([enc.finish()]);
         let slice = out.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
+        // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
         d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
         let u_host: Vec<f64> = {
+            // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
             let view = slice.get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?;
             bytemuck::cast_slice(&view).to_vec()
         };
@@ -590,10 +595,13 @@ impl GpuMg {
             self.queue.submit([enc.finish()]);
             st_r.slice(..).map_async(wgpu::MapMode::Read, |_| {});
             st_sc.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
             d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
             let tc = std::time::Instant::now();
+            // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
             let rc: Vec<f64> = bytemuck::cast_slice(&st_r.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?).to_vec();
             let mut s = [0.0; 8];
+            // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
             s.copy_from_slice(bytemuck::cast_slice(&st_sc.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?));
             st_r.unmap();
             st_sc.unmap();
@@ -663,7 +671,9 @@ impl GpuMg {
             enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, 32);
             self.queue.submit([enc.finish()]);
             read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
             d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
+            // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
             let t: Vec<u64> = bytemuck::cast_slice(&read.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?).to_vec();
             read.unmap();
             let period = self.queue.get_timestamp_period() as f64 * 1e-9;
@@ -677,7 +687,9 @@ impl GpuMg {
         enc.copy_buffer_to_buffer(&u, 0, &out, 0, (n * 8) as u64);
         self.queue.submit([enc.finish()]);
         out.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
         d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| GpuError::Readback(format!("poll: {e}")))?;
+        // lint-allow(flattened-error): GpuError keeps the wgpu message as text, nothing matches on the source
         let u_host: Vec<f64> = bytemuck::cast_slice(&out.slice(..).get_mapped_range().map_err(|e| GpuError::Readback(format!("map: {e:?}")))?).to_vec();
         out.unmap();
         Ok((GpuSolve { u: u_host, iterations: it, converged, levels: depth }, times))
@@ -707,6 +719,7 @@ static THROTTLE: std::sync::Mutex<Option<Throttle>> = std::sync::Mutex::new(None
 
 /// The GPU busy share in percent as the kernel reports it (the highest of the GPUs that report).
 fn total_busy(files: &[std::path::PathBuf]) -> Option<u32> {
+    // lint-allow(swallowed-error): a vanished sysfs reading or poisoned lock only switches the throttle off
     files.iter().filter_map(|f| std::fs::read_to_string(f).ok()?.trim().parse::<u32>().ok()).max()
 }
 
@@ -720,10 +733,12 @@ fn throttle(step: std::time::Duration) {
     let own = p.saturating_sub(30).max(5);
     let base = f64::from(100 - own) / f64::from(own);
     let wait = {
+        // lint-allow(swallowed-error): a vanished sysfs reading or poisoned lock only switches the throttle off
         let Ok(mut guard) = THROTTLE.lock() else { return };
         let t = guard.get_or_insert_with(|| {
             let busy_files = std::fs::read_dir("/sys/class/drm")
                 .map(|dir| dir.filter_map(Result::ok).map(|e| e.path().join("device/gpu_busy_percent")).filter(|f| f.is_file()).collect())
+                // lint-allow(result-to-default): without /sys/class/drm there are no busy files and the throttle idles
                 .unwrap_or_default();
             Throttle { k: base, steps: 0, busy_files }
         });
@@ -791,7 +806,6 @@ pub fn solve_shared(nx: usize, ny: usize, nu: f64, modulus: &[f64], fixed: &[boo
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
     use crate::topo2d::{Build, LoadCase, Problem, Solver, System, element_stiffness};
 
