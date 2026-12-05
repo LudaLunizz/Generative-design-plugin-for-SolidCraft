@@ -166,7 +166,7 @@ impl Mask {
                     let (a, b, c, d) = (self.get(ii, jj), self.get(ii + 1, jj), self.get(ii, jj + 1), self.get(ii + 1, jj + 1));
                     if a == d && b == c && a != b {
                         let (fi, fj) = if !a { (i, j) } else { (i + 1, j) };
-                        self.set(fi, fj, true);
+                        self.set(fi, fj, /* value = */ true);
                         filled += 1;
                         changed = true;
                     }
@@ -451,11 +451,11 @@ fn taubin(points: &[(Point, bool)], passes: usize) -> Vec<(Point, bool)> {
 fn shape(points: &[(Point, bool)]) -> Shape {
     let n = points.len();
     let Some(start) = points.iter().position(|&(_, pinned)| pinned) else {
-        return Shape::Spline(resample(&points.iter().map(|&(p, _)| p).collect::<Vec<_>>(), true));
+        return Shape::Spline(resample(&points.iter().map(|&(p, _)| p).collect::<Vec<_>>(), /* closed = */ true));
     };
     if points.iter().all(|&(_, pinned)| pinned) {
         let poly: Vec<Point> = points.iter().map(|&(p, _)| p).collect();
-        return Shape::Polygon(drop_collinear(&poly, true));
+        return Shape::Polygon(drop_collinear(&poly, /* closed = */ true));
     }
     // Walk once round from a pinned point, back to it.
     let at = |k: usize| points.get((start + k) % n).copied().unwrap_or(((0.0, 0.0), true));
@@ -479,13 +479,13 @@ fn shape(points: &[(Point, bool)]) -> Shape {
                 m += 1;
             }
             run.push(at(m).0);
-            pieces.push(Piece::Curve(resample(&run, false)));
+            pieces.push(Piece::Curve(resample(&run, /* closed = */ false)));
             k = m;
         }
     }
     for piece in &mut pieces {
         if let Piece::Line(v) = piece {
-            *v = drop_collinear(v, false);
+            *v = drop_collinear(v, /* closed = */ false);
         }
     }
     Shape::Mixed(pieces)
@@ -601,7 +601,6 @@ pub fn signed_area(points: &[Point]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
 
     fn mask(rows: &[&str]) -> Mask {

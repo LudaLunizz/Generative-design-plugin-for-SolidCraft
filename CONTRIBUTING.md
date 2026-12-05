@@ -45,6 +45,8 @@ with which SolidCraft version.
   denies them; the command-line tools in `src/bin` and `examples` may allow indexing);
   inputs are treated as hostile. Command-line tools read their options with `src/cli.rs`,
   so an unknown key or a bad value is an error.
+- **`cargo deslopfy` reports 0.** Tests may unwrap, expect, panic and index (`clippy.toml`); anything else
+  silenced needs a `// lint-allow(rule): reason` that says why.
 - **The version is only in `Cargo.toml`.** `tools/gen_manifest.py` (run by `build.sh`) copies it into `plugin.json` and the README header; CI fails if either was not regenerated.
 - **A material value names its source** in `materials/library.json`. Do not add
   values from memory; cite the standard or datasheet.

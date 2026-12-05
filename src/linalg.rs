@@ -143,7 +143,6 @@ pub mod v3 {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
 
     /// 1D Laplacian (tridiagonal 2, -1), n unknowns.

@@ -1,3 +1,4 @@
+// lint-allow(blanket-expect): dev tool binary, a panic is the right failure for bad input
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 //! Lightest plate-truss for a long cantilever beam, outside SolidCraft (no plugin limits).
 //!
@@ -53,8 +54,8 @@ fn run() -> Result<(), String> {
         max_defl_mm: num("defl", 25.0)?,
         rmin_cells: num("rmin", 3.0)?,
         iterations: kv.count("its", 80)?,
-        self_weight: kv.flag("weight", true)?,
-        gpu: kv.flag("gpu", false)?,
+        self_weight: kv.flag("weight", /* default = */ true)?,
+        gpu: kv.flag("gpu", /* default = */ false)?,
         member_len_mm: num("member", 1.5 * 0.5 * (num("depth", 400.0)? + num("tip", num("depth", 400.0)?)?))?,
     };
     if s.gpu && !cfg!(feature = "gpu") {
@@ -63,13 +64,16 @@ fn run() -> Result<(), String> {
     // a GPU named with GDE_GPU that does not open stops the run instead of solving on the CPU unnoticed
     #[cfg(feature = "gpu")]
     if s.gpu
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         && let Some(name) = generative_design_engine::gpu::start().map_err(|e| e.to_string())?
     {
         println!("GPU solver: {name} (grids from {} cells; smaller ones solve on the CPU)", generative_design_engine::gpu::GPU_MIN_CELLS);
     }
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     s.check().map_err(|e| format!("bad parameters: {e}"))?;
     let tol = num("tol", 0.7 * s.elem)?; // read now, so a bad value fails before the long run
     let thick: Vec<f64> = kv.list("thick")?.unwrap_or_else(|| vec![6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0]);
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
     println!("beam {} mm long, {} mm deep at the root, {} at the tip, min member {} mm, cells {} x {} of {} mm, load {} N, deflection <= {} mm, SF {} (stability {})", s.length, s.depth, s.tip_depth, s.min_member_mm, s.nx(), s.ny(), s.elem, s.load_n, s.max_defl_mm, s.safety, s.buckling_safety);
     let vfs: Vec<f64> = kv.list("vf")?.unwrap_or_else(|| vec![0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.22, 0.27, 0.33, 0.40]);
@@ -102,6 +106,7 @@ fn run() -> Result<(), String> {
             }));
         }
         for (t, e) in evals {
+            // lint-allow(swallowed-error): a design that fails evaluation is skipped, the table lists the rest
             let Ok(d) = e else { continue };
             let ratio = d.ltb_pcr_n / s.load_n;
             let why = if !d.connected { "tip not connected" } else if d.tip_defl_mm > s.max_defl_mm { "too soft" } else if d.vm_p99 * s.safety > s.yield_mpa { "overstressed" } else if d.member_margin < s.safety { "struts buckle" } else if ratio < s.buckling_safety { "tips sideways" } else { "OK" };
@@ -126,7 +131,9 @@ fn run() -> Result<(), String> {
         "self_weight_n": d.weight_n, "member_width_mm": d.member_width_mm, "member_margin": d.member_margin, "ltb_pcr_n": d.ltb_pcr_n, "outline_area_mm2": poly_area,
         "loops": loops.iter().map(|l| l.iter().map(|(x, y)| [x, y]).collect::<Vec<_>>()).collect::<Vec<_>>(),
     });
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::File::create(format!("{out}/design.json")).and_then(|mut f| f.write_all(json.to_string().as_bytes())).map_err(|e| format!("{out}/design.json: {e}"))?;
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::write(format!("{out}/design.svg"), beam::svg(&loops, s.length, s.depth)).map_err(|e| format!("{out}/design.svg: {e}"))?;
     println!("wrote {out}/design.json and design.svg");
     Ok(())

@@ -186,6 +186,7 @@ fn run() -> Result<(), String> {
     let pa = dir.iter().position(|d| *d == 1.0).unwrap_or(0);
 
     let t0 = Instant::now();
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     let bytes = std::fs::read(&stl).map_err(|e| format!("{stl}: {e}"))?;
     let (positions, triangles) = read_stl(&bytes)?;
     let (grid, solid) = voxelize(&positions, &triangles, voxel)?;
@@ -356,11 +357,13 @@ fn run() -> Result<(), String> {
             "max_displacement_mm": c.max_disp, "max_displacement_at_mm": c.max_disp_at, "cg_iterations": c.cg_iterations, "converged": c.converged(), "stop": c.stop.name(),
         }));
         if let Some(dir) = &out {
+            // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
             std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
             let peak = wall_vm.max(core_vm).max(1e-9);
             for (ax, name) in [(0, "along-x"), (1, "along-y"), (2, "along-z")] {
                 let (w, hh, rgb) = projection(&grid, &c.vm, ax, peak, 4);
                 let path = format!("{dir}/{}-{name}.png", c.name);
+                // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
                 std::fs::write(&path, png(w, hh, &rgb)).map_err(|e| format!("{path}: {e}"))?;
             }
         }
@@ -377,6 +380,7 @@ fn run() -> Result<(), String> {
             "fixed": fix, "pin": pin, "cases": cases_json, "warnings": result.warnings, "seconds": secs,
         });
         let path = format!("{dir}/report.json");
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap_or_default()).map_err(|e| format!("{path}: {e}"))?;
         println!("written: {dir}/report.json and {} heat maps", 3 * result.cases.len());
     }
@@ -385,7 +389,6 @@ fn run() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
 
     #[test]

@@ -75,6 +75,7 @@ fn run() -> Result<(), String> {
     let (point, dir, radius) = cli::pin(&pin)?;
 
     let t0 = Instant::now();
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     let bytes = std::fs::read(&stl).map_err(|e| format!("{stl}: {e}"))?;
     let (positions, triangles) = read_stl(&bytes)?;
     let (grid, solid) = voxelize(&positions, &triangles, voxel)?;
@@ -117,10 +118,12 @@ fn run() -> Result<(), String> {
             "cg_iterations": c.cg_iterations, "converged": c.converged(), "stop": c.stop.name(),
         }));
         if let Some(dir) = &out {
+            // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
             std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
             for (ax, name) in [(0, "along-x"), (1, "along-y"), (2, "along-z")] {
                 let (w, h, rgb) = projection(&grid, &c.vm, ax, c.max_vm_away, 4); // colours up to the peak away from the load; above it shows red
                 let path = format!("{dir}/{}-{name}.png", c.name);
+                // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
                 std::fs::write(&path, png(w, h, &rgb)).map_err(|e| format!("{path}: {e}"))?;
             }
         }
@@ -136,6 +139,7 @@ fn run() -> Result<(), String> {
             "cases": cases_json, "warnings": result.warnings, "seconds": secs,
         });
         let path = format!("{dir}/report.json");
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap_or_default()).map_err(|e| format!("{path}: {e}"))?;
         println!("written: {dir}/report.json and {} heat maps", 3 * result.cases.len());
     }

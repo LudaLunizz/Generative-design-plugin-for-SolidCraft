@@ -100,8 +100,8 @@ impl<'a> Frame<'a> {
             }
             len.push(l);
             idx.push(v);
-            lf_pull.push(layer_factor(s, c, true));
-            lf_push.push(layer_factor(s, c, false));
+            lf_pull.push(layer_factor(s, c, /* pulled = */ true));
+            lf_push.push(layer_factor(s, c, /* pulled = */ false));
         }
         let loads = s
             .cases
@@ -398,7 +398,6 @@ pub(super) fn refine(s: &Spec, nodes: &[[f64; 3]], held: &[bool], tip: usize, pa
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
     type Small = (Spec, Vec<[f64; 3]>, Vec<bool>, usize, Vec<(usize, usize)>);

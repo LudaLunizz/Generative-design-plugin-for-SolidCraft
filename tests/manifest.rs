@@ -1,9 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 //! plugin.json must match the library and stay inside SolidCraft's manifest rules.
 
 use generative_design_engine::library::Library;
 use serde_json::Value;
 
+#[expect(clippy::unwrap_used, reason = "test helper: a missing or broken plugin.json must fail the test")]
 fn manifest() -> (Value, usize) {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.json")).unwrap();
     (serde_json::from_str(&text).unwrap(), text.len())

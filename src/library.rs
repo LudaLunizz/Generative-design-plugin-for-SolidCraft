@@ -284,6 +284,7 @@ impl Material {
 impl Library {
     /// The library compiled into the plugin.
     pub fn builtin() -> Result<Self, String> {
+        // lint-allow(flattened-error): the library failure is shown as plain text, nothing matches on it
         let library: Self = serde_json::from_str(LIBRARY_JSON).map_err(|e| format!("the built-in material library does not parse: {e}"))?;
         library.validate()?;
         Ok(library)
@@ -483,7 +484,6 @@ fn check_conditions(c: &Conditions) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
 
     #[test]

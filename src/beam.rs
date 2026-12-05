@@ -623,7 +623,6 @@ pub fn svg(loops: &[Loop], length: f64, depth: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
     fn spec() -> BeamSpec {

@@ -1263,9 +1263,11 @@ fn stress_pictures(out: &str, pos: &[[f64; 3]], tri: &[[u32; 3]], g: &Grid, an: 
     let mut legend = String::new();
     for c in &an.cases {
         let rgb: Vec<[u8; 3]> = pos.iter().map(|p| heat(stress_at(g, &c.vm, *p) / max)).collect();
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::write(format!("{out}/{}-stress.ply", c.name), ply(pos, tri, &rgb)).map_err(|e| e.to_string())?;
         let moved: Vec<[f64; 3]> = pos.iter().map(|p| { let d = disp_at(g, &c.u, &on, *p); [0, 1, 2].map(|a| p[a] + k * d[a]) }).collect();
         for (view, look) in views {
+            // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
             std::fs::write(format!("{out}/{}-stress-{view}.png", c.name), png(1200, 900, &render(pos, tri, &rgb, look, 1200, 900, max))).map_err(|e| e.to_string())?;
             // unloaded shape pushed straight back along the line of sight: same place on the picture, always behind
             let l = dot(look, look).sqrt();
@@ -1274,6 +1276,7 @@ fn stress_pictures(out: &str, pos: &[[f64; 3]], tri: &[[u32; 3]], g: &Grid, an: 
             let n = pos.len() as u32;
             let tris: Vec<[u32; 3]> = tri.iter().copied().chain(tri.iter().map(|t| t.map(|i| i + n))).collect();
             let cols: Vec<[u8; 3]> = rgb.iter().copied().chain(std::iter::repeat_n([90, 90, 90], pos.len())).collect();
+            // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
             std::fs::write(format!("{out}/{}-deformed-{view}.png", c.name), png(1200, 900, &render(&both, &tris, &cols, look, 1200, 900, max))).map_err(|e| e.to_string())?;
         }
         legend += &format!("{}: blue 0 MPa -> green -> yellow -> red {max:.2} MPa and above (common scale; peak away from load and supports {:.2} MPa)\n", c.name, c.max_vm_away);
@@ -1492,7 +1495,7 @@ fn run() -> Result<(), String> {
     let fixed = Region::Side { axis: 0, max: false, depth: 0.5 * h };
     let load = Region::Side { axis: 0, max: true, depth: 0.5 * h };
     let mut cases = load_cases(o.get("loads").map_or("split", String::as_str), force, side, num("knock", 1.0)?)?;
-    let creep = o.flag("creep", false)?;
+    let creep = o.flag("creep", /* default = */ false)?;
     // shortcut: no built-in creep data (the open PETG creep papers could not be read, 21 Nov 2026); add defaults per material once sourced
     let (ks, km) = if creep {
         let need = |k: &str| if o.contains_key(k) { num(k, 0.0) } else { Err(format!("creep=1 needs {k}= (0-1) from the creep data of {}", m.id)) };
@@ -1549,6 +1552,7 @@ fn run() -> Result<(), String> {
         if creep {
             print!("{}", creep_line(ks, km));
         }
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         let (pos, tri) = read_stl(&std::fs::read(file).map_err(|e| format!("{file}: {e}"))?)?;
         let (g, sol, fin) = analyse_mesh(&pos, &tri, &wall_face, false)?;
         let cells = sol.iter().filter(|v| **v).count();
@@ -1581,10 +1585,12 @@ fn run() -> Result<(), String> {
             }
             eprintln!("joined to the wall: {reached} of {cells} cells, {tip} cells of the tip face");
         }
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
         for c in &fin.cases {
             for (ax, name) in [(0, "x"), (1, "y"), (2, "z")] {
                 let (w, hh, rgb) = projection(&g, &c.vm, ax, stress_max, 4);
+                // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
                 std::fs::write(format!("{out}/{}-along-{name}.png", c.name), png(w, hh, &rgb)).map_err(|e| e.to_string())?;
             }
             println!("{}: peak {:.2} MPa, away from load/support {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm, CG {} converged {}", c.name, c.max_vm, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.p99_vm, c.max_disp, c.cg_iterations, c.converged());
@@ -1601,6 +1607,7 @@ fn run() -> Result<(), String> {
     let mut last_count = usize::MAX;
     let from = o.get("from").cloned();
     let reason = if let Some(dir) = &from {
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         let bytes = std::fs::read(format!("{dir}/mask.bin")).map_err(|e| format!("{dir}/mask.bin: {e}"))?;
         if bytes.len() != grid.cells() {
             return Err("mask.bin does not fit this grid (same reach/base/tip/voxel needed)".into());
@@ -1673,9 +1680,13 @@ fn run() -> Result<(), String> {
         }
     } };
     let count = solid.iter().filter(|v| **v).count();
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::write(format!("{out}/bracket.stl"), stl(&grid, &solid)).map_err(|e| e.to_string())?;
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::write(format!("{out}/mask.bin"), solid.iter().map(|v| u8::from(*v)).collect::<Vec<u8>>()).map_err(|e| e.to_string())?;
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::write(format!("{out}/mask-grid.txt"), grid_line(&grid) + "\n").map_err(|e| e.to_string())?;
     // the kept plate is whole voxels: every column whose centre lies within `back`
     let xb = (back / h - 0.5).ceil().max(0.0) * h;
@@ -1716,17 +1727,19 @@ fn run() -> Result<(), String> {
             txt += &format!("  hole {y}:{z}: pull {:.1} N from the down load, {:.1} N from the side load, {both:.1} N together = {:.1} kg on the wall plug; shear {shear:.1} N; head on the plate: bearing {bear:.1} MPa, punching shear {punch:.2} MPa (SF {:.0} / {:.0} on {strength} MPa)\n", t[0], t[1], both / 9.81, strength / bear, 0.577 * strength / punch);
         }
         print!("{txt}");
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::write(format!("{out}/screws.txt"), &txt).map_err(|e| e.to_string())?;
     }
     let (tris, thr, vol) = smooth(&grid, &solid, &keep, o.count("blur", 2)?, &holes, [hr, sr], xb);
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::write(format!("{out}/bracket-smooth.stl"), tris_stl(&tris)).map_err(|e| e.to_string())?;
     println!("smooth: {} triangles, level {thr:.3}, {:.1} cm3 against {:.1} cm3 as voxels", tris.len(), vol / 1000.0, count as f64 * cell_cm3);
-    if o.flag("bars", false)? {
+    if o.flag("bars", /* default = */ false)? {
         let reach = n[0] as f64 * h;
         let (mut list, lost) = bars(&grid, &solid, &keep);
         let arms = (0..grid.cells()).filter(|c| solid[*c] && !keep[*c]).count() as f64 * h.powi(3);
         eprintln!("{} pillars from {:.1} cm3 of arms ({:.2} cm3 belongs to none)", list.len(), arms / 1000.0, lost / 1000.0);
-        let taper = o.flag("taper", false)?;
+        let taper = o.flag("taper", /* default = */ false)?;
         let (blend, res, rounds) = (num("blend", 3.0)?, num("bar_res", 0.75)?, o.count("rounds", 4)?);
         if !(0.2..=h).contains(&res) || !(0.0..=20.0).contains(&blend) {
             return Err(format!("bar_res 0.2-{h} (the voxel), blend 0-20 mm"));
@@ -1741,7 +1754,7 @@ fn run() -> Result<(), String> {
             eprintln!("knot={knot}: {merged} knots merged, {dropped} bars inside them dropped, {joined} parallel bars joined: {before} -> {} bars", list.len());
         }
         let r0: Vec<f64> = list.iter().map(|b| b.r.first().copied().unwrap_or(0.0)).collect();
-        let two_way = o.flag("size", false)?;
+        let two_way = o.flag("size", /* default = */ false)?;
         let r_min = 0.5 * num("min_member", 5.0)?;
         let frame = o.get("plate").map_or("box", String::as_str);
         let mut strip = match frame {
@@ -1864,6 +1877,7 @@ fn run() -> Result<(), String> {
         let passed = best.is_some();
         let closest_sf = closest.as_ref().map_or(0.0, |c| c.0);
         let (tris, pos, tri, g, an, peak, plate_peak, list, used, strip, buck) = best.or(closest.map(|c| c.1)).ok_or("no bar round ran")?;
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::write(format!("{out}/bars.stl"), tris_stl(&tris)).map_err(|e| e.to_string())?;
         let v = volume(&tris);
         let mut rep = format!("Round bars from {}: {} pillars, each a round bar of its own voxel volume between its ends (fillets {blend} mm); sizing {} to SF {sf}, {round} rounds, kept round {used}{}\n", from.as_deref().unwrap_or("this run"), list.len(), match (two_way, taper) { (true, true) => "both ways, point by point along each bar (tapered)", (true, false) => "both ways (thinner and thicker)", (false, true) => "only thicker, point by point (tapered)", _ => "only thicker" }, if passed { " (the lightest that passes)".to_string() } else { format!(" (NONE PASSED: the closest one, weakest SF {closest_sf:.1})") });
@@ -1897,9 +1911,11 @@ fn run() -> Result<(), String> {
         }).collect();
         if let [plate_box, pad_box] = boxes[..] {
             let script = sweep_script(&list, &plate_frame(&list, &holes, [hr, sr], xb, strip), (strip <= 0.0).then_some(plate_box), pad_box, &holes, [hr, sr], xb, strip);
+            // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
             std::fs::write(format!("{out}/bars-solidcraft.json"), serde_json::to_string_pretty(&script).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             rep += "bars-solidcraft.json: the same design as editable SolidCraft features (no fillets): solidcraft-cli run bars-solidcraft.json --save bracket.sc\n";
         }
+        // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::write(format!("{out}/bars-report.txt"), &rep).map_err(|e| e.to_string())?;
         print!("{rep}");
         return Ok(());
@@ -1917,11 +1933,13 @@ fn run() -> Result<(), String> {
     for c in &fin.cases {
         for (ax, name) in [(0, "x"), (1, "y"), (2, "z")] {
             let (w, hh, rgb) = projection(&grid, &c.vm, ax, stress_max, 4); // the common scale, as every other picture
+            // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
             std::fs::write(format!("{out}/{}-along-{name}.png", c.name), png(w, hh, &rgb)).map_err(|e| e.to_string())?;
         }
         rep += &format!("{}: away peak {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm\n", c.name, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.p99_vm, c.max_disp);
     }
     rep += &format!("{} cells = {:.1} cm3 = {:.1} g ({:.0} % of the frustum), {reason}, {:.0} s\n", count, count as f64 * cell_cm3, count as f64 * cell_cm3 * m.strengths().density_kg_m3.unwrap_or(1270.0) / 1000.0, 100.0 * count as f64 / start as f64, t0.elapsed().as_secs_f64());
+    // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::write(format!("{out}/report.txt"), &rep).map_err(|e| e.to_string())?;
     print!("{rep}");
     Ok(())
@@ -1929,7 +1947,6 @@ fn run() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
 
     #[test]
@@ -2139,6 +2156,7 @@ mod tests {
         let sweeps: Vec<&serde_json::Value> = cmds.iter().filter(|c| c["command"] == "solid.sweep").collect();
         assert!(sweeps[0]["params"].get("scale").is_none() && (sweeps[1]["params"]["scale"].as_f64().unwrap() - 0.75).abs() < 1e-9, "taper by scale");
         // a copy to try by hand: solidcraft-cli run <tmp>/eso3d-sweep-test.json --save x.sc
+        // lint-allow(fixed-temp-path): a known path so the copy can be tried by hand afterwards
         std::fs::write(std::env::temp_dir().join("eso3d-sweep-test.json"), serde_json::to_string_pretty(&s).unwrap()).unwrap();
     }
 

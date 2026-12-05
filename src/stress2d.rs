@@ -931,7 +931,6 @@ pub fn plate_with_hole_mesh(size: P3, centre: [f64; 2], radius: f64, segments: u
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
 
     fn bar_input<'a>(mesh: &'a (Vec<P3>, Vec<[u32; 3]>, Vec<Face>), resolution: usize, force: P3) -> Input<'a> {

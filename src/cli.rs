@@ -134,7 +134,6 @@ pub fn ranged(v: &str, name: &str, lo: f64, hi: f64) -> Result<f64, String> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
     use super::*;
 
     fn args(a: &[&str]) -> Result<Args, String> {
