@@ -3,7 +3,7 @@
 use generative_design_engine::library::Library;
 use serde_json::Value;
 
-#[expect(clippy::unwrap_used, reason = "test helper: a missing or broken plugin.json must fail the test")]
+#[allow(clippy::unwrap_used, reason = "test helper: a missing or broken plugin.json must fail the test")]
 fn manifest() -> (Value, usize) {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.json")).unwrap();
     (serde_json::from_str(&text).unwrap(), text.len())
