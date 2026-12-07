@@ -1,30 +1,33 @@
 #!/usr/bin/env bash
-# One command that tests the whole plugin, from any terminal, with no Claude session and no
-# SolidCraft window involved. Every stage runs on its own, prints PASS / FAIL / SKIP with its
+# One command that tests the whole plugin, from any terminal, with no Claude session and none of your
+# SolidCraft windows involved. Every stage runs on its own, prints PASS / FAIL / SKIP with its
 # time, and the first lines of a failing stage are shown at the end. The full output of each
 # stage is kept in a log folder.
 #
 #   tests/run-all.sh            everything (about 5 to 8 minutes)
 #   tests/run-all.sh --quick    skip clippy, the GPU-solver check and the end-to-end stage
-#   tests/run-all.sh --no-e2e   skip only the end-to-end stage (no solidcraft-cli needed)
+#   tests/run-all.sh --no-e2e   skip the end-to-end and button stages (no SolidCraft needed)
+#   tests/run-all.sh --no-ui    skip only the button stage (tests/ui-test.py)
 #   tests/run-all.sh --keep     keep the scratch folders (logs are always kept)
 #
-# What it never does: open or talk to a SolidCraft window (only the headless `solidcraft-cli run`
-# / `plugin check` / `plugin test` on scratch copies), install anything, touch dist/, or use the
-# GPU (the GPU-solver tests run on Mesa's CPU Vulkan, llvmpipe). It runs at low priority on 10 of
+# What it never does: open or talk to your SolidCraft window, show a window on your desktop,
+# install anything or touch dist/. The button stage (tests/ui-test.py) runs a second SolidCraft
+# with scratch settings inside a hidden headless GNOME Shell and presses the plugin's buttons
+# there. The GPU-solver tests run on Mesa's CPU Vulkan (llvmpipe). It runs at low priority on 10 of
 # the CPU threads. Exit status 0 only when no stage failed.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd)
 export PATH="$HOME/.cargo/bin:$PATH"
 
-quick=0 e2e=1 keep=0
+quick=0 e2e=1 ui=1 keep=0
 for a in "$@"; do
   case $a in
-    --quick) quick=1 e2e=0 ;;
-    --no-e2e) e2e=0 ;;
+    --quick) quick=1 e2e=0 ui=0 ;;
+    --no-e2e) e2e=0 ui=0 ;;
+    --no-ui) ui=0 ;;
     --keep) keep=1 ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $a (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -122,7 +125,14 @@ else
   stage "end to end in SolidCraft (cli-test.sh)" "${runner[@]}" tests/cli-test.sh
 fi
 
-# 8. Information only: is the plugin installed in SolidCraft the one just built?
+# 8. The buttons in the real app: ribbon groups, menus, every dialog's fields, Cancel, Run with typed
+#    values against a direct call, Undo. Hidden display, scratch settings; screenshots in the log folder.
+if [ $ui = 0 ]; then skip "buttons in the SolidCraft app (ui-test.py)" "--quick / --no-e2e / --no-ui"
+elif ! command -v solidcraft >/dev/null || ! command -v gnome-shell >/dev/null; then skip "buttons in the SolidCraft app (ui-test.py)" "solidcraft or gnome-shell not installed"
+elif [ ! -f "$pkg/plugin.wasm" ]; then skip "buttons in the SolidCraft app (ui-test.py)" "no package (build stage failed)"
+else stage "buttons in the SolidCraft app (ui-test.py)" "${runner[@]}" python3 -I tests/ui-test.py --logs "$log/ui-screenshots"; fi
+
+# 9. Information only: is the plugin installed in SolidCraft the one just built?
 installed=$HOME/.local/share/solidcraft/plugins/gen-design-engine/plugin.wasm
 if [ -f "$installed" ] && [ -f "$pkg/plugin.wasm" ]; then
   if cmp -s "$installed" "$pkg/plugin.wasm"; then

@@ -59,7 +59,7 @@ ol, ul { margin: 3pt 0 6pt; padding-left: 16pt; }
 solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine</pre>
 <p>On Linux the plugin folder is <code>~/.local/share/solidcraft/plugins/gen-design-engine</code> (also since SolidCraft 0.44, where the app ID changed).</p>
 <h3>Test a changed version</h3>
-<p>After any change to the code, or after a SolidCraft update, run <code>tests/run-all.sh</code> in the repository from any terminal (no SolidCraft window needed; <code>--quick</code> skips the slow stages). It runs the Rust tests, clippy, the GPU solver against the CPU, builds and packages the plugin, runs <code>solidcraft-cli plugin check</code> and the end-to-end <code>tests/cli-test.sh</code>, prints PASS, FAIL or SKIP per stage, and ends with ALL GOOD only when every stage passed. It does not install anything and never touches an open window or the released zip.</p>
+<p>After any change to the code, or after a SolidCraft update, run <code>tests/run-all.sh</code> in the repository from any terminal (no SolidCraft window needed; <code>--quick</code> skips the slow stages). It runs the Rust tests, clippy, the GPU solver against the CPU, builds and packages the plugin, runs <code>solidcraft-cli plugin check</code> and the end-to-end <code>tests/cli-test.sh</code>, then presses the plugin's buttons in the real app (<code>tests/ui-test.py</code>: a second SolidCraft with its own scratch settings on a hidden display clicks every ribbon group, menu row, dialog field, Cancel and Run, checks each result against a direct call and that one Undo takes it back; screenshots in the log folder; <code>--no-ui</code> skips it), prints PASS, FAIL or SKIP per stage, and ends with ALL GOOD only when every stage passed. It does not install anything, never touches your open SolidCraft window or the released zip, and shows no window on your desktop.</p>
 
 <h2>3. Where to find it in SolidCraft</h2>
 <p>Since plugin 0.18 (SolidCraft 0.51.0 or newer): three buttons with their own icons in the <b>Plugins</b> group at the right end of the <b>Model</b> tab. Click a button (or its arrow) for its menu:</p>
@@ -332,5 +332,6 @@ materials/library.json        the material library
 src/bin/*.rs                  the command-line tools (usage at the top of each)
 docs/runs/                    the wall-bracket run gallery
 tests/cli-test.sh             end-to-end test in the installed SolidCraft
-tests/run-all.sh              every check in one go (tests, clippy, package, end to end)</pre>
+tests/ui-test.py              the buttons pressed in the real app, on a hidden display
+tests/run-all.sh              every check in one go (tests, clippy, package, end to end, buttons)</pre>
 </body></html>
