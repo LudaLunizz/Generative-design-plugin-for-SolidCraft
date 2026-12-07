@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cantilever</title>
+  <path d="M4 10L12 10L12 54L4 54Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 16L50 16L50 48L12 48Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="50" cy="32" r="3.5" fill="#c06f00"/>
+  <path d="M50 40L50 53" fill="none" stroke="#c06f00" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M44 51L56 51L50 60Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Shelf bracket</title>
+  <path d="M4 6L12 6L12 58L4 58Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 23L60 23L60 30L12 30Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 34L52 34" fill="none" stroke="#328bd3" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 56L42 34" fill="none" stroke="#328bd3" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22 1L22 14" fill="none" stroke="#c06f00" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M16 12L28 12L22 21Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37 1L37 14" fill="none" stroke="#c06f00" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M31 12L43 12L37 21Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M52 1L52 14" fill="none" stroke="#c06f00" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M46 12L58 12L52 21Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Custom setup</title>
+  <path d="M6 52L56 52L56 59L6 59Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M8 16L48 16L48 52L8 52Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="22" cy="34" r="7" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M40 -5L40 8" fill="none" stroke="#c06f00" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M34 6L46 6L40 15Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M48 34L55 34" fill="none" stroke="#c06f00" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M54 28L54 40L62 34Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

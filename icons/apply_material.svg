@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Apply material</title>
+  <path d="M6 34L22 26L38 34L22 42Z" fill="#b9ddf8"/>
+  <path d="M6 34L22 42L22 60L6 52Z" fill="#328bd3"/>
+  <path d="M22 42L38 34L38 52L22 60Z" fill="#236ead"/>
+  <path d="M6 34L22 26L38 34L38 52L22 60L6 52Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M6 34L22 42L38 34M22 42L22 60" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="46" cy="18" r="12" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="42" cy="14" r="3" fill="#b9ddf8"/>
+</svg>

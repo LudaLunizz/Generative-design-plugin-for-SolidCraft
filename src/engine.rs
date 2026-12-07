@@ -114,6 +114,7 @@ pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<Strin
         "stress-check" => stress_check(host, &library, parse(params)?)?,
         "optimise-plate" => optimise_plate(host, &library, parse(params)?, PlateLimits::PLUGIN)?,
         "bar-bracket" => bar_bracket(host, &library, parse(params)?)?,
+        "quick-design" => quick_design(host, &library, parse(params)?)?,
         other => return Err(Failure::refuse("entry", Code::BadRequest, format!("unknown entry {:?}", truncate(other, 64)), "use an entry listed in plugin.json")),
     };
     // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
@@ -2549,6 +2550,101 @@ fn bar_bracket_pieces(d: &crate::truss::Design, plate_t: f64, pad: f64) -> Vec<P
     out
 }
 
+// ---------------------------------------------------------------------------------------------
+// quick-design: weight + material + size; picks every other value and runs bar-bracket or optimise-plate (edit)
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct QuickParams {
+    /// wall-bracket (bar-bracket, the weight at the tip) or shelf (optimise-plate, the weight along the top).
+    pub kind: String,
+    pub weight_kg: f64,
+    pub material: String,
+    /// How far it sticks out from the wall, mm.
+    pub size_mm: f64,
+}
+
+impl Default for QuickParams {
+    fn default() -> Self {
+        Self { kind: "wall-bracket".into(), weight_kg: 5.0, material: "petg-printed".into(), size_mm: 150.0 }
+    }
+}
+
+/// Margin on the weight for knocks and someone leaning on it.
+const QUICK_KNOCK: f64 = 1.5;
+/// Peak stress of the quick shelf shape x thickness x size / force, measured 18.8-19.5 (sizes 100-400 mm,
+/// aluminium, PETG, steel); test quick_design_makes_both_kinds_and_numbers_the_names holds it.
+const SHELF_STRESS: f64 = 20.0;
+
+/// The few-fields way in: turns kg into N, picks a safety factor by material family (plastics 4: layers,
+/// creep; metals 2; wood and the rest 3), a free body name, and every other value, then runs the full entry and adds a
+/// plain-words verdict on top of its reply.
+pub fn quick_design<H: Host>(host: &mut H, library: &Library, p: QuickParams) -> Result<Value, Failure<H::Error>> {
+    const E: &str = "quick-design";
+    let kind = choice(E, "kind", &p.kind)?;
+    let kg = number(E, "weight_kg", p.weight_kg)?;
+    let size = number(E, "size_mm", p.size_mm)?;
+    let material = library_material(library, &p.material)?;
+    use crate::library::Family;
+    let plastic = material.family == Family::Polymer;
+    let sf = match material.family { Family::Polymer => 4.0, Family::Metal => 2.0, _ => 3.0 };
+    let newtons = kg * 9.81;
+    let base = if kind == "shelf" { "Shelf bracket" } else { "Wall bracket" };
+    let taken = body_names(host)?;
+    let name = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}"))).find(|n| !taken.contains(n)).unwrap_or_default();
+
+    let (inner, mass, sf_found) = if kind == "shelf" {
+        // A plate in the sketch plane: wall along the left edge, the shelf on the top edge (one cell kept solid
+        // so it sits flat). Goal stiffness at a fixed share is linear, so the shape is the same for every
+        // weight, material and size, and its peak stress is SHELF_STRESS x force / (thickness x size): the
+        // thickness for the safety factor follows before anything is drawn.
+        // shortcut: the wall edge is held whole (screws + wall contact as one), add pin= holes when screw loads matter
+        let cell = size / 64.0;
+        let height = 52.0 * cell;
+        let force = newtons * QUICK_KNOCK;
+        let strength = material.strengths().allowable_mpa(1.0).map(|a| a.0)
+            .ok_or_else(|| Failure::refuse("material", Code::MissingValues, format!("{} has no strength in the library", material.name), "choose a material with a yield or tensile strength"))?;
+        let thickness = round((SHELF_STRESS * 1.05 * force * sf / (strength * size)).max(3.0), 1);
+        let setup = format!("fixed=left; keep=0:{}:{size}:{height}; line=0:{height}:{size}:{height}:0:{}", height - cell, -force);
+        let r = optimise_plate(host, library, PlateParams {
+            width_mm: size, height_mm: height, thickness_mm: thickness, material: material.id.clone(),
+            load_case: "custom".into(), setup, goal: "stiffness".into(), volume_share: 0.3, safety_factor: sf,
+            cells: 64, iterations: 150, round_mm: (0.02 * size).max(2.0), name: name.clone(), ..PlateParams::default()
+        }, PlateLimits::PLUGIN)?;
+        let mass = r.pointer("/design/mass_g").and_then(Value::as_f64);
+        let sf_found = r.pointer("/strength_estimate/safety_factor").and_then(Value::as_f64);
+        (r, mass, sf_found)
+    } else {
+        let r = bar_bracket(host, library, BarBracketParams {
+            reach_mm: size, force_down_n: newtons, force_side_n: 0.3 * newtons, knock: QUICK_KNOCK,
+            material: material.id.clone(), safety_factor: sf, print: if plastic { "x".into() } else { "none".into() },
+            name: name.clone(), ..BarBracketParams::default()
+        })?;
+        let mass = r.pointer("/summary/mass_g").and_then(Value::as_f64);
+        let sf_found = r.pointer("/summary/lowest_sf_strength").and_then(Value::as_f64).zip(r.pointer("/summary/lowest_sf_buckling").and_then(Value::as_f64)).map(|(a, b)| a.min(b));
+        (r, mass, sf_found)
+    };
+    let strong = match sf_found {
+        Some(f) if f > 20.0 => format!("more than 20 times stronger than {kg} kg needs, because it is built at the thinnest size allowed ({})", if kind == "shelf" { "3 mm plate" } else { "5 mm bars" }),
+        Some(f) if f >= sf => format!("{} times stronger than {kg} kg needs (asked for {sf}x, the weight already times {QUICK_KNOCK} for knocks)", round(f, 1)),
+        Some(f) => format!("only {} times stronger than {kg} kg needs, under the {sf}x asked for: choose a stronger material or less weight", round(f, 1)),
+        None => "its strength could not be estimated".into(),
+    };
+    let weighs = mass.map_or(String::new(), |m| format!(", weighs {} g", round(m, 0)));
+    let thick = inner.pointer("/plate/thickness_mm").and_then(Value::as_f64).map_or(String::new(), |t| format!(", a {t} mm plate"));
+    let how = if kind == "shelf" {
+        "Drawn flat in the XY plane: the wall is the left edge, the shelf rests on the top edge. Stand it up (rotate 90 degrees about X) and screw it through the left edge."
+    } else {
+        "The plate goes against the wall with two countersunk screw holes for 5 mm screws; the weight hangs on the pad at the tip."
+    };
+    Ok(json!({
+        "verdict": format!("{name} in {}{thick}: holds {kg} kg at {size} mm out, {strong}{weighs}.", material.name),
+        "how_to_use": how,
+        "picked_for_you": { "safety_factor": sf, "knock": QUICK_KNOCK, "force_n": round(newtons, 2), "why": "plastics 4x (weak layers, creep), metals 2x, other materials 3x" },
+        "details": inner,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2703,6 +2799,30 @@ mod tests {
     }
 
     #[test]
+    fn quick_design_makes_both_kinds_and_numbers_the_names() {
+        let mut host = Fake::default();
+        let wall = run(&mut host, "quick-design", json!({"weight_kg": 5})).unwrap();
+        println!("{}", wall["verdict"]);
+        assert_eq!(wall["details"]["body"], "Wall bracket");
+        assert_eq!(wall["details"]["loads"][0]["force_n"][2], json!(round(-5.0 * 9.81 * QUICK_KNOCK, 2)));
+        assert!(wall["details"]["summary"]["lowest_sf_strength"].as_f64().unwrap() >= 3.99);
+        assert!(wall["verdict"].as_str().unwrap().contains("times stronger"));
+        let again = run(&mut host, "quick-design", json!({"weight_kg": 5})).unwrap();
+        assert_eq!(again["details"]["body"], "Wall bracket 2");
+        // the thickness comes from SHELF_STRESS: every weight, material and size must reach its safety factor
+        for (kg, mat, size, sf) in [(10.0, "aluminium-6061-t6", 200.0, 2.0), (30.0, "steel-s235jr", 300.0, 2.0), (3.0, "petg-printed", 150.0, 4.0), (50.0, "aluminium-6061-t6", 400.0, 2.0)] {
+            let shelf = run(&mut host, "quick-design", json!({"kind": "shelf", "weight_kg": kg, "material": mat, "size_mm": size})).unwrap();
+            println!("{}", shelf["verdict"]);
+            assert_eq!(shelf["picked_for_you"]["safety_factor"], sf);
+            let found = shelf["details"]["strength_estimate"]["safety_factor"].as_f64().unwrap();
+            let floored = shelf["details"]["plate"]["thickness_mm"] == 3.0;
+            assert!(found >= sf && (floored || found < 1.5 * sf), "{mat}: SF {found} for {sf}");
+        }
+        assert_eq!(host.bodies.iter().filter(|b| b.0.starts_with("Shelf bracket")).count(), 4);
+        assert!(run(&mut host, "quick-design", json!({"kind": "shelf", "weight_kg": 0})).is_err());
+    }
+
+    #[test]
     fn bar_bracket_builds_a_checked_truss() {
         let mut host = Fake::default();
         let out = run(&mut host, "bar-bracket", json!({})).unwrap();
@@ -2778,6 +2898,7 @@ mod tests {
         };
         let same = |entry: &str, from_schema: String, code: String| assert_eq!(from_schema, code, "{entry}: schema defaults differ from Default");
         same("bar-bracket", format!("{:?}", parse::<BarBracketParams, String>(&defaults("bar-bracket")).unwrap()), format!("{:?}", BarBracketParams::default()));
+        same("quick-design", format!("{:?}", parse::<QuickParams, String>(&defaults("quick-design")).unwrap()), format!("{:?}", QuickParams::default()));
         same("optimise-plate", format!("{:?}", parse::<PlateParams, String>(&defaults("optimise-plate")).unwrap()), format!("{:?}", PlateParams::default()));
         same("stress-check", format!("{:?}", parse::<StressParams, String>(&defaults("stress-check")).unwrap()), format!("{:?}", StressParams::default()));
         same("solver-benchmark", format!("{:?}", parse::<BenchParams, String>(&defaults("solver-benchmark")).unwrap()), format!("{:?}", BenchParams::default()));
@@ -3584,9 +3705,9 @@ mod tests {
             "body", "bodies", "material", "safety_factor", "fixed", "load", "force_x", "force_y", "force_z", "plane", "resolution", "picture", "family", "nx", "ny", "iterations",
             "volfrac", "rmin", "cg_tol", "cg_max", "solver", "part", "repeat", "width_mm", "height_mm", "thickness_mm", "load_case", "force_n", "volume_share", "cells",
             "filter_radius", "name", "unknown", "reach_mm", "plate_width_mm", "plate_height_mm", "plate_thickness_mm", "pad_mm", "holes", "hole_mm", "sink_mm",
-            "force_down_n", "force_side_n", "knock", "min_diameter_mm", "print", "grid", "layers",
+            "force_down_n", "force_side_n", "knock", "min_diameter_mm", "print", "grid", "layers", "kind", "weight_kg", "size_mm",
         ];
-        let entries = ["materials", "apply-material", "material-report", "stress-check", "optimise-plate", "bar-bracket", "solver-benchmark", "no-such-entry"];
+        let entries = ["materials", "apply-material", "material-report", "stress-check", "optimise-plate", "bar-bracket", "quick-design", "solver-benchmark", "no-such-entry"];
         let mut seed = 0x9E3779B97F4A7C15_u64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -3625,7 +3746,7 @@ mod tests {
             if let Err(Failure::Internal(m)) = &result {
                 panic!("case {case}: {entry} {params} gave an internal error: {m}");
             }
-            if result.is_err() && (entry == "optimise-plate" || entry == "bar-bracket") && !matches!(result, Err(Failure::Host(_))) {
+            if result.is_err() && matches!(entry, "optimise-plate" | "bar-bracket" | "quick-design") && !matches!(result, Err(Failure::Host(_))) {
                 assert!(!host.calls.iter().any(|c| c.starts_with("sketch.") || c.starts_with("solid.")), "case {case}: {params} edited before failing");
             }
         }
