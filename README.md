@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
-capability `commands@0.1`). Version 0.17.1: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.1`). Version 0.18.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are five command-line tools (3D stress check,
@@ -76,7 +76,7 @@ printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimis
 3. The entries are on the **Model** tab, in the **Plugins** group, behind three buttons:
    **Generative design**, **Check** and **Materials**.
 
-It needs SolidCraft 0.51.0 or newer (0.45.0 up to plugin 0.17) and is tested with **SolidCraft 0.51.1**
+It needs SolidCraft 0.51.0 or newer (0.45.0 up to plugin 0.17) and is tested with **SolidCraft 0.57.0**
 ([all tested versions](#tested-solidcraft-versions)). The plugin needs no command groups, folders,
 clock or network.
 
@@ -677,6 +677,7 @@ tests/cli-test.sh       # end to end in the installed SolidCraft (headless solid
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
+| 0.18.0 | **0.57.0** | New `quick-design` entry: a wall bracket or a shelf from a weight, a material and a size (#198). Proper UI: own icon per entry, ribbon groups Generative design / Check / Materials, titled dialogs with fields in order under foldable sections, fields hidden or greyed where they do not apply, long runs as jobs with progress and Cancel; needs SolidCraft 0.51.0 (#199). `tests/run-all.sh`: all 8 stages; `plugin test` 19/19. |
 | 0.17.1 | **0.55.0** | Internal cleanup only, no behaviour change: `cargo deslopfy` 106 findings to 0 (#194), tests may unwrap/index through `clippy.toml`. `tests/run-all.sh`: all 8 stages; `plugin test` 17/17. |
 | 0.17.0 | **0.51.2** | optimise-plate: custom setups take supports in a box, rollers and bolt pins, and loads spread along a line, bearing loads and moments (`|` in every load list); a deflection limit (kept by goal lightest, checked with goal stiffness); a pattern of equal sections; a comparison of the drawn shape in every library material. `tests/run-all.sh`: all 8 stages; `plugin test` 17/17 (new case `optimise-plate-supports-and-spread-loads.json`). |
 | 0.16.1 | **0.51.2** | Ten review fixes (#175-#184): stress-check `verify` needs 20 cells or more (it compared the grid with itself at 10); goal lightest skips unconverged solves, reads the near-point peak when that is all there is, and ignores `volume_share`; the Force text says what it really does; the share holds with a mirror and one-sided void cells; `stress3d_printed` mass from the library density; `beam_opt` `jobs=` caps every thread and yield defaults to 240 MPa; `plate_refine` checks `--out` first; `cli-test.sh` always runs `plugin test`. `tests/run-all.sh`: all 8 stages. |
@@ -719,7 +720,7 @@ out of fuel, which is why a build direction counts double.
 - Cancellation is checked before each edit, and before the long part of the bar bracket and the benchmark.
 - Limits: 1e11 fuel, 64 MiB, 30 s (`plugin.json`): inside SolidCraft's default ceilings, so no extra approval.
 - `plugin.json` may be up to 64 KiB since SolidCraft 0.45.0 (16 KiB before; the generator and
-  `tests/manifest.rs` check it). With 32 materials it is about 18 KiB, so it needs 0.45.0.
+  `tests/manifest.rs` check it). With 32 materials it is about 29 KiB; the dialog layout (sections, field order, icons) needs 0.51.0.
 - The command-line tools refuse an unknown or repeated `key=` (also `plate_refine` since 0.11), so
   a typo never falls back to a default silently.
 - eso3d's SolidCraft script (`bars-solidcraft.json`) keeps sweep fit points at least 4 bar radii
