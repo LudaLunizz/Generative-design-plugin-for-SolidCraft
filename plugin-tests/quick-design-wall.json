@@ -1,0 +1,1 @@
+{"entry":"quick-design","description":"The few-fields way in: 5 kg on a PETG wall bracket, every other value picked (safety factor 4 for plastics, knock 1.5).","params":{"weight_kg":5},"expect":{"reply":{"result":{"picked_for_you":{"safety_factor":4.0,"knock":1.5},"details":{"body":"Wall bracket"}}},"model":{"body_count":1}}}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>MBB half beam</title>
+  <path d="M7 22L58 22L58 42L7 42Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="4" cy="27" r="2.5" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="4" cy="37" r="2.5" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M58 42L53 51L63 51Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9 1L9 14" fill="none" stroke="#c06f00" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M3 12L15 12L9 21Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

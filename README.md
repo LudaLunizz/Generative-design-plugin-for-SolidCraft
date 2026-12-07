@@ -73,9 +73,10 @@ printed-part stress check, plate refine pass, 3D bracket optimiser, beam optimis
    (the `.sha256` file next to it holds its checksum).
 2. In SolidCraft: **Preferences › Plugins › Install plugin…** and pick the zip. From a script or MCP:
    `plugin.install {"path": ".../gen-design-engine-<version>.zip", "replace": true}`.
-3. The entries are on the **Model** tab, in the **Plugins** group.
+3. The entries are on the **Model** tab, in the **Plugins** group, behind three buttons:
+   **Generative design**, **Check** and **Materials**.
 
-It needs SolidCraft 0.45.0 or newer and is tested with **SolidCraft 0.51.1**
+It needs SolidCraft 0.51.0 or newer (0.45.0 up to plugin 0.17) and is tested with **SolidCraft 0.51.1**
 ([all tested versions](#tested-solidcraft-versions)). The plugin needs no command groups, folders,
 clock or network.
 
@@ -87,6 +88,7 @@ command and field, a worked example, the command-line tools, limits and troubles
 
 | Entry | Effect | What it does |
 |---|---|---|
+| `quick-design` | edit | The easy way in: what it is (wall bracket or shelf bracket), the weight in kg, the material and how far it sticks out. Picks every other value (safety factor 4 for plastics, 2 for metals, 1.5 for knocks), builds the bracket and says in one line whether it holds. |
 | `apply-material` | edit | Creates a library material in the design, with its full engineering card, and assigns it to a body. |
 | `material-report` | read | Per body: material, volume, mass, stiffness, strength and the allowable stress at a safety factor. |
 | `stress-check` | read | Plane-stress analysis of a flat body: peak von Mises stress, safety factor (pass/fail), largest displacement, heat map. |
@@ -98,10 +100,22 @@ command and field, a worked example, the command-line tools, limits and troubles
 Every entry name starts with `gen-design-engine.` (for example `gen-design-engine.optimise-plate`).
 Each edit entry is one undo step. The details are in [How the entries work](#how-the-entries-work).
 
-In SolidCraft: the **Plugins** group on the **Model** tab has a button per entry, labelled with
-the entry name (the entries declare no ribbon slots: SolidCraft labels that group's buttons with the
-slot name, which made them read "Manage" and "Inspect" up to 0.6.0). Every entry's form uses only fields SolidCraft's dialog can
-draw (a test checks this). From MCP or a script: `plugin.run` with the entry name.
+In SolidCraft (0.51.0 or newer since plugin 0.18): the **Plugins** group on the **Model** tab has three
+buttons with drop-down menus:
+
+| Button | Menu |
+|---|---|
+| **Generative design** | Quick design, Optimise plate, Bar bracket |
+| **Check** | Stress check, Solver speed test |
+| **Materials** | Apply material, Material report, Material library |
+
+Every entry has its own icon and title, and its dialog opens with a line on what it does. Long dialogs
+are split into foldable sections (Optimise plate: Plate, Supports and loads, Goal, Shape rules,
+Detail and time, Result), and fields that do not apply are hidden (Setup and Several load cases show
+only with load case Custom, Force only without it, Material share only with goal Stiffness). The
+load cases have pictures. Quick design, Optimise plate and Bar bracket run as long jobs: a row in
+the operations panel with a progress bar and a Cancel button, and no live preview while you type.
+Every entry's form uses only fields SolidCraft's dialog can draw (a test checks this). From MCP or a script: `plugin.run` with the entry name.
 
 ## Showcase: the MBB beam
 

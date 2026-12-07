@@ -34,13 +34,14 @@ ol, ul { margin: 3pt 0 6pt; padding-left: 16pt; }
 <h2>1. What it does</h2>
 <table>
 <tr><th>Command</th><th>Kind</th><th>What you get</th></tr>
+<tr><td><b>Quick design</b> (<code>quick-design</code>)</td><td>edit</td><td>Start here: pick wall bracket or shelf bracket, give the weight in kg, the material and how far it sticks out, and it builds the bracket and tells you in one line whether it holds. One undo step.</td></tr>
 <tr><td><b>Materials</b> (<code>materials</code>)</td><td>read</td><td>The library: every material with stiffness, density and strength, and the allowable stress at your safety factor.</td></tr>
 <tr><td><b>Apply material</b> (<code>apply-material</code>)</td><td>edit</td><td>Puts a library material with its full engineering card in the design and assigns it to one body or to all. One undo step.</td></tr>
 <tr><td><b>Material report</b> (<code>material-report</code>)</td><td>read</td><td>Per body: material, volume, mass, stiffness, yield and tensile strength, allowable stress.</td></tr>
 <tr><td><b>Stress check</b> (<code>stress-check</code>)</td><td>read</td><td>For a flat part: where it is held, where the force pushes, how hard. Gives peak stress and where, safety factor (pass/fail; "Not checked" when the solve did not converge, no stress was measured or more than 5 % of the force points through the plate), largest displacement, a text heat map.</td></tr>
 <tr><td><b>Optimise plate</b> (<code>optimise-plate</code>)</td><td>edit</td><td>Designs a light, stiff plate (a cantilever, a beam or your own setup: held edges or boxes, rollers, bolt pins; point, line, bearing and moment loads) with a material share you choose, or the lightest one under a stress and deflection limit, optionally mirrored or as a pattern of equal sections; draws it as a sketch and extrudes it into a new body with the material on it, and can compare it in every library material. One undo step.</td></tr>
 <tr><td><b>Bar bracket</b> (<code>bar-bracket</code>)</td><td>edit</td><td>Designs a wall bracket of round bars sized for strength, buckling and (for printed plastics) the layers, and builds it with its countersunk screw holes as a new body. One undo step.</td></tr>
-<tr><td><b>Solver benchmark</b> (<code>solver-benchmark</code>)</td><td>read</td><td>A development tool: runs the optimiser on a test case and reports the work done. You do not need it for design work.</td></tr>
+<tr><td><b>Solver speed test</b> (<code>solver-benchmark</code>)</td><td>read</td><td>A development tool: runs the optimiser on a test case and reports the work done. You do not need it for design work.</td></tr>
 </table>
 <p>"Read" commands never change the design. "Edit" commands change it as one step, so one <b>Undo</b> removes all of it (sketch, body and material together).</p>
 
@@ -61,14 +62,25 @@ solidcraft-cli plugin check ~/.local/share/solidcraft/plugins/gen-design-engine<
 <p>After any change to the code, or after a SolidCraft update, run <code>tests/run-all.sh</code> in the repository from any terminal (no SolidCraft window needed; <code>--quick</code> skips the slow stages). It runs the Rust tests, clippy, the GPU solver against the CPU, builds and packages the plugin, runs <code>solidcraft-cli plugin check</code> and the end-to-end <code>tests/cli-test.sh</code>, prints PASS, FAIL or SKIP per stage, and ends with ALL GOOD only when every stage passed. It does not install anything and never touches an open window or the released zip.</p>
 
 <h2>3. Where to find it in SolidCraft</h2>
-<p>Checked in SolidCraft 0.45.0. All seven commands are buttons in the <b>Plugins</b> group at the right end of the <b>Model</b> tab, each labelled with its command name: <code>apply-material</code>, <code>material-report</code>, <code>materials</code>, <code>stress-check</code>, <code>optimise-plate</code>, <code>bar-bracket</code>, <code>solver-benchmark</code>. Hover over a button for "Generative Design Engine · <i>name</i>". Clicking the word <b>Plugins</b> under the group opens the Plugins menu with the same list.</p>
-<p>Version 0.6.0 and older asked for places on the Manage and Inspect tabs; SolidCraft then labelled the Model-tab buttons "Manage" and "Inspect" instead of their names. Since 0.6.1 the plugin asks for no tab, so the buttons show their names and the commands appear only on the Model tab.</p>
+<p>Since plugin 0.18 (SolidCraft 0.51.0 or newer): three buttons with their own icons in the <b>Plugins</b> group at the right end of the <b>Model</b> tab. Click a button (or its arrow) for its menu:</p>
+<table>
+<tr><th>Button</th><th>Menu</th></tr>
+<tr><td><b>Generative design</b></td><td>Quick design, Optimise plate, Bar bracket</td></tr>
+<tr><td><b>Check</b></td><td>Stress check, Solver speed test</td></tr>
+<tr><td><b>Materials</b></td><td>Apply material, Material report, Material library</td></tr>
+</table>
+<p>Clicking the word <b>Plugins</b> under the group opens the Plugins menu, with the same three submenus. Up to 0.17 every command had its own button labelled with its command name (<code>optimise-plate</code> and so on).</p>
 <ul>
-<li>Each command opens a form drawn from the plugin's field list. Most fields have a default; some have a short help text (hover over it). Fixed faces and Load faces in the stress check have no default and must be filled in.</li>
+<li>Each command opens a dialog with its icon, its title and one line on what it does. Most fields have a default; some have a short help text (hover over it). Fixed faces and Load faces in the stress check have no default and must be filled in.</li>
+<li>Long dialogs are split into sections with headings (Optimise plate: Plate, Supports and loads, Goal, Shape rules, Detail and time, Result). Click a heading to fold its fields away; folded fields keep their values. Fields that do not apply are hidden: Setup and Several load cases appear only with load case Custom, Force only without it, Material share only with goal Stiffness. In the bar bracket, Hole diameter and Countersink diameter are greyed out when Screw holes is empty.</li>
 <li>Body fields are plain text: type the body name as the browser shows it. Empty means every body (or, for the stress check, the only body).</li>
-<li>Opening a form runs nothing; only <b>Run</b> does.</li>
+<li>Quick design, Optimise plate and Bar bracket are long jobs: they run only when you press <b>Run</b>, show as a row with a progress bar in the operations panel at the bottom right of the view, and stop with that row's red X (a stopped run keeps nothing). Apply material shows a live preview in the view while its dialog is open. The read commands (checks, reports, the library) change nothing.</li>
 </ul>
 
+<h3>Quick design (start here)</h3>
+<p><b>quick-design</b> asks four things: <b>What it is</b> (wall bracket: a hook, the weight hangs at the tip; shelf bracket: the weight lies along the top), <b>Weight it carries</b> in kg (on this one bracket: a shelf on two brackets gives each half), <b>Material</b> and <b>Size</b> (how far it sticks out from the wall, 40 to 1000 mm). Everything else is picked for you: the weight times 1.5 for knocks, a safety factor of 4 for plastics (weak layers, creep), 2 for metals and 3 for the rest, and a free body name (Wall bracket, Wall bracket 2, ...).</p>
+<p>The reply starts with a <b>verdict</b>, for example "Wall bracket in PETG: holds 5 kg at 150 mm out, 4 times stronger than 5 kg needs", then <b>how_to_use</b> and <b>picked_for_you</b>; <b>details</b> holds the full reply of the command it ran. A wall bracket is a <b>bar-bracket</b> (round bars, plate with two countersunk holes for 5 mm screws, 30 % of the weight as a sideways push). A shelf bracket is an <b>optimise-plate</b> drawn flat in the XY plane, the wall along its left edge and the shelf on its top edge: stand it up and screw it through the left edge. Its thickness follows from the weight, the material and the size (never under 3 mm), so the plate reaches the safety factor; light loads therefore come out much stronger than needed.</p>
+<p>Not checked: the screws and the wall plugs, buckling of a thin shelf plate sideways, and (for shelves) the stress right at the held edge's corners. For those, use the full commands below or ask for a 3D check.</p>
 <h2>4. Materials: list, apply, report</h2>
 <h3>Materials</h3>
 <p>Pick a family (all, metals, plastics) and a safety factor. You get the table of section 10 with the allowable stress worked out. It runs no app commands, so it is safe at any time.</p>

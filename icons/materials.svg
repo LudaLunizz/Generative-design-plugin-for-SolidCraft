@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Material library</title>
+  <circle cx="19" cy="22" r="12" fill="#c06f00" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="15" cy="18" r="3" fill="#f1d2af"/>
+  <circle cx="45" cy="22" r="12" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="41" cy="18" r="3" fill="#e2e8ef"/>
+  <circle cx="32" cy="42" r="15" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="27" cy="37" r="3" fill="#b9ddf8"/>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Stress check</title>
+  <path d="M4 12L12 12L12 54L4 54Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 24L28 24L28 42L12 42Z" fill="#c06f00"/>
+  <path d="M28 24L44 24L44 42L28 42Z" fill="#e5d99b"/>
+  <path d="M44 24L58 24L58 42L44 42Z" fill="#b9ddf8"/>
+  <path d="M12 24L58 24L58 42L12 42Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M53 2L53 15" fill="none" stroke="#c06f00" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M47 13L59 13L53 22Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

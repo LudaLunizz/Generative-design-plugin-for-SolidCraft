@@ -48,7 +48,7 @@ fn every_entry_is_implemented_and_read_entries_only_read() {
     for e in m["runtime"]["entries"].as_array().unwrap() {
         let name = e["name"].as_str().unwrap();
         let effect = match name {
-            "apply-material" | "bar-bracket" | "optimise-plate" => "edit",
+            "apply-material" | "bar-bracket" | "optimise-plate" | "quick-design" => "edit",
             "material-report" | "materials" | "solver-benchmark" | "stress-check" => "read",
             other => panic!("unknown entry {other}"),
         };
@@ -62,7 +62,21 @@ fn every_entry_is_implemented_and_read_entries_only_read() {
 #[test]
 fn every_entry_is_drawable_by_the_gui_dialog() {
     let (m, _) = manifest();
-    const ANNOTATIONS: &[&str] = &["type", "title", "description", "default", "unit", "x-unit", "units", "examples", "$comment", "deprecated"];
+    const ANNOTATIONS: &[&str] = &[
+        "type",
+        "title",
+        "description",
+        "default",
+        "unit",
+        "x-unit",
+        "units",
+        "examples",
+        "$comment",
+        "deprecated",
+        "x-solidcraft-section",
+        "x-solidcraft-visible-when",
+        "x-solidcraft-enabled-when",
+    ];
     for e in m["runtime"]["entries"].as_array().unwrap() {
         let name = e["name"].as_str().unwrap();
         let schema = e["input_schema"].as_object().unwrap();
@@ -85,6 +99,32 @@ fn every_entry_is_drawable_by_the_gui_dialog() {
                 assert!(ANNOTATIONS.contains(&k.as_str()) || allowed.contains(&k.as_str()), "{name}.{key}: keyword {k} switches Run off");
             }
         }
+    }
+}
+
+/// Every entry has a title, an icon and a place in one ribbon group, and every icon plugin.json names
+/// ships in icons/ (SolidCraft silently draws the generic plugin icon for a missing one).
+#[test]
+fn every_entry_has_its_button_and_every_icon_ships() {
+    let (m, _) = manifest();
+    let text = serde_json::to_string(&m).unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/icons");
+    let mut named: Vec<String> = text.split("\"icons/").skip(1).map(|rest| rest[..rest.find('"').unwrap()].to_string()).collect();
+    named.sort();
+    named.dedup();
+    let mut shipped: Vec<String> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    shipped.sort();
+    assert_eq!(named, shipped, "plugin.json names exactly the files in icons/");
+    for file in &shipped {
+        let svg = std::fs::read_to_string(format!("{dir}/{file}")).unwrap();
+        assert!(svg.contains("viewBox=\"0 0 64 64\""), "{file}: SolidCraft icons are 64 x 64");
+    }
+    let groups = m["runtime"]["ribbon_groups"].as_array().unwrap();
+    for e in m["runtime"]["entries"].as_array().unwrap() {
+        let name = e["name"].as_str().unwrap();
+        assert!(e["input_schema"]["title"].is_string() && e["input_schema"]["x-solidcraft-icon"].is_string(), "{name}: title and icon");
+        let homes = groups.iter().filter(|g| g["entries"].as_array().unwrap().iter().any(|n| n == name)).count();
+        assert_eq!(homes, 1, "{name}: in exactly one ribbon group");
     }
 }
 
