@@ -668,9 +668,15 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-tools --locked
 ./build.sh              # tests, clippy -D warnings, wasm build, component, dist/*.zip + .sha256
 tests/cli-test.sh       # end to end in the installed SolidCraft (headless solidcraft-cli)
+tests/ui-test.py        # the buttons pressed in the real SolidCraft app, on a hidden display
 ```
 
-`tests/run-all.sh` runs every check in one headless command (8 stages). Install the result as in
+`tests/run-all.sh` runs every check in one command (9 stages, `--no-ui` skips the button stage).
+`tests/ui-test.py` starts a hidden headless GNOME Shell and a second SolidCraft in it with scratch
+settings and the built package, then clicks every ribbon group, menu row, dialog field, dropdown,
+Cancel and Run like a person would. Each result must match a direct call with the same values, and one Undo
+must take it back. It never touches your own SolidCraft or shows a window; screenshots go to its
+log folder. Needs `gnome-shell` (Linux, GNOME). Install the result as in
 [Install](#install), from `dist/gen-design-engine-<version>.zip`.
 
 ## Tested SolidCraft versions
