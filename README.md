@@ -27,6 +27,10 @@
 > interface. "SolidCraft" is their name and is used here only to say what the plugin works with.
 > Questions and bugs about this plugin belong in this repository, not with the SolidCraft team.
 
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LudaLunizz/Generative-design-plugin-for-SolidCraft/main/docs/showcase/demo-dark.gif"><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/LudaLunizz/Generative-design-plugin-for-SolidCraft/main/docs/showcase/demo-light.gif"><img src="https://raw.githubusercontent.com/LudaLunizz/Generative-design-plugin-for-SolidCraft/main/docs/showcase/demo-dark.gif" width="100%" alt="Generative Design Engine inside SolidCraft: the ribbon menu, the Optimise plate dialog, an optimised plate, a bar bracket and a quick-design shelf bracket"></picture>
+</p>
+
 ## At a glance
 
 <table>
