@@ -1,7 +1,7 @@
 {
   "id": "gen-design-engine",
   "name": "Generative Design Engine",
-  "version": "0.17.1",
+  "version": "0.18.0",
   "description": "Quick bracket from weight + material, material library (sourced cards), material report, 2D stress check with safety factor, plate optimiser, round-bar bracket designer. Third-party plugin, not affiliated with SolidCraft.",
   "min_host_version": "0.51.0",
   "capabilities": [
