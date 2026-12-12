@@ -48,7 +48,7 @@ fn every_entry_is_implemented_and_read_entries_only_read() {
     for e in m["runtime"]["entries"].as_array().unwrap() {
         let name = e["name"].as_str().unwrap();
         let effect = match name {
-            "apply-material" | "bar-bracket" | "optimise-plate" | "quick-design" => "edit",
+            "apply-material" | "bar-bracket" | "optimise-block" | "optimise-plate" | "quick-design" => "edit",
             "material-report" | "materials" | "solver-benchmark" | "stress-check" => "read",
             other => panic!("unknown entry {other}"),
         };

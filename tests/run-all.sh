@@ -37,10 +37,12 @@ scratch=$(mktemp -d /tmp/gde-test-scratch.XXXXXX)
 cleanup() { [ "$keep" = 1 ] || rm -rf "$scratch"; }
 trap cleanup EXIT
 
-# Same cap as every heavy job here: 10 of the CPU threads, low priority.
-export CARGO_BUILD_JOBS=10
+# Same cap as every heavy job here: 10 of the CPU threads (GDE_TEST_CORES=N for fewer), low priority.
+cores=${GDE_TEST_CORES:-10}
+[[ $cores =~ ^[1-9][0-9]*$ ]] || { echo "GDE_TEST_CORES must be a whole number of 1 or more"; exit 2; }
+export CARGO_BUILD_JOBS=$cores RUST_TEST_THREADS=$cores
 runner=(nice -n 10)
-command -v taskset >/dev/null && runner=(nice -n 10 taskset -c 0-9)
+command -v taskset >/dev/null && runner=(nice -n 10 taskset -c "0-$((cores - 1))")
 
 names=() results=() times=() fails=()
 stage() { # stage <name> <command...>   (command runs with stdout+stderr in $log/<n>.log)

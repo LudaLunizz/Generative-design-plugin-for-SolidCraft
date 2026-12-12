@@ -321,8 +321,18 @@ pub enum Region {
     /// Material nodes within `r` of the axis from `point` along `dir`, between 0 and `len` along it
     /// (the material a screw clamps).
     Cylinder { point: P3, dir: P3, r: f64, len: f64 },
+    /// Material nodes within `r` of `centre` (a load patch around a point).
+    Ball { centre: P3, r: f64 },
     /// Material nodes in any of these.
     Union(Vec<Region>),
+}
+
+/// Per node of `grid`: inside `region`, with the grid's own box as the bounding box (for a design
+/// space that fills the grid, as the 3D optimiser's does).
+pub fn nodes_in(region: &Region, grid: &Grid) -> Vec<bool> {
+    let lo = grid.origin;
+    let hi = [0, 1, 2].map(|k| c3(&grid.origin, k) + grid.h * grid.n.get(k).copied().unwrap_or(0) as f64);
+    (0..grid.nodes()).map(|n| inside(region, &grid.node_pos(n), &lo, &hi)).collect()
 }
 
 /// Distance along the unit direction of `dir` and distance from that axis, of p seen from `point`.
@@ -348,6 +358,7 @@ fn inside(region: &Region, p: &P3, lo: &P3, hi: &P3) -> bool {
             let (along, perp) = axial(p, point, dir);
             perp <= *r && (0.0..=*len).contains(&along)
         }
+        Region::Ball { centre, r } => (0..3).map(|k| (c3(p, k) - c3(centre, k)).powi(2)).sum::<f64>() <= r * r,
         Region::Union(parts) => parts.iter().any(|q| inside(q, p, lo, hi)),
     }
 }

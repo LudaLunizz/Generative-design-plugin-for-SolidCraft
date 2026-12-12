@@ -48,7 +48,7 @@ manifest = {
     "name": "Generative Design Engine",
     "version": VERSION,
     "description": "Quick bracket from weight + material, material library (sourced cards), material report, 2D stress check "
-                   "with safety factor, plate optimiser, round-bar bracket designer. Third-party plugin, not affiliated with SolidCraft.",
+                   "with safety factor, plate and 3D block optimisers, round-bar bracket designer. Third-party plugin, not affiliated with SolidCraft.",
     # icons, ribbon groups, long jobs, dialog headings and conditions all need SolidCraft 0.51.0 or newer
     "min_host_version": "0.51.0",
     "capabilities": ["commands@0.1"],
@@ -196,6 +196,35 @@ manifest = {
                      {"const": "gradient", "title": "Gradient (lightest bars that meet strength and buckling; falls back to fully stressed)"},
                      {"const": "fsd", "title": "Fully stressed design (each bar to its own force)"}]},
                  "name": heading("Result", {"type": "string", "title": "Body name", "default": "Bar bracket"})})},
+            {"name": "optimise-block", "effect": "edit", "job": True,
+             "input_schema": form("Optimise block", "Finds the stiffest 3D shape inside a box, held on one face and loaded at one point, "
+                                  "and builds it as a new body of cubes (a coarse first look: model over it or refine it). "
+                                  "Only the Box and Support and load sections are needed.", "optimise_block", {
+                 "width_mm": heading("Box", {"type": "number", "title": "Width", "unit": "mm", "default": 120, "minimum": 1, "maximum": 10000,
+                              "description": "Along X, from X = 0"}),
+                 "depth_mm": {"type": "number", "title": "Depth", "unit": "mm", "default": 40, "minimum": 1, "maximum": 10000, "description": "Along Y, from Y = 0"},
+                 "height_mm": {"type": "number", "title": "Height", "unit": "mm", "default": 60, "minimum": 1, "maximum": 10000, "description": "Along Z, from Z = 0"},
+                 "material": {"type": "string", "title": "Material", "default": "aluminium-6061-t6", "oneOf": one_of},
+                 "fixed_side": heading("Support and load", {"type": "string", "title": "Held face", "default": "left", "oneOf": [
+                     {"const": "left", "title": "Left (X = 0)"}, {"const": "right", "title": "Right (X = width)"},
+                     {"const": "front", "title": "Front (Y = 0)"}, {"const": "back", "title": "Back (Y = depth)"},
+                     {"const": "bottom", "title": "Bottom (Z = 0)"}, {"const": "top", "title": "Top (Z = height)"}]}),
+                 "load_at": {"type": "string", "title": "Load point", "default": "opposite", "oneOf": [
+                     {"const": "opposite", "title": "Middle of the opposite face"}, {"const": "point", "title": "A point I give"}]},
+                 "load_x_mm": {"type": "number", "title": "Load point X", "unit": "mm", "default": 120, "minimum": 0, "maximum": 10000, "x-solidcraft-visible-when": {"field": "load_at", "eq": "point"}},
+                 "load_y_mm": {"type": "number", "title": "Load point Y", "unit": "mm", "default": 20, "minimum": 0, "maximum": 10000, "x-solidcraft-visible-when": {"field": "load_at", "eq": "point"}},
+                 "load_z_mm": {"type": "number", "title": "Load point Z", "unit": "mm", "default": 30, "minimum": 0, "maximum": 10000, "x-solidcraft-visible-when": {"field": "load_at", "eq": "point"}},
+                 "force_x_n": {"type": "number", "title": "Force X", "unit": "N", "default": 0, "minimum": -1000000000, "maximum": 1000000000},
+                 "force_y_n": {"type": "number", "title": "Force Y", "unit": "N", "default": 0, "minimum": -1000000000, "maximum": 1000000000},
+                 "force_z_n": {"type": "number", "title": "Force Z", "unit": "N", "default": -500, "minimum": -1000000000, "maximum": 1000000000,
+                               "description": "The force is spread over the nodes within about one cell of the load point"},
+                 "volume_share": heading("Design", {"type": "number", "title": "Material share", "default": 0.3, "minimum": 0.05, "maximum": 0.9,
+                                  "description": "Share of the box to keep"}),
+                 "cells": {"type": "integer", "title": "Cells along the longest side", "default": 24, "minimum": 6, "maximum": 80,
+                           "description": "Cube cells; a thin side gets smaller cells (at least 4 from the held face across, 2 the other ways). More cells give finer shapes and take much longer"},
+                 "iterations": {"type": "integer", "title": "Design iterations", "default": 60, "minimum": 10, "maximum": 300},
+                 "safety_factor": {"type": "number", "title": "Safety factor needed", "default": 2.0, "minimum": 1.0, "maximum": 10.0},
+                 "name": {"type": "string", "title": "Body name", "default": "Block design"}})},
             {"name": "solver-benchmark", "effect": "read",
              "input_schema": form("Solver speed test", "Runs the plate optimiser on a test problem and reports the work it took. "
                                   "A tool for developers; changes nothing.", "solver_benchmark", {
@@ -220,7 +249,7 @@ manifest = {
         "limits": {"fuel": 100000000000, "memory_mib": 64, "deadline_ms": 30000},
         # Model tab › Plugins: three drop-down buttons instead of one button per entry
         "ribbon_groups": [
-            {"label": "Generative design", "icon": "icons/gen_design.svg", "entries": ["quick-design", "optimise-plate", "bar-bracket"]},
+            {"label": "Generative design", "icon": "icons/gen_design.svg", "entries": ["quick-design", "optimise-plate", "optimise-block", "bar-bracket"]},
             {"label": "Check", "icon": "icons/stress_check.svg", "entries": ["stress-check", "solver-benchmark"]},
             {"label": "Materials", "icon": "icons/materials.svg", "entries": ["apply-material", "material-report", "materials"]},
         ],

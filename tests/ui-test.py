@@ -52,6 +52,7 @@ RUNS = {
     "apply-material": {"pick": {"material": "steel-s235jr"}, "type": {"body": "Bar"}},
     "quick-design": {"pick": {"kind": "shelf"}, "type": {"weight_kg": "3"}},
     "bar-bracket": {"type": {"reach_mm": "120"}},
+    "optimise-block": {"type": {"cells": "12", "iterations": "20"}},
     "optimise-plate": {"type": {"width_mm": "120", "height_mm": "60", "cells": "40", "iterations": "30"}},
 }
 
