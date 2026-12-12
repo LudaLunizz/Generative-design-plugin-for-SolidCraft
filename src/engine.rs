@@ -3077,15 +3077,15 @@ mod tests {
     }
 
     /// The README's benchmark: the MBB half beam of Andreassen et al.'s top88 (60 x 20, volume 0.5,
-    /// penalty 3, filter radius 1.5, 200 iterations). The published code's own NumPy port
-    /// (docs/showcase/top88.py) ends at compliance 218.587; this solver must stay within 0.05 %.
+    /// penalty 3, filter radius 1.5, 200 iterations). Our own reference solver
+    /// (docs/showcase/mbb_reference.py) ends at compliance 218.587, as top88 does; this solver must stay within 0.05 %.
     #[test]
-    fn mbb_benchmark_matches_top88() {
+    fn mbb_benchmark_matches_reference() {
         let b = BenchParams { nx: 60, ny: 20, iterations: 200, load: "mbb".into(), ..BenchParams::default() };
         let p = b.problem::<String>().unwrap();
         let out = crate::topo2d::optimise(&p, |_, _| true);
         let c = out.history.last().unwrap().compliance;
-        assert!((c / 218.587 - 1.0).abs() < 5e-4, "compliance {c}, top88 218.587");
+        assert!((c / 218.587 - 1.0).abs() < 5e-4, "compliance {c}, reference 218.587");
     }
 
     /// The defaults the dialog shows (plugin.json) are the defaults the code uses.

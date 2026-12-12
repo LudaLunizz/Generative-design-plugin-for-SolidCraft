@@ -130,20 +130,21 @@ topology optimisation (Sigmund's "99-line" code, 2001; Andreassen et al.'s "88-l
 doi [10.1007/s00158-010-0594-7](https://doi.org/10.1007/s00158-010-0594-7)). Above: `optimise-plate`
 with `load_case` MBB, 300 x 100 x 10 mm aluminium 6061-T6, 240 x 80 cells, filter radius 4 cells,
 50 % material, 100 iterations, 1.5 mm corner rounding, then mirrored in SolidCraft into the full
-beam on two supports. The same problem run in [`docs/showcase/top88.py`](docs/showcase/top88.py), a
-line-by-line NumPy port of the published `top88` code (density filter), gives the same design:
+beam on two supports. The same problem run in [`docs/showcase/mbb_reference.py`](docs/showcase/mbb_reference.py),
+our own NumPy reference solver written from the method (SIMP, density filter, optimality criteria; same
+licence as this repo), lands on the published `top88` results and gives the same design:
 
-| Grid | Plugin compliance | `top88` compliance | Difference |
+| Grid | Plugin compliance | Reference compliance | Difference |
 |---|---|---|---|
 | 60 x 20 (the paper's case, 200 iterations, native build) | 218.557 | 218.587 | 0.014 % (4 of 1200 cells differ) |
 | 240 x 80 (the picture, 100 iterations, inside SolidCraft) | 209.7133 | 209.7226 | 0.004 % |
 
 <p align="center">
-  <img src="docs/showcase/compare-reference-vs-plugin.png" alt="top88 reference density (top) and the plugin's body (bottom)" width="80%"><br>
-  <em>The <code>top88</code> reference density (top) and the plugin's body (bottom).</em>
+  <img src="docs/showcase/compare-reference-vs-plugin.png" alt="Reference density (top) and the plugin's body (bottom)" width="80%"><br>
+  <em>The reference density (top) and the plugin's body (bottom).</em>
 </p>
 
-Re-run the reference: `python3 docs/showcase/top88.py 240 80 0.5 3 4 100 out.txt` (needs numpy and scipy).
+Re-run the reference: `python3 docs/showcase/mbb_reference.py 240 80 0.5 3 4 100 out.txt` (needs numpy and scipy).
 
 ### The full beam
 
