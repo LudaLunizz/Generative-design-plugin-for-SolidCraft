@@ -1,0 +1,56 @@
+THIRD-PARTY NOTICES
+
+The WebAssembly plugin (generative-design-engine 0.19.0) is built from the 7 crates below.
+Each crate is used under the MIT licence, which it offers (alongside other licences where it has them).
+The copyright lines below belong to each crate. The MIT permission notice after the list applies to all
+of them, and the MIT licence asks that both be kept with every copy.
+
+The plugin's own code is MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE). The SolidCraft host and its
+runtime are not part of this package.
+
+This file is generated from Cargo.lock by tools/gen_notices.py (build.sh runs it). Do not edit it by hand.
+
+CRATES
+
+itoa 1.0.19 (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) David Tolnay (author in Cargo.toml; the crate's licence file has no copyright line)
+
+memchr 2.8.3 (Unlicense OR MIT, used under MIT)
+    Copyright (c) 2015 Andrew Gallant
+
+serde 1.0.229 (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) Erick Tryzelaar (author in Cargo.toml; the crate's licence file has no copyright line)
+    Copyright (c) David Tolnay (author in Cargo.toml; the crate's licence file has no copyright line)
+
+serde_core 1.0.229 (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) Erick Tryzelaar (author in Cargo.toml; the crate's licence file has no copyright line)
+    Copyright (c) David Tolnay (author in Cargo.toml; the crate's licence file has no copyright line)
+
+serde_json 1.0.157 (MIT OR Apache-2.0, used under MIT)
+    Copyright holder not stated by the crate; repository https://github.com/serde-rs/json
+
+wit-bindgen 0.57.1 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, used under MIT)
+    Copyright (c) Alex Crichton (author in Cargo.toml; the crate's licence file has no copyright line)
+
+zmij 1.0.23 (MIT, used under MIT)
+    Copyright (c) David Tolnay (author in Cargo.toml; the crate's licence file has no copyright line)
+
+MIT LICENSE (permission notice for every crate above)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
