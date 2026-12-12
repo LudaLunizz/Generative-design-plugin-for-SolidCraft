@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
-capability `commands@0.1`). Version 0.18.1: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.1`). Version 0.19.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, a coarse **3D block optimiser** that builds its result as a body of cubes, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are six command-line tools (3D stress check,
@@ -76,7 +76,7 @@ printed-part stress check, plate refine pass, 3D block optimiser, 3D bracket opt
 3. The entries are on the **Model** tab, in the **Plugins** group, behind three buttons:
    **Generative design**, **Check** and **Materials**.
 
-It needs SolidCraft 0.51.0 or newer (0.45.0 up to plugin 0.17) and is tested with **SolidCraft 0.59.0**
+It needs SolidCraft 0.51.0 or newer (0.45.0 up to plugin 0.17) and is tested with **SolidCraft 0.62.0**
 ([all tested versions](#tested-solidcraft-versions)). The plugin needs no command groups, folders,
 clock or network.
 
@@ -686,6 +686,7 @@ log folder. Needs `gnome-shell` (Linux, GNOME). Install the result as in
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
+| 0.19.0 | **0.62.0** | New `optimise-block` entry: coarse 3D topology optimisation of a box (one held side, one load), built as one solid body of stacked layers with the material assigned, plus the native `topo3d` tool that does the same outside SolidCraft and writes a script (#207). `tests/run-all.sh`: all 9 stages (cargo test, clippy, GPU solver, package, `plugin check`, end to end, buttons in the app); `plugin test` 20/20 (new case `optimise-block.json`). |
 | 0.18.1 | **0.59.0** | Dependency update only, no behaviour change: serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). `tests/run-all.sh`: all 9 stages (cargo test, clippy, GPU solver, package, `plugin check`, end to end, buttons in the app); `plugin test` 19/19. |
 | 0.18.0 | **0.57.0** | New `quick-design` entry: a wall bracket or a shelf from a weight, a material and a size (#198). Proper UI: own icon per entry, ribbon groups Generative design / Check / Materials, titled dialogs with fields in order under foldable sections, fields hidden or greyed where they do not apply, long runs as jobs with progress and Cancel; needs SolidCraft 0.51.0 (#199). `tests/run-all.sh`: all 8 stages; `plugin test` 19/19. |
 | 0.17.1 | **0.55.0** | Internal cleanup only, no behaviour change: `cargo deslopfy` 106 findings to 0 (#194), tests may unwrap/index through `clippy.toml`. `tests/run-all.sh`: all 8 stages; `plugin test` 17/17. |
