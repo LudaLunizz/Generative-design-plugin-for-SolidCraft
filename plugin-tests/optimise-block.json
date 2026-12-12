@@ -1,0 +1,1 @@
+{"entry":"optimise-block","description":"A small 3D cantilever block (12 cells long): one closed body of cube layers, the check solve converged.","params":{"cells":12,"iterations":30},"expect":{"reply":{"result":{"body":"Block design","summary":{"grid":[12,4,6],"check_converged":true}}},"model":{"body_count":1}}}

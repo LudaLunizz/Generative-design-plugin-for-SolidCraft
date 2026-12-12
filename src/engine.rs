@@ -114,6 +114,7 @@ pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<Strin
         "stress-check" => stress_check(host, &library, parse(params)?)?,
         "optimise-plate" => optimise_plate(host, &library, parse(params)?, PlateLimits::PLUGIN)?,
         "bar-bracket" => bar_bracket(host, &library, parse(params)?)?,
+        "optimise-block" => optimise_block(host, &library, parse(params)?)?,
         "quick-design" => quick_design(host, &library, parse(params)?)?,
         other => return Err(Failure::refuse("entry", Code::BadRequest, format!("unknown entry {:?}", truncate(other, 64)), "use an entry listed in plugin.json")),
     };
@@ -2551,6 +2552,182 @@ fn bar_bracket_pieces(d: &crate::truss::Design, plate_t: f64, pad: f64) -> Vec<P
 }
 
 // ---------------------------------------------------------------------------------------------
+// optimise-block: coarse 3D topology optimisation of a box, built as a body of cubes (edit)
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BlockParams {
+    pub width_mm: f64,
+    pub depth_mm: f64,
+    pub height_mm: f64,
+    pub material: String,
+    pub fixed_side: String,
+    /// "opposite" (middle of the face opposite the held one) or "point" (load_x/y/z_mm).
+    pub load_at: String,
+    pub load_x_mm: f64,
+    pub load_y_mm: f64,
+    pub load_z_mm: f64,
+    pub force_x_n: f64,
+    pub force_y_n: f64,
+    pub force_z_n: f64,
+    pub volume_share: f64,
+    pub cells: usize,
+    pub iterations: usize,
+    pub safety_factor: f64,
+    pub name: String,
+}
+
+impl Default for BlockParams {
+    fn default() -> Self {
+        Self {
+            width_mm: 120.0,
+            depth_mm: 40.0,
+            height_mm: 60.0,
+            material: "aluminium-6061-t6".into(),
+            fixed_side: "left".into(),
+            load_at: "opposite".into(),
+            load_x_mm: 120.0,
+            load_y_mm: 20.0,
+            load_z_mm: 30.0,
+            force_x_n: 0.0,
+            force_y_n: 0.0,
+            force_z_n: -500.0,
+            volume_share: 0.3,
+            cells: 24,
+            iterations: 60,
+            safety_factor: 2.0,
+            name: "Block design".into(),
+        }
+    }
+}
+
+/// Optimises a box with [`crate::topo3d`] and builds the cells it keeps: one sketch and extrude per run of
+/// equal layers, the library material, a stress check of the cells as built. One undo step.
+pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) -> Result<Value, Failure<H::Error>> {
+    use crate::topo3d::{SIDES, Spec, build_commands, check_solid, optimise, solid_cells};
+    const E: &str = "optimise-block";
+    let name = p.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(Failure::refuse("name", Code::BadText, "the body name is empty, too long or has control characters", "give the body name as 1 to 64 printable characters"));
+    }
+    let size = [number(E, "width_mm", p.width_mm)?, number(E, "depth_mm", p.depth_mm)?, number(E, "height_mm", p.height_mm)?];
+    let force = [number(E, "force_x_n", p.force_x_n)?, number(E, "force_y_n", p.force_y_n)?, number(E, "force_z_n", p.force_z_n)?];
+    if force.iter().all(|f| *f == 0.0) {
+        return Err(Failure::refuse("force_z_n", Code::Conflict, "all three forces are 0 N", "give a force along at least one axis"));
+    }
+    let share = number(E, "volume_share", p.volume_share)?;
+    let sf = number(E, "safety_factor", p.safety_factor)?;
+    let cells = integer(E, "cells", p.cells, None)?;
+    let iterations = integer(E, "iterations", p.iterations, None)?;
+    let side = choice(E, "fixed_side", &p.fixed_side)?;
+    let (_, axis, max) = SIDES.iter().find(|s| s.0 == side).copied().ok_or_else(|| Failure::Internal(format!("side {side} is in plugin.json but not known")))?;
+    // checked even when hidden (load_at opposite), as every declared field is
+    let given = [number(E, "load_x_mm", p.load_x_mm)?, number(E, "load_y_mm", p.load_y_mm)?, number(E, "load_z_mm", p.load_z_mm)?];
+    let load_point = match choice(E, "load_at", &p.load_at)? {
+        "point" => given,
+        // the middle of the face opposite the held one
+        _ => std::array::from_fn(|k| if k == axis { if max { 0.0 } else { size.get(k).copied().unwrap_or(0.0) } } else { 0.5 * size.get(k).copied().unwrap_or(0.0) }),
+    };
+    if load_point.iter().zip(&size).any(|(l, s)| *l > *s) {
+        return Err(Failure::refuse("load_x_mm", Code::Conflict, "the load point lies outside the box", "give a load point inside the box (0 to width, depth, height)"));
+    }
+    let material = library_material(library, &p.material)?;
+    let st = material.strengths();
+    let (Some(e_gpa), Some(density)) = (st.young_modulus_gpa, st.density_kg_m3) else {
+        return Err(Failure::Internal(format!("{} lacks density or elasticity", material.id)));
+    };
+    let strength = st.yield_mpa.or(st.tensile_mpa).ok_or_else(|| Failure::Internal(format!("{} has no strength", material.id)))?;
+    let spec = Spec { size, cells, fixed_side: side.to_string(), load_point, force, share, e_mpa: e_gpa * 1000.0, nu: st.poisson_ratio.unwrap_or(0.33), iterations };
+    let problem = spec.problem().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the box, the held face or the load point"))?;
+    if body_names(host)?.iter().any(|b| b == &name) {
+        return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
+    }
+    if host.cancelled() {
+        return Err(Failure::Cancelled);
+    }
+    let [nx, ny, nz] = problem.grid.n;
+    host.progress(0.02, &format!("Optimising {nx} x {ny} x {nz} cells"));
+    let mut stopped = false;
+    let outcome = optimise(&problem, |i, row| {
+        host.progress(0.02 + 0.8 * (i + 1) as f32 / iterations.max(1) as f32, &format!("Iteration {} of {iterations}, material share {:.2}", i + 1, row.volume));
+        stopped = host.cancelled();
+        !stopped
+    })
+    .map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "change the box, the held face or the load point"))?;
+    if stopped || outcome.cancelled {
+        return Err(Failure::Cancelled);
+    }
+    let (solid, added) = solid_cells(&problem, &outcome);
+    host.progress(0.84, "Checking the design as built");
+    let check = check_solid(&problem, &solid).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
+    let case = check.cases.first().ok_or_else(|| Failure::Internal("the check returned no result".into()))?;
+    let commands = build_commands(&problem.grid, &solid, &name).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
+    if host.cancelled() {
+        return Err(Failure::Cancelled);
+    }
+
+    // The edits, one transaction: material, the layers, assign.
+    let (created_material, material_name) = ensure_material(host, library, material)?;
+    let total = commands.len().max(1);
+    for (i, (command, args)) in commands.iter().enumerate() {
+        if host.cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        if *command == "solid.extrude" {
+            host.progress(0.86 + 0.12 * i as f32 / total as f32, "Building the layers");
+        }
+        host.run(command, args)?;
+    }
+    host.run("material.assign", &json!({ "bodies": [name], "material": material_name }))?;
+    let measured = host.run("inspect.measure", &json!({ "bodies": [name] }))?;
+    let volume = measured.get("bodies").and_then(Value::as_array).and_then(|b| b.first()).and_then(|b| b.get("volume_mm3")).and_then(Value::as_f64);
+    host.progress(1.0, "Done");
+
+    let built = solid.iter().filter(|s| **s).count();
+    let cell_volume = problem.grid.h.powi(3);
+    let found_sf = strength / case.max_vm_away.max(1e-12);
+    let mut warnings: Vec<String> = outcome.warnings.clone();
+    warnings.extend(check.warnings.iter().cloned());
+    if !outcome.settled {
+        warnings.push(format!("The design was still changing after {} iterations; more iterations may give a cleaner shape.", outcome.history.len()));
+    }
+    let grid_size = problem.grid.n.map(|n| n as f64 * problem.grid.h);
+    if grid_size.iter().zip(&size).any(|(g, s)| (g - s).abs() > 0.03 * s) {
+        warnings.push(format!("The box was rounded to whole cells: {:.1} x {:.1} x {:.1} mm.", grid_size[0], grid_size[1], grid_size[2]));
+    }
+    if added > 0 {
+        warnings.push(format!("{added} cells were added where pieces met only at an edge or a corner, so the body can be built."));
+    }
+    if !case.converged() {
+        warnings.push("The check solve did not fully converge: treat its stress and movement as rough.".into());
+    }
+    host.log(Level::Info, &format!("{name}: {built} of {} cells", problem.grid.cells()));
+    Ok(json!({
+        "body": name,
+        "material": material.name,
+        "material_created": created_material,
+        "verdict": if case.converged() && found_sf >= sf { format!("Holds: safety factor {:.1} (needed {sf}) away from the load and the support.", found_sf) } else { format!("Check it: safety factor {:.1} (needed {sf}) away from the load and the support.", found_sf) },
+        "warnings": warnings,
+        "summary": {
+            "grid": [nx, ny, nz], "cell_mm": round(problem.grid.h, 3),
+            "cells_built": built, "cells_added_for_edges": added,
+            "iterations": outcome.history.len(), "settled": outcome.settled,
+            "stiffness_gain": outcome.history.first().zip(outcome.history.last()).map(|(a, b)| round(a.compliance / b.compliance.max(1e-30), 2)),
+            "cells_volume_mm3": round(built as f64 * cell_volume, 0),
+            "body_volume_mm3": volume.map(|v| round(v, 0)),
+            "mass_g": volume.map(|v| round(v * density * 1e-6, 1)),
+            "peak_mpa_away": round(case.max_vm_away, 3), "peak_mpa": round(case.max_vm, 3),
+            "safety_factor_away": round(found_sf.min(1e6), 2),
+            "max_move_mm": round(case.max_disp, 5),
+            "check_converged": case.converged(),
+            "load_point_mm": load_point.map(|v| round(v, 3)),
+        },
+        "next": "A coarse first shape made of cubes: use it as a guide to model over, or run again with more cells. The check is a voxel solve of the cubes as built; peaks right at the load and the support depend on the grid and are left out of the safety factor. For finer grids than the plugin can run, the topo3d command-line tool writes the same build as a script.",
+        "method": "3D SIMP topology optimisation (cube cells, density filter, optimality criteria, a smoothed Heaviside step that sharpens during the run, multigrid solver); cells touching the load are kept solid; cells above 0.5 are material, only what joins the held face through shared faces is kept, and cells are added where pieces would meet only at an edge or a corner; each run of equal layers is drawn as a sketch and extruded. A design aid, not a certified analysis.",
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
 // quick-design: weight + material + size; picks every other value and runs bar-bracket or optimise-plate (edit)
 
 #[derive(Debug, Deserialize)]
@@ -2759,6 +2936,10 @@ mod tests {
                 }
                 "solid.extrude" => {
                     self.extrudes.push(args.clone());
+                    if args["operation"] == "join" {
+                        assert!(args["targets"].as_array().unwrap().iter().all(|t| self.bodies.iter().any(|b| b.0 == *t)), "join into a body that does not exist");
+                        return Ok(json!({ "created_bodies": [] }));
+                    }
                     let name = args["body_name"].as_str().unwrap().to_string();
                     self.bodies.push((name.clone(), 1000.0, "Default".to_string()));
                     Ok(json!({ "created_bodies": [name] }))
@@ -2775,6 +2956,27 @@ mod tests {
 
     fn run(host: &mut Fake, entry: &str, params: Value) -> Result<Value, Failure<String>> {
         execute(host, entry, &params.to_string()).map(|s| serde_json::from_str(&s).unwrap())
+    }
+
+    #[test]
+    fn optimise_block_builds_one_body_of_layers_with_the_material() {
+        let mut host = Fake::default();
+        let out = run(&mut host, "optimise-block", json!({"cells": 12, "iterations": 30})).unwrap();
+        assert_eq!(out["summary"]["grid"], json!([12, 4, 6]));
+        assert!(out["summary"]["stiffness_gain"].as_f64().unwrap() > 2.0, "{out}");
+        assert!(out["summary"]["check_converged"].as_bool().unwrap());
+        // one new body, every later layer joined into it, each sketch at its own height
+        let new: Vec<_> = host.extrudes.iter().filter(|e| e["operation"] == "new").collect();
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0]["body_name"], "Block design");
+        assert!(host.extrudes.len() > 1);
+        assert!(host.calls.contains(&"material.assign".to_string()));
+        // the same name again is refused before any edit
+        let mut again = Fake::with_bodies(&["Block design"]);
+        assert!(matches!(run(&mut again, "optimise-block", json!({"cells": 6, "iterations": 10})), Err(Failure::Input { .. })));
+        assert!(!again.calls.iter().any(|c| c.starts_with("sketch.") || c.starts_with("solid.")));
+        // a load point on the held face is refused
+        assert!(matches!(run(&mut Fake::default(), "optimise-block", json!({"load_at": "point", "load_x_mm": 0, "cells": 6})), Err(Failure::Input { .. })));
     }
 
     /// Every entry the manifest marks `read` runs to the end calling only commands that read.
@@ -2898,6 +3100,7 @@ mod tests {
         };
         let same = |entry: &str, from_schema: String, code: String| assert_eq!(from_schema, code, "{entry}: schema defaults differ from Default");
         same("bar-bracket", format!("{:?}", parse::<BarBracketParams, String>(&defaults("bar-bracket")).unwrap()), format!("{:?}", BarBracketParams::default()));
+        same("optimise-block", format!("{:?}", parse::<BlockParams, String>(&defaults("optimise-block")).unwrap()), format!("{:?}", BlockParams::default()));
         same("quick-design", format!("{:?}", parse::<QuickParams, String>(&defaults("quick-design")).unwrap()), format!("{:?}", QuickParams::default()));
         same("optimise-plate", format!("{:?}", parse::<PlateParams, String>(&defaults("optimise-plate")).unwrap()), format!("{:?}", PlateParams::default()));
         same("stress-check", format!("{:?}", parse::<StressParams, String>(&defaults("stress-check")).unwrap()), format!("{:?}", StressParams::default()));
@@ -3707,7 +3910,7 @@ mod tests {
             "filter_radius", "name", "unknown", "reach_mm", "plate_width_mm", "plate_height_mm", "plate_thickness_mm", "pad_mm", "holes", "hole_mm", "sink_mm",
             "force_down_n", "force_side_n", "knock", "min_diameter_mm", "print", "grid", "layers", "kind", "weight_kg", "size_mm",
         ];
-        let entries = ["materials", "apply-material", "material-report", "stress-check", "optimise-plate", "bar-bracket", "quick-design", "solver-benchmark", "no-such-entry"];
+        let entries = ["materials", "apply-material", "material-report", "stress-check", "optimise-plate", "bar-bracket", "optimise-block", "quick-design", "solver-benchmark", "no-such-entry"];
         let mut seed = 0x9E3779B97F4A7C15_u64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -3736,6 +3939,10 @@ mod tests {
                     obj.insert(k.to_string(), json!(cap));
                 }
             }
+            if entry == "optimise-block" {
+                obj.insert("cells".to_string(), json!(6));
+                obj.insert("iterations".to_string(), json!(10));
+            }
             if entry == "optimise-plate" {
                 obj.insert("cells".to_string(), json!(20));
                 obj.entry("iterations".to_string()).or_insert(json!(10));
@@ -3746,7 +3953,7 @@ mod tests {
             if let Err(Failure::Internal(m)) = &result {
                 panic!("case {case}: {entry} {params} gave an internal error: {m}");
             }
-            if result.is_err() && matches!(entry, "optimise-plate" | "bar-bracket" | "quick-design") && !matches!(result, Err(Failure::Host(_))) {
+            if result.is_err() && matches!(entry, "optimise-plate" | "bar-bracket" | "optimise-block" | "quick-design") && !matches!(result, Err(Failure::Host(_))) {
                 assert!(!host.calls.iter().any(|c| c.starts_with("sketch.") || c.starts_with("solid.")), "case {case}: {params} edited before failing");
             }
         }

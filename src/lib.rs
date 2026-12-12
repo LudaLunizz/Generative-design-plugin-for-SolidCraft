@@ -18,6 +18,7 @@ pub mod schema;
 pub mod stress2d;
 pub mod stress3d;
 pub mod topo2d;
+pub mod topo3d;
 pub mod truss;
 pub mod vcycle;
 
