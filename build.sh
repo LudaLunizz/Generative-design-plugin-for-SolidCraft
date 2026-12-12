@@ -26,7 +26,9 @@ if wasm-tools component wit "$stage/plugin.wasm" | grep -E '^\s*import ' | grep 
   echo "component imports something outside craft:plugin" >&2
   exit 1
 fi
-cp plugin.json README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+# the notices for the crates linked into plugin.wasm, from Cargo.lock (stops on a crate with no MIT option)
+python3 -I tools/gen_notices.py
+cp plugin.json README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt "$stage/"
 # button, menu and option icons that plugin.json names (SolidCraft 0.51+ draws them)
 cp -r icons "$stage/icons"
 # test cases for `solidcraft-cli plugin test` (SolidCraft 0.47+), one per entry or more

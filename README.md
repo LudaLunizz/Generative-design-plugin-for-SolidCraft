@@ -774,4 +774,6 @@ is GPL, so none of it is used here; this plugin stays MIT OR Apache-2.0.
 Dual-licensed, like SolidCraft itself: **MIT OR Apache-2.0**, at your option. See
 [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE). Copyright (c) 2026 LudaLunizz.
 The software is provided "as is", without warranty of any kind; see both licences.
+The third-party crates compiled into the plugin, with their copyright lines and the MIT notice, are in
+[`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt).
 See [SECURITY.md](SECURITY.md) to report a vulnerability and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.

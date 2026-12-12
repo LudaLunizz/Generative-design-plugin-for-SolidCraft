@@ -28,9 +28,9 @@ jobs:
           cargo install wasm-tools --locked --version 1.263.0
       - run: ./build.sh
       # build.sh regenerates plugin.json, src/schema.rs (the same field ranges for the engine) and the
-      # README header; a commit that changed a source without committing the result fails here
-      - name: plugin.json, src/schema.rs and the README header are up to date
-        run: git diff --exit-code plugin.json src/schema.rs README.md
+      # README header and THIRD-PARTY-NOTICES.txt; a commit that changed a source without committing the result fails here
+      - name: plugin.json, src/schema.rs, the README header and the notice file are up to date
+        run: git diff --exit-code plugin.json src/schema.rs README.md THIRD-PARTY-NOTICES.txt
 
   gpu:
     name: GPU feature builds and matches the CPU
