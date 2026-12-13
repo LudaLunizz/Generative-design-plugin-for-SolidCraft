@@ -225,6 +225,8 @@ manifest = {
                  "cells": {"type": "integer", "title": "Cells along the longest side", "default": 24, "minimum": 6, "maximum": 80,
                            "description": "Cube cells; a thin side gets smaller cells (at least 4 from the held face across, 2 the other ways). More cells give finer shapes and take much longer"},
                  "iterations": {"type": "integer", "title": "Design iterations", "default": 60, "minimum": 10, "maximum": 300},
+                 "outside": {"type": "boolean", "title": "Calculate outside SolidCraft", "default": False,
+                             "description": "Calculates nothing here: shows the topo3d command for these settings instead. A run too big for one plugin call does the same by itself"},
                  "build_plate": {"type": "string", "title": "Printed on", "default": "none", "oneOf": [
                      {"const": "none", "title": "None (no printing limit)"},
                      {"const": "bottom", "title": "Bottom face (prints upward along Z)"}, {"const": "top", "title": "Top face"},
