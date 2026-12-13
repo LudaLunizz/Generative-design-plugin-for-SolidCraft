@@ -2552,7 +2552,7 @@ fn bar_bracket_pieces(d: &crate::truss::Design, plate_t: f64, pad: f64) -> Vec<P
 }
 
 // ---------------------------------------------------------------------------------------------
-// optimise-block: coarse 3D topology optimisation of a box, built as a body of cubes (edit)
+// optimise-block: coarse 3D topology optimisation of a box, built as one body of smoothed layers (edit)
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -2639,7 +2639,8 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     let strength = st.yield_mpa.or(st.tensile_mpa).ok_or_else(|| Failure::Internal(format!("{} has no strength", material.id)))?;
     let spec = Spec { size, cells, fixed_side: side.to_string(), load_point, force, share, e_mpa: e_gpa * 1000.0, nu: st.poisson_ratio.unwrap_or(0.33), iterations };
     let problem = spec.problem().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the box, the held face or the load point"))?;
-    if body_names(host)?.iter().any(|b| b == &name) {
+    let before = body_names(host)?;
+    if before.iter().any(|b| b == &name) {
         return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
     }
     if host.cancelled() {
@@ -2661,7 +2662,7 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     host.progress(0.84, "Checking the design as built");
     let check = check_solid(&problem, &solid).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
     let case = check.cases.first().ok_or_else(|| Failure::Internal("the check returned no result".into()))?;
-    let commands = build_commands(&problem.grid, &solid, &name).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
+    let (commands, _) = build_commands(&problem.grid, &solid, &outcome.density, &name).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
     if host.cancelled() {
         return Err(Failure::Cancelled);
     }
@@ -2678,7 +2679,10 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
         }
         host.run(command, args)?;
     }
-    host.run("material.assign", &json!({ "bodies": [name], "material": material_name }))?;
+    // pieces that only meet at the held face (two feet that never join higher up) stay separate bodies
+    let extra: Vec<String> = body_names(host)?.into_iter().filter(|b| !before.contains(b) && *b != name).collect();
+    let built_bodies: Vec<&String> = std::iter::once(&name).chain(&extra).collect();
+    host.run("material.assign", &json!({ "bodies": built_bodies, "material": material_name }))?;
     let measured = host.run("inspect.measure", &json!({ "bodies": [name] }))?;
     let volume = measured.get("bodies").and_then(Value::as_array).and_then(|b| b.first()).and_then(|b| b.get("volume_mm3")).and_then(Value::as_f64);
     host.progress(1.0, "Done");
@@ -2701,6 +2705,9 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     if !case.converged() {
         warnings.push("The check solve did not fully converge: treat its stress and movement as rough.".into());
     }
+    if !extra.is_empty() {
+        warnings.push(format!("The design is {} separate pieces that meet only at the held face: {name} and {}. Mass and volume are for {name} alone.", extra.len() + 1, extra.join(", ")));
+    }
     host.log(Level::Info, &format!("{name}: {built} of {} cells", problem.grid.cells()));
     Ok(json!({
         "body": name,
@@ -2722,8 +2729,8 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
             "check_converged": case.converged(),
             "load_point_mm": load_point.map(|v| round(v, 3)),
         },
-        "next": "A coarse first shape made of cubes: use it as a guide to model over, or run again with more cells. The check is a voxel solve of the cubes as built; peaks right at the load and the support depend on the grid and are left out of the safety factor. For finer grids than the plugin can run, the topo3d command-line tool writes the same build as a script.",
-        "method": "3D SIMP topology optimisation (cube cells, density filter, optimality criteria, a smoothed Heaviside step that sharpens during the run, multigrid solver); cells touching the load are kept solid; cells above 0.5 are material, only what joins the held face through shared faces is kept, and cells are added where pieces would meet only at an edge or a corner; each run of equal layers is drawn as a sketch and extruded. A design aid, not a certified analysis.",
+        "next": "A coarse first shape: smooth around each layer, stepped one cell at a time in height. Use it as a guide to model over, or run again with more cells. The check is a voxel solve of the cells before smoothing; peaks right at the load and the support depend on the grid and are left out of the safety factor. For finer grids than the plugin can run, the topo3d command-line tool writes the same build as a script.",
+        "method": "3D SIMP topology optimisation (cube cells, density filter, optimality criteria, a smoothed Heaviside step that sharpens during the run, multigrid solver); cells touching the load are kept solid; cells above 0.5 are material, only what joins the held face through shared faces is kept, and cells are added where pieces would meet only at an edge or a corner; each run of equal layers is drawn as a sketch, its outline smoothed where the density crosses 0.5 (straight only along the box sides), and extruded. A design aid, not a certified analysis.",
     }))
 }
 
@@ -2937,7 +2944,10 @@ mod tests {
                 "solid.extrude" => {
                     self.extrudes.push(args.clone());
                     if args["operation"] == "join" {
-                        assert!(args["targets"].as_array().unwrap().iter().all(|t| self.bodies.iter().any(|b| b.0 == *t)), "join into a body that does not exist");
+                        match args["targets"].as_array() {
+                            Some(t) => assert!(t.iter().all(|t| self.bodies.iter().any(|b| b.0 == *t)), "join into a body that does not exist"),
+                            None => assert!(args["all_bodies_touched"] == true && !self.bodies.is_empty(), "a join needs targets or all_bodies_touched"),
+                        }
                         return Ok(json!({ "created_bodies": [] }));
                     }
                     let name = args["body_name"].as_str().unwrap().to_string();

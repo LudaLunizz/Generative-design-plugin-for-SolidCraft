@@ -198,7 +198,7 @@ manifest = {
                  "name": heading("Result", {"type": "string", "title": "Body name", "default": "Bar bracket"})})},
             {"name": "optimise-block", "effect": "edit", "job": True,
              "input_schema": form("Optimise block", "Finds the stiffest 3D shape inside a box, held on one face and loaded at one point, "
-                                  "and builds it as a new body of cubes (a coarse first look: model over it or refine it). "
+                                  "and builds it as a new body of smooth-sided layers (a coarse first look: model over it or refine it). "
                                   "Only the Box and Support and load sections are needed.", "optimise_block", {
                  "width_mm": heading("Box", {"type": "number", "title": "Width", "unit": "mm", "default": 120, "minimum": 1, "maximum": 10000,
                               "description": "Along X, from X = 0"}),

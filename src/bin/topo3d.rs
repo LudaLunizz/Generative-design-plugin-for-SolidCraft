@@ -5,18 +5,24 @@
 //!        [material=aluminium-6061-t6] [iterations=60] [name="Block design"] [out=DIR]
 //!
 //!   size      box in mm along x, y, z
-//!   cells     cells along the longest side (cube cells)
+//!   cells     cells along the longest side
 //!   fixed     held face: left, right (x), front, back (y), bottom, top (z)
 //!   load      load point in mm (default: the middle of the face opposite the held one)
 //!   force     N along x, y, z (default 0:0:-100)
 //!   out       writes script.json (run it with: solidcraft-cli run script.json --save design.sc,
-//!             or batch it into an open window), density.txt and report.json (default topo3d-out)
+//!             or batch it into an open window): the body as layers with smooth sides;
+//!             smooth-script.json + smooth.stl: the body smooth all round (a closed mesh made a
+//!             solid of flat facets; the script names the STL by its full path, so keep it there);
+//!             density.txt and report.json (default topo3d-out)
 
 use generative_design_engine::cli::Args;
 use generative_design_engine::library::Library;
 use generative_design_engine::topo3d::{SIDES, Spec, build_commands, check_solid, optimise, solid_cells};
 use serde_json::json;
 use std::time::Instant;
+
+/// Taubin passes on the smooth surface.
+const SMOOTH_PASSES: usize = 40;
 
 const KEYS: [&str; 10] = ["size", "cells", "fixed", "load", "force", "share", "material", "iterations", "name", "out"];
 
@@ -78,13 +84,22 @@ fn run() -> Result<(), String> {
     let check = check_solid(&p, &solid)?;
     let case = check.cases.first().ok_or("no check result")?;
     let cells = solid.iter().filter(|s| **s).count();
-    let volume = cells as f64 * p.grid.h.powi(3);
     let strength = st.yield_mpa.or(st.tensile_mpa);
-    let commands = build_commands(&p.grid, &solid, &name)?;
+    let (commands, volume) = build_commands(&p.grid, &solid, &outcome.density, &name)?;
     let script: Vec<_> = commands.iter().map(|(c, a)| json!({"command": c, "params": a})).collect();
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let write = |f: &str, s: String| std::fs::write(out_dir.join(f), s).map_err(|e| format!("{f}: {e}"));
     write("script.json", serde_json::to_string_pretty(&script).map_err(|e| e.to_string())?)?;
+    let mesh = generative_design_engine::mesh3d::smooth_surface(&p.grid, &solid, &outcome.density, (axis, max), SMOOTH_PASSES);
+    std::fs::write(out_dir.join("smooth.stl"), mesh.stl()).map_err(|e| format!("smooth.stl: {e}"))?;
+    // the smooth build: SolidCraft reads the mesh (its body is named after the file), names it, then makes it a solid (a rename after the convert does not hold)
+    let stl = std::fs::canonicalize(out_dir.join("smooth.stl")).map_err(|e| format!("smooth.stl: {e}"))?;
+    let smooth_script = json!([
+        {"command": "file.insert_mesh", "params": {"path": stl, "name": name}},
+        {"command": "body.rename", "params": {"body": "smooth", "name": name}},
+        {"command": "mesh.convert", "params": {"body": name}},
+    ]);
+    write("smooth-script.json", serde_json::to_string_pretty(&smooth_script).map_err(|e| e.to_string())?)?;
     write("density.txt", format!("{nx} {ny} {nz} {}\n{}\n", p.grid.h, outcome.density.iter().map(|d| format!("{d:.4}")).collect::<Vec<_>>().join(" ")))?;
     let report = json!({
         "grid": [nx, ny, nz], "cell_mm": p.grid.h, "iterations": outcome.history.len(), "settled": outcome.settled,
@@ -96,6 +111,7 @@ fn run() -> Result<(), String> {
                   "safety_factor_away": strength.map(|s| s / case.max_vm_away.max(1e-12))},
         "material": material.name, "warnings": outcome.warnings.iter().chain(&check.warnings).collect::<Vec<_>>(),
         "commands": script.len(),
+        "smooth": {"triangles": mesh.triangles.len(), "volume_mm3": mesh.volume(), "closed": mesh.is_closed()},
     });
     write("report.json", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?)?;
     println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
