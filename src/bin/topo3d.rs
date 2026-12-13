@@ -2,13 +2,15 @@
 //! and the same build steps as the plugin's optimise-block entry, written as a script SolidCraft runs.
 //!
 //! topo3d size=X:Y:Z [cells=24] [fixed=left] [load=X:Y:Z] [force=FX:FY:FZ] [share=0.3]
-//!        [material=aluminium-6061-t6] [iterations=60] [name="Block design"] [out=DIR]
+//!        [material=aluminium-6061-t6] [iterations=60] [plate=none] [name="Block design"] [out=DIR]
 //!
 //!   size      box in mm along x, y, z
 //!   cells     cells along the longest side
 //!   fixed     held face: left, right (x), front, back (y), bottom, top (z)
 //!   load      load point in mm (default: the middle of the face opposite the held one)
 //!   force     N along x, y, z (default 0:0:-100)
+//!   plate     face on the printer's build plate (left ... top): no wall leans more than 45 degrees
+//!             from the print direction and nothing floats; none (default) = no printing limit
 //!   out       writes script.json (run it with: solidcraft-cli run script.json --save design.sc,
 //!             or batch it into an open window): the body as layers with smooth sides;
 //!             smooth-script.json + smooth.stl: the body smooth all round (a closed mesh made a
@@ -17,14 +19,14 @@
 
 use generative_design_engine::cli::Args;
 use generative_design_engine::library::Library;
-use generative_design_engine::topo3d::{SIDES, Spec, build_commands, check_solid, optimise, solid_cells};
+use generative_design_engine::topo3d::{SIDES, Spec, build_commands, check_solid, optimise, solid_cells, unsupported};
 use serde_json::json;
 use std::time::Instant;
 
 /// Taubin passes on the smooth surface.
 const SMOOTH_PASSES: usize = 40;
 
-const KEYS: [&str; 10] = ["size", "cells", "fixed", "load", "force", "share", "material", "iterations", "name", "out"];
+const KEYS: [&str; 11] = ["size", "cells", "fixed", "load", "force", "share", "material", "iterations", "plate", "name", "out"];
 
 fn main() {
     if let Err(e) = run() {
@@ -69,6 +71,7 @@ fn run() -> Result<(), String> {
         e_mpa: e_gpa * 1000.0,
         nu: st.poisson_ratio.unwrap_or(0.33),
         iterations: args.count("iterations", 60)?,
+        build_plate: args.get("plate").cloned().unwrap_or_else(|| "none".into()),
     };
     let name = args.get("name").cloned().unwrap_or_else(|| "Block design".into());
     let out_dir = std::path::PathBuf::from(args.get("out").cloned().unwrap_or_else(|| "topo3d-out".into()));
@@ -111,6 +114,7 @@ fn run() -> Result<(), String> {
                   "safety_factor_away": strength.map(|s| s / case.max_vm_away.max(1e-12))},
         "material": material.name, "warnings": outcome.warnings.iter().chain(&check.warnings).collect::<Vec<_>>(),
         "commands": script.len(),
+        "overhang": unsupported(&p, &solid).map(|u| json!({"build_plate": spec.build_plate, "limit_deg": 45, "unsupported_cells": u})),
         "smooth": {"triangles": mesh.triangles.len(), "volume_mm3": mesh.volume(), "closed": mesh.is_closed()},
     });
     write("report.json", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?)?;

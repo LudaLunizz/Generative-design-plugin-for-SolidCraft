@@ -17,7 +17,7 @@
 //! general-constraint optimiser (MMA) the engine does not have, and they do not guarantee a
 //! self-supporting part; this one needs no extra constraint, works with the optimality-criteria
 //! update, and its sweep is a few operations per cell. Limits: 45 degrees only (changing it needs
-//! non-square cells), structured grids only.
+//! non-square cells), structured grids only. The same filter works on 3D boxes of cubic cells ([`Overhang::new_3d`]).
 
 /// The direction the part grows from its baseplate. The names are as drawn: `Up` puts the baseplate
 /// on the bottom edge of the plate and builds towards the top.
@@ -76,42 +76,78 @@ const P: i32 = 40;
 /// Smoothing of the smooth minimum.
 const EPS: f64 = 1e-4;
 
+/// Works on a box of cells `n = [nx, ny, nz]` indexed `(i * ny + j) * nz + k` (a plate is `nz = 1`), layers
+/// along one axis. In 3D a cell rests on the cross of five under it (straight below and its four face
+/// neighbours, Langelaar 2017), so no wall leans more than 45 degrees in any direction; on a plate the cross
+/// is the three cells of the 2D filter.
 pub struct Overhang {
-    nx: usize,
-    ny: usize,
-    build: Build,
+    n: [usize; 3],
+    /// Layers run along this axis...
+    axis: usize,
+    /// ...from its far end when true.
+    reverse: bool,
     kind: Vec<Kind>,
 }
 
 impl Overhang {
-    /// `kind` has one entry per cell (column-major `i * ny + j`); `None` build is refused by the callers.
+    /// A plate: `kind` has one entry per cell (column-major `i * ny + j`); `None` build is refused by the callers.
     pub fn new(nx: usize, ny: usize, build: Build, kind: Vec<Kind>) -> Self {
-        Self { nx, ny, build, kind }
+        let (axis, reverse) = match build {
+            Build::Up | Build::None => (1, false),
+            Build::Down => (1, true),
+            Build::Right => (0, false),
+            Build::Left => (0, true),
+        };
+        Self::new_3d([nx, ny, 1], axis, reverse, kind)
+    }
+
+    /// A box built in layers along `axis` (0, 1, 2), from its far end when `reverse`.
+    pub fn new_3d(n: [usize; 3], axis: usize, reverse: bool, kind: Vec<Kind>) -> Self {
+        Self { n, axis: axis.min(2), reverse, kind }
+    }
+
+    fn len(&self, k: usize) -> usize {
+        self.n.get(k).copied().unwrap_or(1)
+    }
+
+    /// The two axes across the layers, (outer, inner): a cell within a layer is `outer index * inner count + inner index`.
+    fn across(&self) -> (usize, usize) {
+        match self.axis {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        }
     }
 
     /// (layers, cells per layer).
     fn dims(&self) -> (usize, usize) {
-        if self.build.along_y() { (self.ny, self.nx) } else { (self.nx, self.ny) }
+        let (a, b) = self.across();
+        (self.len(self.axis), self.len(a) * self.len(b))
     }
 
     /// Flat index of cell `c` in layer `l`, layer 0 being the one on the baseplate.
     fn at(&self, l: usize, c: usize) -> usize {
-        match self.build {
-            Build::Up | Build::None => c * self.ny + l,
-            Build::Down => c * self.ny + (self.ny - 1 - l),
-            Build::Right => l * self.ny + c,
-            Build::Left => (self.nx - 1 - l) * self.ny + c,
+        let (a, b) = self.across();
+        let mut ijk = [0; 3];
+        for (k, v) in [(self.axis, if self.reverse { self.len(self.axis) - 1 - l } else { l }), (a, c / self.len(b)), (b, c % self.len(b))] {
+            if let Some(s) = ijk.get_mut(k) {
+                *s = v;
+            }
         }
+        let [i, j, k] = ijk;
+        (i * self.len(1) + j) * self.len(2) + k
     }
 
     fn kind_at(&self, e: usize) -> Kind {
         self.kind.get(e).copied().unwrap_or(Kind::Free)
     }
 
-    /// The three cells under (l, c): straight below and both neighbours that exist.
+    /// The cross under (l, c): straight below and the face neighbours of that cell that exist.
     fn below(&self, l: usize, c: usize) -> impl Iterator<Item = usize> + '_ {
-        let (_, per) = self.dims();
-        (c.saturating_sub(1)..=(c + 1).min(per.saturating_sub(1))).map(move |k| self.at(l - 1, k))
+        let (a, b) = self.across();
+        let (na, nb) = (self.len(a), self.len(b));
+        let (ia, ib) = (c / nb, c % nb);
+        [Some(c), (ia > 0).then(|| c - nb), (ia + 1 < na).then_some(c + nb), (ib > 0).then(|| c - 1), (ib + 1 < nb).then_some(c + 1)].into_iter().flatten().map(move |k| self.at(l - 1, k))
     }
 
     /// The smooth maximum of the printed densities under a cell.
@@ -123,7 +159,7 @@ impl Overhang {
     /// Printed density of every cell for the design density `rho` (the projected design, void and
     /// passive cells included), by one sweep from the baseplate up.
     pub fn forward(&self, rho: &[f64]) -> Vec<f64> {
-        let mut t = vec![0.0; self.nx * self.ny];
+        let mut t = vec![0.0; self.n.iter().product()];
         let (layers, per) = self.dims();
         for l in 0..layers {
             for c in 0..per {
@@ -148,7 +184,7 @@ impl Overhang {
     /// cell; the result is d(objective)/d(design density). `t` is `forward(rho)`.
     pub fn backward(&self, rho: &[f64], t: &[f64], g: &[f64]) -> Vec<f64> {
         let mut gt = g.to_vec();
-        let mut gx = vec![0.0; self.nx * self.ny];
+        let mut gx = vec![0.0; self.n.iter().product()];
         let (layers, per) = self.dims();
         for l in (0..layers).rev() {
             for c in 0..per {
@@ -327,6 +363,50 @@ mod tests {
                 assert!((fd - g[k]).abs() < 1e-5 * (1.0 + fd.abs()), "{build:?} cell {k}: fd {fd} adjoint {}", g[k]);
             }
         }
+    }
+
+    #[test]
+    fn the_3d_adjoint_matches_finite_differences_for_every_side() {
+        let n = [4, 5, 3];
+        let count = 60;
+        for (axis, reverse) in [(0, false), (0, true), (1, false), (1, true), (2, false), (2, true)] {
+            let mut kind = free(count);
+            kind[17] = Kind::Void;
+            kind[31] = Kind::Passive;
+            let mut seed = 99u64 + axis as u64;
+            let mut next = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((seed >> 33) as f64) / (1u64 << 31) as f64
+            };
+            let rho: Vec<f64> = (0..count).map(|_| 0.25 + 0.7 * next()).collect();
+            let w: Vec<f64> = (0..count).map(|_| -next() - 0.1).collect();
+            let am = Overhang::new_3d(n, axis, reverse, kind);
+            let f = |r: &[f64]| am.forward(r).iter().zip(&w).map(|(t, w)| t * w).sum::<f64>();
+            let g = am.backward(&rho, &am.forward(&rho), &w);
+            for k in 0..count {
+                let (mut a, mut b) = (rho.clone(), rho.clone());
+                a[k] += 1e-6;
+                b[k] -= 1e-6;
+                let fd = (f(&a) - f(&b)) / 2e-6;
+                assert!((fd - g[k]).abs() < 1e-5 * (1.0 + fd.abs()), "axis {axis} {reverse} cell {k}: fd {fd} adjoint {}", g[k]);
+            }
+        }
+    }
+
+    #[test]
+    fn in_3d_a_cell_rests_on_the_cross_under_it_not_on_a_diagonal() {
+        // 3 x 3 x 2, built up z. The bottom layer is only the corner cell (0, 0, 0).
+        let n = [3, 3, 2];
+        let idx = |i: usize, j: usize, k: usize| (i * 3 + j) * 2 + k;
+        let mut rho = vec![0.0; 18];
+        rho[idx(0, 0, 0)] = 1.0;
+        rho[idx(1, 0, 1)] = 1.0; // one step along x: 45 degrees, prints
+        rho[idx(1, 1, 1)] = 1.0; // one step along the diagonal: 55 degrees, does not
+        let t = Overhang::new_3d(n, 2, false, free(18)).forward(&rho);
+        assert!(t[idx(1, 0, 1)] > 0.95, "{}", t[idx(1, 0, 1)]);
+        assert!(t[idx(1, 1, 1)] < 0.05, "{}", t[idx(1, 1, 1)]);
+        // a plate built the same way still uses its three cells
+        assert_eq!(Overhang::new_3d([3, 2, 1], 1, false, free(6)).forward(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])[3], Overhang::new(3, 2, Build::Up, free(6)).forward(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])[3]);
     }
 
     #[test]

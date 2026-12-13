@@ -2573,6 +2573,8 @@ pub struct BlockParams {
     pub volume_share: f64,
     pub cells: usize,
     pub iterations: usize,
+    /// "none" or the face on the printer's build plate (a held-face name).
+    pub build_plate: String,
     pub safety_factor: f64,
     pub name: String,
 }
@@ -2595,6 +2597,7 @@ impl Default for BlockParams {
             volume_share: 0.3,
             cells: 24,
             iterations: 60,
+            build_plate: "none".into(),
             safety_factor: 2.0,
             name: "Block design".into(),
         }
@@ -2604,7 +2607,7 @@ impl Default for BlockParams {
 /// Optimises a box with [`crate::topo3d`] and builds the cells it keeps: one sketch and extrude per run of
 /// equal layers, the library material, a stress check of the cells as built. One undo step.
 pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) -> Result<Value, Failure<H::Error>> {
-    use crate::topo3d::{SIDES, Spec, build_commands, check_solid, optimise, solid_cells};
+    use crate::topo3d::{SIDES, Spec, build_commands, check_solid, optimise, solid_cells, unsupported};
     const E: &str = "optimise-block";
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
@@ -2637,7 +2640,8 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
         return Err(Failure::Internal(format!("{} lacks density or elasticity", material.id)));
     };
     let strength = st.yield_mpa.or(st.tensile_mpa).ok_or_else(|| Failure::Internal(format!("{} has no strength", material.id)))?;
-    let spec = Spec { size, cells, fixed_side: side.to_string(), load_point, force, share, e_mpa: e_gpa * 1000.0, nu: st.poisson_ratio.unwrap_or(0.33), iterations };
+    let plate = choice(E, "build_plate", &p.build_plate)?;
+    let spec = Spec { size, cells, fixed_side: side.to_string(), load_point, force, share, e_mpa: e_gpa * 1000.0, nu: st.poisson_ratio.unwrap_or(0.33), iterations, build_plate: plate.to_string() };
     let problem = spec.problem().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the box, the held face or the load point"))?;
     let before = body_names(host)?;
     if before.iter().any(|b| b == &name) {
@@ -2659,6 +2663,7 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
         return Err(Failure::Cancelled);
     }
     let (solid, added) = solid_cells(&problem, &outcome);
+    let loose = unsupported(&problem, &solid);
     host.progress(0.84, "Checking the design as built");
     let check = check_solid(&problem, &solid).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
     let case = check.cases.first().ok_or_else(|| Failure::Internal("the check returned no result".into()))?;
@@ -2705,6 +2710,9 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     if !case.converged() {
         warnings.push("The check solve did not fully converge: treat its stress and movement as rough.".into());
     }
+    if let Some(n) = loose.filter(|n| *n > 0) {
+        warnings.push(format!("{n} cells have nothing under them when printed on the {plate} face (often cells kept at the load, or added where pieces met at an edge); they need support."));
+    }
     if !extra.is_empty() {
         warnings.push(format!("The design is {} separate pieces that meet only at the held face: {name} and {}. Mass and volume are for {name} alone.", extra.len() + 1, extra.join(", ")));
     }
@@ -2729,8 +2737,9 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
             "check_converged": case.converged(),
             "load_point_mm": load_point.map(|v| round(v, 3)),
         },
+        "overhang": loose.map(|u| json!({"build_plate": plate, "limit_deg": 45, "unsupported_cells": u})),
         "next": "A coarse first shape: smooth around each layer, stepped one cell at a time in height. Use it as a guide to model over, or run again with more cells. The check is a voxel solve of the cells before smoothing; peaks right at the load and the support depend on the grid and are left out of the safety factor. For finer grids than the plugin can run, the topo3d command-line tool writes the same build as a script.",
-        "method": "3D SIMP topology optimisation (cube cells, density filter, optimality criteria, a smoothed Heaviside step that sharpens during the run, multigrid solver); cells touching the load are kept solid; cells above 0.5 are material, only what joins the held face through shared faces is kept, and cells are added where pieces would meet only at an edge or a corner; each run of equal layers is drawn as a sketch, its outline smoothed where the density crosses 0.5 (straight only along the box sides), and extruded. A design aid, not a certified analysis.",
+        "method": "3D SIMP topology optimisation (cube cells, density filter, optimality criteria, a smoothed Heaviside step that sharpens during the run, multigrid solver); cells touching the load are kept solid; with a build plate set, a layer filter limits overhangs to 45 degrees from the print direction (a cell can only be as dense as the densest of the five cells under it: straight below and its four side neighbours); cells above 0.5 are material, only what joins the held face through shared faces is kept, and cells are added where pieces would meet only at an edge or a corner; each run of equal layers is drawn as a sketch, its outline smoothed where the density crosses 0.5 (straight only along the box sides), and extruded. A design aid, not a certified analysis.",
     }))
 }
 
@@ -2975,6 +2984,10 @@ mod tests {
         assert_eq!(out["summary"]["grid"], json!([12, 4, 6]));
         assert!(out["summary"]["stiffness_gain"].as_f64().unwrap() > 2.0, "{out}");
         assert!(out["summary"]["check_converged"].as_bool().unwrap());
+        assert!(out["overhang"].is_null(), "no build plate, no report");
+        let printed = run(&mut Fake::default(), "optimise-block", json!({"cells": 12, "iterations": 30, "build_plate": "bottom", "name": "P"})).unwrap();
+        assert_eq!(printed["overhang"]["limit_deg"], 45);
+        assert_eq!(printed["overhang"]["unsupported_cells"], 0, "{}", printed["overhang"]);
         // one new body, every later layer joined into it, each sketch at its own height
         let new: Vec<_> = host.extrudes.iter().filter(|e| e["operation"] == "new").collect();
         assert_eq!(new.len(), 1);

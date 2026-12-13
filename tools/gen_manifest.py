@@ -223,6 +223,12 @@ manifest = {
                  "cells": {"type": "integer", "title": "Cells along the longest side", "default": 24, "minimum": 6, "maximum": 80,
                            "description": "Cube cells; a thin side gets smaller cells (at least 4 from the held face across, 2 the other ways). More cells give finer shapes and take much longer"},
                  "iterations": {"type": "integer", "title": "Design iterations", "default": 60, "minimum": 10, "maximum": 300},
+                 "build_plate": {"type": "string", "title": "Printed on", "default": "none", "oneOf": [
+                     {"const": "none", "title": "None (no printing limit)"},
+                     {"const": "bottom", "title": "Bottom face (prints upward along Z)"}, {"const": "top", "title": "Top face"},
+                     {"const": "left", "title": "Left face"}, {"const": "right", "title": "Right face"},
+                     {"const": "front", "title": "Front face"}, {"const": "back", "title": "Back face"}],
+                                 "description": "The face on the printer's build plate: no wall then leans more than 45 degrees from the print direction and nothing floats"},
                  "safety_factor": {"type": "number", "title": "Safety factor needed", "default": 2.0, "minimum": 1.0, "maximum": 10.0},
                  "name": {"type": "string", "title": "Body name", "default": "Block design"}})},
             {"name": "solver-benchmark", "effect": "read",

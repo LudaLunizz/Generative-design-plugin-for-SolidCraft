@@ -3,8 +3,10 @@
 //! made buildable (no cells meeting only at an edge or a corner) and drawn as one sketch + extrude per run
 //! of equal layers. The filtered densities are sharpened by a smoothed Heaviside step about 0.5 whose
 //! steepness doubles every `beta_every` iterations, so the coarse result is close to solid/void.
-//! A first version to refine: no overhang limit, no smoothing.
+//! With a build plate set, Langelaar's layer filter ([`crate::overhang`]) sits after the projection, so no
+//! wall leans more than 45 degrees from the print direction and nothing floats.
 
+use crate::overhang::Overhang;
 use crate::stress3d::{self, Case, Grid, P3, Region, Setup};
 use serde_json::{Value, json};
 
@@ -32,6 +34,8 @@ pub struct Problem {
     /// Sharpness of the projection at the end (1 = hardly any), doubled every `beta_every` iterations.
     pub beta_final: f64,
     pub beta_every: usize,
+    /// Print in layers along (axis, from its far end): the face on the build plate. None = no limit.
+    pub build: Option<(usize, bool)>,
 }
 
 /// Smoothed Heaviside about 0.5 (sharpness `beta`): value and slope (as topo2d's).
@@ -173,9 +177,19 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
     let filter = Filter::new(grid.n, p.rmin);
     let target = p.volfrac * free_count;
     // filtered, then projected densities (kept cells 1) and the projection's slope per cell
-    let physical = |x: &[f64], beta: f64| -> (Vec<f64>, Vec<f64>) {
+    let projected = |x: &[f64], beta: f64| -> (Vec<f64>, Vec<f64>) {
         filter.forward(x).iter().zip(&keep).map(|(v, k)| if *k { (1.0, 0.0) } else { project(*v, beta) }).unzip()
     };
+    // the kept cells go through the layer filter too: a load pad with nothing under it prints soft, so the
+    // optimiser builds its support (as passive cells they would print solid in mid-air)
+    let am = p.build.map(|(axis, reverse)| Overhang::new_3d(grid.n, axis, reverse, Vec::new()));
+    let printed = |proj: &[f64]| am.as_ref().map_or_else(|| proj.to_vec(), |a| a.forward(proj));
+    // d/d(design) from d/d(printed): back through the layer filter, the projection and the density filter
+    let chain = |proj: &[f64], phys: &[f64], slope: &[f64], g: &[f64]| -> Vec<f64> {
+        let g = am.as_ref().map_or_else(|| g.to_vec(), |a| a.backward(proj, phys, g));
+        filter.backward(&g.iter().zip(slope).map(|(a, s)| a * s).collect::<Vec<_>>())
+    };
+    let physical = |x: &[f64], beta: f64| -> Vec<f64> { printed(&projected(x, beta).0) };
     let free_volume = |phys: &[f64]| phys.iter().zip(&free).map(|(v, f)| v * f).sum::<f64>();
 
     let ke = stress3d::brick_stiffness_d(&stress3d::isotropic_d(p.e_mpa, p.nu));
@@ -190,7 +204,8 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
         if p.beta_every > 0 && it > 0 && it % p.beta_every == 0 && beta < p.beta_final {
             beta = (2.0 * beta).min(p.beta_final);
         }
-        let (phys, slope) = physical(&x, beta);
+        let (proj, slope) = projected(&x, beta);
+        let phys = printed(&proj);
         let rel: Vec<f64> = phys.iter().map(|v| EMIN + (1.0 - EMIN) * v.powf(p.penal)).collect();
         let setup = Setup {
             grid,
@@ -217,9 +232,9 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
             })
             .collect();
         let compliance: f64 = rel.iter().zip(&energy).map(|(r, e)| r * e).sum();
-        let dc_phys: Vec<f64> = phys.iter().zip(&energy).zip(&free).zip(&slope).map(|(((v, e), f), s)| -f * s * p.penal * (1.0 - EMIN) * v.powf(p.penal - 1.0) * e).collect();
-        let dc = filter.backward(&dc_phys);
-        let dv: Vec<f64> = filter.backward(&free.iter().zip(&slope).map(|(f, s)| f * s).collect::<Vec<_>>()).iter().map(|v| v.max(1e-12)).collect();
+        let dc_phys: Vec<f64> = phys.iter().zip(&energy).zip(&free).map(|((v, e), f)| -f * p.penal * (1.0 - EMIN) * v.powf(p.penal - 1.0) * e).collect();
+        let dc = chain(&proj, &phys, &slope, &dc_phys);
+        let dv: Vec<f64> = chain(&proj, &phys, &slope, &free).iter().map(|v| v.max(1e-12)).collect();
         // optimality criteria: bisection on the multiplier so the free volume meets the target
         let ratio: Vec<f64> = dc.iter().zip(&dv).map(|(g, v)| (-g).max(0.0) / v).collect();
         let (mut l1, mut l2) = (0.0, ratio.iter().fold(0.0f64, |m, r| m.max(*r)) * 1e4 + f64::MIN_POSITIVE);
@@ -231,12 +246,12 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
             }
             let mid = 0.5 * (l1 + l2);
             next = update(mid);
-            let v = free_volume(&physical(&next, beta).0);
+            let v = free_volume(&physical(&next, beta));
             if v > target { l1 = mid } else { l2 = mid }
         }
         let change = next.iter().zip(&x).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
         x = next;
-        let volume = free_volume(&physical(&x, beta).0) / free_count;
+        let volume = free_volume(&physical(&x, beta)) / free_count;
         let row = Iteration { compliance, volume, change, cg_iterations: result.cg_iterations, converged: result.converged() };
         let go_on = step(it, &row);
         history.push(row);
@@ -253,7 +268,7 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
     if unconverged > 0 {
         warnings.push(format!("{unconverged} of {} solves stopped before full convergence", history.len()));
     }
-    Ok(Outcome { density: physical(&x, beta).0, keep, history, settled, cancelled, warnings })
+    Ok(Outcome { density: physical(&x, beta), keep, history, settled, cancelled, warnings })
 }
 
 /// The cells to build: density above 0.5 or kept, only what is joined face to face to the supports,
@@ -261,7 +276,8 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
 /// cannot make). Returns the mask and the number of cells added.
 pub fn solid_cells(p: &Problem, out: &Outcome) -> (Vec<bool>, usize) {
     let grid = &p.grid;
-    let dense: Vec<bool> = out.density.iter().zip(&out.keep).map(|(d, k)| *k || *d > 0.5).collect();
+    // with a build plate the kept cells only count where the layer filter prints them (a load pad in mid-air would need support)
+    let dense: Vec<bool> = out.density.iter().zip(&out.keep).map(|(d, k)| (*k && p.build.is_none()) || *d > 0.5).collect();
     let fixed = touching(grid, &stress3d::nodes_in(&p.fixed, grid));
     // only what joins the held face through shared faces
     let mut solid = vec![false; dense.len()];
@@ -273,13 +289,36 @@ pub fn solid_cells(p: &Problem, out: &Outcome) -> (Vec<bool>, usize) {
         }
         stack.extend(neighbours(grid, c).filter(|n| dense.get(*n).copied().unwrap_or(false)));
     }
-    let added = close_edge_and_corner_contacts(grid, &mut solid);
+    let added = close_edge_and_corner_contacts(grid, &mut solid, p.build);
     (solid, added)
 }
 
+/// True when cell `c` sits on the build plate or on a solid cell of the cross under it (always, without a plate).
+fn supported(grid: &Grid, build: Option<(usize, bool)>, solid: &[bool], c: usize) -> bool {
+    let Some((axis, reverse)) = build else { return true };
+    let ijk = grid.cell_ijk(c);
+    let (at, len) = (ijk.get(axis).copied().unwrap_or(0), grid.n.get(axis).copied().unwrap_or(1));
+    let under = if reverse { (at + 1 < len).then_some(at + 1) } else { at.checked_sub(1) };
+    let Some(under) = under else { return true };
+    let mut base = ijk;
+    if let Some(slot) = base.get_mut(axis) {
+        *slot = under;
+    }
+    // straight under, then one step either way along each axis across the layers
+    let step = |k: usize, d: isize| -> Option<[usize; 3]> {
+        let mut q = base;
+        let v = q.get_mut(k)?;
+        *v = v.checked_add_signed(d).filter(|v| *v < grid.n.get(k).copied().unwrap_or(0))?;
+        Some(q)
+    };
+    let across = (0..3).filter(|k| *k != axis).flat_map(|k| [step(k, -1), step(k, 1)]);
+    std::iter::once(Some(base)).chain(across).flatten().any(|[i, j, k]| solid.get(grid.cell_index(i, j, k)).copied().unwrap_or(false))
+}
+
 /// In every 2 x 2 x 2 block, solid cells that touch only at an edge or the corner (two or more face-joined
-/// groups inside the block) get joined by filling an empty cell of the block. Only adds material.
-fn close_edge_and_corner_contacts(grid: &Grid, solid: &mut [bool]) -> usize {
+/// groups inside the block) get joined by filling an empty cell of the block, one that rests on solid
+/// material when printed from `build` if there is such a one. Only adds material.
+fn close_edge_and_corner_contacts(grid: &Grid, solid: &mut [bool], build: Option<(usize, bool)>) -> usize {
     let [nx, ny, nz] = grid.n;
     let mut added = 0;
     for _round in 0..64 {
@@ -288,7 +327,7 @@ fn close_edge_and_corner_contacts(grid: &Grid, solid: &mut [bool]) -> usize {
             for j in 0..ny.saturating_sub(1) {
                 for k in 0..nz.saturating_sub(1) {
                     let block: [usize; 8] = std::array::from_fn(|b| grid.cell_index(i + (b >> 2 & 1), j + (b >> 1 & 1), k + (b & 1)));
-                    while let Some(fill) = block_fill(&block, solid) {
+                    while let Some(fill) = block_fill(&block, solid, |c, s| supported(grid, build, s, c)) {
                         if let Some(s) = solid.get_mut(fill) {
                             *s = true;
                         }
@@ -306,8 +345,9 @@ fn close_edge_and_corner_contacts(grid: &Grid, solid: &mut [bool]) -> usize {
 }
 
 /// For one 2 x 2 x 2 block (cells in bit order ijk), the cell to fill when its solid cells form more
-/// than one face-joined group: one next to two groups if there is one, else one next to the first group.
-fn block_fill(block: &[usize; 8], solid: &[bool]) -> Option<usize> {
+/// than one face-joined group: one next to two groups if there is one, else one next to the first group;
+/// among those, one `ok` (cell, solid) accepts first.
+fn block_fill(block: &[usize; 8], solid: &[bool], ok: impl Fn(usize, &[bool]) -> bool) -> Option<usize> {
     let is = |b: usize| block.get(b).and_then(|c| solid.get(*c)).copied().unwrap_or(false);
     // face neighbours in the block differ in one bit
     let mut group = [usize::MAX; 8];
@@ -332,13 +372,18 @@ fn block_fill(block: &[usize; 8], solid: &[bool]) -> Option<usize> {
     }
     let near = |b: usize| -> Vec<usize> { [1usize, 2, 4].map(|bit| b ^ bit).into_iter().filter_map(|n| group.get(n).copied().filter(|g| *g != usize::MAX)).collect() };
     let empty: Vec<usize> = (0..8).filter(|b| !is(*b)).collect();
+    let joins_two = |b: &&usize| {
+        let g = near(**b);
+        g.iter().any(|a| g.iter().any(|c| c != a))
+    };
+    let next_to_first = |b: &&usize| near(**b).contains(&0);
+    let fine = |b: &&usize| block.get(**b).is_some_and(|c| ok(*c, solid));
     let pick = empty
         .iter()
-        .find(|b| {
-            let g = near(**b);
-            g.iter().any(|a| g.iter().any(|c| c != a))
-        })
-        .or_else(|| empty.iter().find(|b| near(**b).contains(&0)))?;
+        .find(|b| joins_two(b) && fine(b))
+        .or_else(|| empty.iter().find(|b| joins_two(b)))
+        .or_else(|| empty.iter().find(|b| next_to_first(b) && fine(b)))
+        .or_else(|| empty.iter().find(|b| next_to_first(b)))?;
     block.get(*pick).copied()
 }
 
@@ -438,6 +483,8 @@ pub struct Spec {
     pub e_mpa: f64,
     pub nu: f64,
     pub iterations: usize,
+    /// "none" or one of [`SIDES`]: the face that sits on the printer's build plate.
+    pub build_plate: String,
 }
 
 impl Spec {
@@ -446,6 +493,10 @@ impl Spec {
             return Err("every side of the box must be a positive size".into());
         }
         let (_, axis, max) = SIDES.iter().find(|s| s.0 == self.fixed_side).ok_or(format!("fixed side {:?}: use left, right, front, back, bottom or top", self.fixed_side))?;
+        let build = match self.build_plate.as_str() {
+            "none" => None,
+            plate => Some(SIDES.iter().find(|s| s.0 == plate).map(|s| (s.1, s.2)).ok_or(format!("build plate {plate:?}: use none, left, right, front, back, bottom or top"))?),
+        };
         let longest = self.size.iter().fold(0.0f64, |m, s| m.max(*s));
         // at least 4 cells from the held face to the opposite one (so a load there is clear of the support), 2 across the others
         let least = |k: usize| if k == *axis { 4.0 } else { 2.0 };
@@ -472,6 +523,7 @@ impl Spec {
             change_tol: 0.01,
             beta_final: 16.0,
             beta_every: (self.iterations / 6).max(1),
+            build,
         };
         p.check()?;
         if touching(&p.grid, &stress3d::nodes_in(&p.fixed, &p.grid)).iter().zip(&touching(&p.grid, &stress3d::nodes_in(&p.load, &p.grid))).any(|(a, b)| *a && *b) {
@@ -479,6 +531,12 @@ impl Spec {
         }
         Ok(p)
     }
+}
+
+/// Built cells with none of the cross of five under them built (they would need support when printed),
+/// for a problem with a build plate.
+pub fn unsupported(p: &Problem, solid: &[bool]) -> Option<usize> {
+    p.build.map(|(axis, reverse)| Overhang::new_3d(p.grid.n, axis, reverse, Vec::new()).unsupported(solid))
 }
 
 /// A stress solve of the built cells at full stiffness: the check of the design as drawn.
@@ -521,7 +579,24 @@ mod tests {
             change_tol: 0.01,
             beta_final: 16.0,
             beta_every: 10,
+            build: None,
         }
+    }
+
+    #[test]
+    fn a_build_plate_leaves_far_fewer_cells_needing_support() {
+        // the cantilever held on its left face, printed from the bottom: the free design hangs its lower chord
+        let mut p = cantilever([12, 4, 6]);
+        let free = optimise(&p, |_, _| true).unwrap_or_else(|e| unreachable!("{e}"));
+        p.build = Some((2, false));
+        let loose_free = unsupported(&p, &solid_cells(&p, &free).0).unwrap_or(0);
+        let out = optimise(&p, |_, _| true).unwrap_or_else(|e| unreachable!("{e}"));
+        let (solid, _) = solid_cells(&p, &out);
+        let loose = unsupported(&p, &solid).unwrap_or(usize::MAX);
+        assert!(loose == 0 && loose_free > 0, "unsupported cells: free {loose_free}, limited {loose}");
+        let vol = out.history.last().map_or(0.0, |r| r.volume);
+        assert!((vol - 0.3).abs() < 0.02, "volume {vol}");
+        assert!(solid.iter().enumerate().any(|(c, s)| *s && p.grid.cell_ijk(c)[0] == 11), "still reaches the load");
     }
 
     #[test]
@@ -555,9 +630,13 @@ mod tests {
                 *x = v;
             }
         }
-        let added = close_edge_and_corner_contacts(&grid, &mut s);
+        let mut printed = s.clone();
+        let added = close_edge_and_corner_contacts(&grid, &mut s, None);
         assert_eq!(added, 2, "a face path between opposite corners needs two cells");
         let block: [usize; 8] = std::array::from_fn(|b| b);
-        assert_eq!(block_fill(&block, &s), None);
+        assert_eq!(block_fill(&block, &s, |_, _| true), None);
+        // printed from the top, every cell of the path rests on something
+        close_edge_and_corner_contacts(&grid, &mut printed, Some((2, true)));
+        assert!((0..8).all(|c| !printed[c] || supported(&grid, Some((2, true)), &printed, c)), "{printed:?}");
     }
 }
