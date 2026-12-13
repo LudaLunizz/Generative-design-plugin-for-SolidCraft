@@ -2579,6 +2579,8 @@ pub struct BlockParams {
     pub build_plate: String,
     pub safety_factor: f64,
     pub name: String,
+    /// Do not calculate here: refuse with the `topo3d` command for these settings.
+    pub outside: bool,
 }
 
 impl Default for BlockParams {
@@ -2603,8 +2605,53 @@ impl Default for BlockParams {
             build_plate: "none".into(),
             safety_factor: 2.0,
             name: "Block design".into(),
+            outside: false,
         }
     }
+}
+
+/// Fuel one optimise-block call may use: the manifest's 1e11 less a tenth for the build.
+const MAX_BLOCK_FUEL: f64 = 0.9e11;
+
+/// Estimated fuel of an optimise-block run in SolidCraft. Measured 13 Dec on SolidCraft 0.62 (plugin.run's
+/// usage.fuel_consumed, per design iteration and load case): 288 cells 0.16e9, 640 cells 0.77e9, 972 cells
+/// 1.39e9, so 85 000 x cells^1.41 (fits 640 and 972, over at 288); a second load case 2.1 times one; the check
+/// and the build about 4 iterations' worth; the printing filter adds about 1 %, inside the tenth on each case.
+pub fn block_fuel(cells: usize, iterations: usize, cases: usize) -> f64 {
+    85_000.0 * (cells as f64).powf(1.41) * (iterations + 4) as f64 * 1.1 * cases as f64
+}
+
+/// One shell word: as it is when safe, else in single quotes.
+fn shell_word(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:,/+=".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// The `topo3d` command line that runs these settings outside SolidCraft, then how to build its script.
+fn topo3d_command(spec: &crate::topo3d::Spec, more: &str, material: &str, name: &str) -> String {
+    let three = |v: [f64; 3]| format!("{}:{}:{}", v[0], v[1], v[2]);
+    let (load, force) = spec.loads.first().copied().unwrap_or_default();
+    let mut words = vec![
+        "topo3d".to_string(),
+        format!("size={}", three(spec.size)),
+        format!("cells={}", spec.cells),
+        format!("iterations={}", spec.iterations),
+        format!("fixed={}", spec.fixed_side),
+        format!("load={}", three(load)),
+        format!("force={}", three(force)),
+        format!("share={}", spec.share),
+        format!("material={material}"),
+        format!("plate={}", spec.build_plate),
+    ];
+    if !more.trim().is_empty() {
+        words.push(shell_word(&format!("more={}", more.trim())));
+    }
+    words.push(shell_word(&format!("name={name}")));
+    words.push("out=block".into());
+    format!("{}, then solidcraft-cli run block/script.json --save block.sc and open block.sc (build topo3d once with cargo build --release in the plugin's repository)", words.join(" "))
 }
 
 /// Optimises a box with [`crate::topo3d`] and builds the cells it keeps: one sketch and extrude per run of
@@ -2657,6 +2704,21 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     let plate = choice(E, "build_plate", &p.build_plate)?;
     let spec = Spec { size, cells, fixed_side: side.to_string(), loads: loads.clone(), share, e_mpa: e_gpa * 1000.0, nu: st.poisson_ratio.unwrap_or(0.33), iterations, build_plate: plate.to_string() };
     let problem = spec.problem().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the box, the held face or the load point"))?;
+    // shortcut: an estimate, not SolidCraft's own count; read craft:host/limits fuel-left once the plugin needs SolidCraft 0.63+
+    let fuel = block_fuel(problem.grid.cells(), iterations, loads.len());
+    if p.outside || fuel > MAX_BLOCK_FUEL {
+        let command = topo3d_command(&spec, &p.more_loads, &p.material, &name);
+        return Err(if p.outside {
+            Failure::refuse("outside", Code::NoResult, "Calculate outside SolidCraft is ticked, so nothing was calculated here", format!("run {command}"))
+        } else {
+            Failure::refuse(
+                "cells",
+                Code::TooMuch,
+                format!("{} cells x {iterations} iterations x {} load case(s) needs about {:.0} billion fuel, more than the 100 billion one plugin call gets", problem.grid.cells(), loads.len(), fuel / 1e9),
+                format!("lower Cells or Design iterations, or calculate it outside SolidCraft: {command}"),
+            )
+        });
+    }
     let before = body_names(host)?;
     if before.iter().any(|b| b == &name) {
         return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
@@ -2995,6 +3057,21 @@ mod tests {
 
     fn run(host: &mut Fake, entry: &str, params: Value) -> Result<Value, Failure<String>> {
         execute(host, entry, &params.to_string()).map(|s| serde_json::from_str(&s).unwrap())
+    }
+
+    #[test]
+    fn optimise_block_fuel_estimate_matches_what_solidcraft_ran() {
+        // (cells, iterations, load cases, ran in SolidCraft 0.62 on 13 Dec)
+        for (cells, its, cases, ran) in [(640, 60, 1, true), (640, 40, 1, true), (640, 30, 2, true), (288, 300, 1, true), (2304, 60, 1, false), (2304, 30, 1, false), (1400, 40, 1, false), (490, 60, 3, false)] {
+            assert_eq!(block_fuel(cells, its, cases) <= MAX_BLOCK_FUEL, ran, "{cells} cells x {its} x {cases}");
+        }
+        // too much, or ticked: refused before any work, with the topo3d command for the same settings
+        let Err(Failure::Input { code, repair, .. }) = run(&mut Fake::default(), "optimise-block", json!({})) else { panic!("the defaults should be over the fuel") };
+        assert_eq!(code, Code::TooMuch);
+        assert!(repair.contains("topo3d size=120:40:60 cells=24 iterations=60 fixed=left load=120:20:30 force=0:0:-500 share=0.3 material=aluminium-6061-t6 plate=none 'name=Block design' out=block"), "{repair}");
+        let Err(Failure::Input { code, repair, .. }) = run(&mut Fake::default(), "optimise-block", json!({"cells": 12, "outside": true, "more_loads": "60:0:60:0:200:0", "name": "it's"})) else { panic!("outside should not calculate") };
+        assert_eq!(code, Code::NoResult);
+        assert!(repair.contains("cells=12") && repair.contains("more=60:0:60:0:200:0") && repair.contains("'name=it'\\''s'"), "{repair}");
     }
 
     #[test]
