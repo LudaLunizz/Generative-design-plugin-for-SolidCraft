@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
-capability `commands@0.1`). Version 0.20.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.1`). Version 0.21.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are six command-line tools (3D stress check,
@@ -699,6 +699,7 @@ log folder. Needs `gnome-shell` (Linux, GNOME). Install the result as in
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
+| 0.21.0 | **0.62.0** | Optimise block checks the fuel first: a run that will not fit in SolidCraft's 1e11 plugin fuel (the defaults) stops at once with the `topo3d` command for the same settings; new tick box **Calculate outside SolidCraft** (#234). README: demo GIFs at the top, screen mount from design to print (#233, #236, #237). `tests/run-all.sh`: all 9 stages. |
 | 0.20.0 | **0.62.0** | Optimise block, round two: smooth layer outlines and `topo3d` smooth all round (#222, #223); **Printed on**, a 45 degree overhang limit for printing without support (#225); **More loads**, up to 3 more load cases, the worst one checked (#227). `tests/run-all.sh`: all 9 stages; `plugin test` 20/20. |
 | 0.19.1 | **0.62.0** | Licence housekeeping, the plugin itself is unchanged: `docs/showcase/top88.py` replaced by our own reference solver `mbb_reference.py` (#213), `THIRD-PARTY-NOTICES.txt` for the crates and Rust standard library parts in `plugin.wasm` (#211, #218) and a plain `LICENSE` file (#215), both now in the zip. `tests/run-all.sh`: all 9 stages. |
 | 0.19.0 | **0.62.0** | New `optimise-block` entry: coarse 3D topology optimisation of a box (one held side, one load), built as one solid body of stacked layers with the material assigned, plus the native `topo3d` tool that does the same outside SolidCraft and writes a script (#207). `tests/run-all.sh`: all 9 stages (cargo test, clippy, GPU solver, package, `plugin check`, end to end, buttons in the app); `plugin test` 20/20 (new case `optimise-block.json`). |

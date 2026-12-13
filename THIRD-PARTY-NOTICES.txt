@@ -1,6 +1,6 @@
 THIRD-PARTY NOTICES
 
-The WebAssembly plugin (generative-design-engine 0.20.0) is built from the 7 crates below.
+The WebAssembly plugin (generative-design-engine 0.21.0) is built from the 7 crates below.
 Each crate is used under the MIT licence, which it offers (alongside other licences where it has them).
 The copyright lines below belong to each crate. The MIT permission notice after the list applies to all
 of them, and the MIT licence asks that both be kept with every copy.
