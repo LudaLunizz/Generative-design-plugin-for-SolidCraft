@@ -107,6 +107,7 @@ pub const FIELDS: &[Field] = &[
     Field { entry: "optimise-block", name: "volume_share", kind: Kind::Number { min: 0.05, max: 0.9 } },
     Field { entry: "optimise-block", name: "cells", kind: Kind::Integer { min: 6, max: 80 } },
     Field { entry: "optimise-block", name: "iterations", kind: Kind::Integer { min: 10, max: 300 } },
+    Field { entry: "optimise-block", name: "build_plate", kind: Kind::Choice(&["none", "bottom", "top", "left", "right", "front", "back"]) },
     Field { entry: "optimise-block", name: "safety_factor", kind: Kind::Number { min: 1.0, max: 10.0 } },
     Field { entry: "optimise-block", name: "name", kind: Kind::Text },
     Field { entry: "solver-benchmark", name: "load", kind: Kind::Choice(&["cantilever", "mbb"]) },
