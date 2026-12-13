@@ -58,6 +58,7 @@ printed-part stress check, plate refine pass, 3D block optimiser, 3D bracket opt
 - [Entries](#entries)
 - [Showcase: the MBB beam](#showcase-the-mbb-beam)
 - [More results](#more-results)
+- [From design to print: a screen mount](#from-design-to-print-a-screen-mount)
 - [Run gallery: the wall bracket](#run-gallery-the-wall-bracket)
 - [How the entries work](#how-the-entries-work)
 - [Material library](#material-library-materialslibraryjson)
@@ -231,6 +232,17 @@ give the held edges, the loads, the areas that must stay solid and the holes.
 | `optimise-plate` | after `plate_refine` |
 |---|---|
 | ![Plate from optimise-plate](docs/showcase/refine-before.png) | ![The same plate after the refine pass](docs/showcase/refine-settled.png) |
+
+## From design to print: a screen mount
+
+A wall mount for a screen, designed in SolidCraft, its foot stress-checked with the
+[`stress3d`](#command-line-tools-outside-solidcraft) tool (PETG: 15 N of screen weight and a
+20 N poke at the screen edge; the hottest spot is 1.64 MPa against PETG's long-term limit of
+about 10 MPa), then printed and hung on the wall.
+
+<p align="center">
+  <img src="docs/showcase/screenmount.gif" width="80%" alt="Screen mount: the design in SolidCraft, the stress heat map of the foot, the wall plate on the printer bed, the printed foot, the screen on the foot and the mount on the wall">
+</p>
 
 ## Run gallery: the wall bracket
 
