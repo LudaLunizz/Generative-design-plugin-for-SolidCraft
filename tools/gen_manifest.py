@@ -197,7 +197,7 @@ manifest = {
                      {"const": "fsd", "title": "Fully stressed design (each bar to its own force)"}]},
                  "name": heading("Result", {"type": "string", "title": "Body name", "default": "Bar bracket"})})},
             {"name": "optimise-block", "effect": "edit", "job": True,
-             "input_schema": form("Optimise block", "Finds the stiffest 3D shape inside a box, held on one face and loaded at one point, "
+             "input_schema": form("Optimise block", "Finds the stiffest 3D shape inside a box, held on one face and loaded at one or more points, "
                                   "and builds it as a new body of smooth-sided layers (a coarse first look: model over it or refine it). "
                                   "Only the Box and Support and load sections are needed.", "optimise_block", {
                  "width_mm": heading("Box", {"type": "number", "title": "Width", "unit": "mm", "default": 120, "minimum": 1, "maximum": 10000,
@@ -218,6 +218,8 @@ manifest = {
                  "force_y_n": {"type": "number", "title": "Force Y", "unit": "N", "default": 0, "minimum": -1000000000, "maximum": 1000000000},
                  "force_z_n": {"type": "number", "title": "Force Z", "unit": "N", "default": -500, "minimum": -1000000000, "maximum": 1000000000,
                                "description": "The force is spread over the nodes within about one cell of the load point"},
+                 "more_loads": {"type": "string", "title": "More loads", "default": "", "maxLength": 400,
+                                "description": "Up to 3 more loads, each its own load case (the design holds each one on its own): X:Y:Z:FX:FY:FZ in mm and N, split by ; e.g. 60:0:60:0:200:0"},
                  "volume_share": heading("Design", {"type": "number", "title": "Material share", "default": 0.3, "minimum": 0.05, "maximum": 0.9,
                                   "description": "Share of the box to keep"}),
                  "cells": {"type": "integer", "title": "Cells along the longest side", "default": 24, "minimum": 6, "maximum": 80,
