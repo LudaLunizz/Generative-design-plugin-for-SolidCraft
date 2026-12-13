@@ -2,13 +2,15 @@
 //! and the same build steps as the plugin's optimise-block entry, written as a script SolidCraft runs.
 //!
 //! topo3d size=X:Y:Z [cells=24] [fixed=left] [load=X:Y:Z] [force=FX:FY:FZ] [share=0.3]
-//!        [material=aluminium-6061-t6] [iterations=60] [plate=none] [name="Block design"] [out=DIR]
+//!        [more="X:Y:Z:FX:FY:FZ;..."] [material=aluminium-6061-t6] [iterations=60] [plate=none]
+//!        [name="Block design"] [out=DIR]
 //!
 //!   size      box in mm along x, y, z
 //!   cells     cells along the longest side
 //!   fixed     held face: left, right (x), front, back (y), bottom, top (z)
 //!   load      load point in mm (default: the middle of the face opposite the held one)
 //!   force     N along x, y, z (default 0:0:-100)
+//!   more      up to 3 more loads, each its own load case: point mm and force N, loads split by ';'
 //!   plate     face on the printer's build plate (left ... top): no wall leans more than 45 degrees
 //!             from the print direction and nothing floats; none (default) = no printing limit
 //!   out       writes script.json (run it with: solidcraft-cli run script.json --save design.sc,
@@ -19,14 +21,14 @@
 
 use generative_design_engine::cli::Args;
 use generative_design_engine::library::Library;
-use generative_design_engine::topo3d::{SIDES, Spec, build_commands, check_solid, optimise, solid_cells, unsupported};
+use generative_design_engine::topo3d::{SIDES, Spec, build_commands, check_solid, more_loads, optimise, solid_cells, unsupported};
 use serde_json::json;
 use std::time::Instant;
 
 /// Taubin passes on the smooth surface.
 const SMOOTH_PASSES: usize = 40;
 
-const KEYS: [&str; 11] = ["size", "cells", "fixed", "load", "force", "share", "material", "iterations", "plate", "name", "out"];
+const KEYS: [&str; 12] = ["size", "cells", "fixed", "load", "force", "more", "share", "material", "iterations", "plate", "name", "out"];
 
 fn main() {
     if let Err(e) = run() {
@@ -65,8 +67,9 @@ fn run() -> Result<(), String> {
         size,
         cells: args.count("cells", 24)?,
         fixed_side: fixed,
-        load_point: three(&args, "load")?.unwrap_or(opposite),
-        force: three(&args, "force")?.unwrap_or([0.0, 0.0, -100.0]),
+        loads: std::iter::once(Ok((three(&args, "load")?.unwrap_or(opposite), three(&args, "force")?.unwrap_or([0.0, 0.0, -100.0]))))
+            .chain(more_loads(args.get("more").map_or("", |s| s.as_str())).map_err(|e| format!("more={e}"))?.into_iter().map(Ok))
+            .collect::<Result<_, String>>()?,
         share: args.num("share", 0.3)?,
         e_mpa: e_gpa * 1000.0,
         nu: st.poisson_ratio.unwrap_or(0.33),
@@ -84,8 +87,10 @@ fn run() -> Result<(), String> {
         true
     })?;
     let (solid, added) = solid_cells(&p, &outcome);
-    let check = check_solid(&p, &solid)?;
-    let case = check.cases.first().ok_or("no check result")?;
+    let checks = check_solid(&p, &solid)?;
+    let cases: Vec<_> = checks.iter().filter_map(|a| a.cases.first()).collect();
+    // the worst load case
+    let case = cases.iter().copied().max_by(|a, b| a.max_vm_away.total_cmp(&b.max_vm_away)).ok_or("no check result")?;
     let cells = solid.iter().filter(|s| **s).count();
     let strength = st.yield_mpa.or(st.tensile_mpa);
     let (commands, volume) = build_commands(&p.grid, &solid, &outcome.density, &name)?;
@@ -111,8 +116,8 @@ fn run() -> Result<(), String> {
         "cells_built": cells, "cells_added_for_edges": added, "volume_mm3": volume,
         "mass_g": st.density_kg_m3.map(|d| volume * d * 1e-6),
         "check": {"peak_mpa_away": case.max_vm_away, "peak_mpa": case.max_vm, "max_move_mm": case.max_disp, "converged": case.converged(),
-                  "safety_factor_away": strength.map(|s| s / case.max_vm_away.max(1e-12))},
-        "material": material.name, "warnings": outcome.warnings.iter().chain(&check.warnings).collect::<Vec<_>>(),
+                  "safety_factor_away": strength.map(|s| s / case.max_vm_away.max(1e-12)), "load_cases": cases.len()},
+        "material": material.name, "warnings": outcome.warnings.iter().chain(checks.iter().flat_map(|c| &c.warnings)).collect::<Vec<_>>(),
         "commands": script.len(),
         "overhang": unsupported(&p, &solid).map(|u| json!({"build_plate": spec.build_plate, "limit_deg": 45, "unsupported_cells": u})),
         "smooth": {"triangles": mesh.triangles.len(), "volume_mm3": mesh.volume(), "closed": mesh.is_closed()},

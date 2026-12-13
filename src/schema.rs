@@ -104,6 +104,7 @@ pub const FIELDS: &[Field] = &[
     Field { entry: "optimise-block", name: "force_x_n", kind: Kind::Number { min: -1000000000.0, max: 1000000000.0 } },
     Field { entry: "optimise-block", name: "force_y_n", kind: Kind::Number { min: -1000000000.0, max: 1000000000.0 } },
     Field { entry: "optimise-block", name: "force_z_n", kind: Kind::Number { min: -1000000000.0, max: 1000000000.0 } },
+    Field { entry: "optimise-block", name: "more_loads", kind: Kind::Text },
     Field { entry: "optimise-block", name: "volume_share", kind: Kind::Number { min: 0.05, max: 0.9 } },
     Field { entry: "optimise-block", name: "cells", kind: Kind::Integer { min: 6, max: 80 } },
     Field { entry: "optimise-block", name: "iterations", kind: Kind::Integer { min: 10, max: 300 } },

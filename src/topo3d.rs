@@ -1,7 +1,8 @@
 //! Coarse 3D topology optimisation of a box of cubic cells: SIMP with a density filter and optimality
 //! criteria, every analysis on the [`crate::stress3d`] solver (multigrid). The result is a blocky solid,
 //! made buildable (no cells meeting only at an edge or a corner) and drawn as one sketch + extrude per run
-//! of equal layers. The filtered densities are sharpened by a smoothed Heaviside step about 0.5 whose
+//! of equal layers. Several loads are separate load cases: one solve each, the compliances summed.
+//! The filtered densities are sharpened by a smoothed Heaviside step about 0.5 whose
 //! steepness doubles every `beta_every` iterations, so the coarse result is close to solid/void.
 //! With a build plate set, Langelaar's layer filter ([`crate::overhang`]) sits after the projection, so no
 //! wall leans more than 45 degrees from the print direction and nothing floats.
@@ -14,6 +15,8 @@ const EMIN: f64 = 1e-9;
 /// Largest grid [`Spec::problem`] makes.
 pub const MAX_CELLS: usize = 200_000;
 const MOVE: f64 = 0.2;
+/// Most load cases a problem may have (each one more solve per iteration).
+pub const MAX_LOADS: usize = 4;
 
 pub struct Problem {
     /// The design space: the whole grid, origin at the box's lower corner.
@@ -26,8 +29,9 @@ pub struct Problem {
     pub e_mpa: f64,
     pub nu: f64,
     pub fixed: Region,
-    pub load: Region,
-    pub force: P3,
+    /// Load cases, each acting on its own: where (a region) and the force spread over it. The design
+    /// is the stiffest for the sum of their compliances.
+    pub loads: Vec<(Region, P3)>,
     pub max_iterations: usize,
     /// Stop when no cell's density moves more than this in one iteration (at the final sharpness).
     pub change_tol: f64,
@@ -58,7 +62,7 @@ pub struct Iteration {
 pub struct Outcome {
     /// Filtered (physical) density per cell, in `Grid::cell_index` order.
     pub density: Vec<f64>,
-    /// Cells held solid: those touching the load (the load must sit on material).
+    /// Cells held solid: those touching a load (a load must sit on material).
     pub keep: Vec<bool>,
     pub history: Vec<Iteration>,
     /// The density change fell under `change_tol`.
@@ -78,8 +82,11 @@ impl Problem {
         if !(self.rmin >= 1.0 && self.rmin.is_finite() && self.penal >= 1.0 && self.penal.is_finite()) {
             return Err("the filter radius and the penalty must be at least 1".into());
         }
-        if self.force.iter().all(|f| *f == 0.0) || self.force.iter().any(|f| !f.is_finite()) {
-            return Err("the force must be finite and not zero".into());
+        if self.loads.is_empty() || self.loads.len() > MAX_LOADS {
+            return Err(format!("give 1 to {MAX_LOADS} loads"));
+        }
+        if self.loads.iter().any(|(_, f)| f.iter().all(|f| *f == 0.0) || f.iter().any(|f| !f.is_finite())) {
+            return Err("every force must be finite and not zero".into());
         }
         Ok(())
     }
@@ -161,13 +168,14 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
     p.check()?;
     let grid = &p.grid;
     let cells = grid.cells();
-    let keep = touching(grid, &stress3d::nodes_in(&p.load, grid));
+    let pads: Vec<Vec<bool>> = p.loads.iter().map(|(r, _)| touching(grid, &stress3d::nodes_in(r, grid))).collect();
     if !touching(grid, &stress3d::nodes_in(&p.fixed, grid)).contains(&true) {
         return Err("the support touches no cell".into());
     }
-    if !keep.contains(&true) {
-        return Err("the load point touches no cell".into());
+    if pads.iter().any(|pad| !pad.contains(&true)) {
+        return Err("a load point touches no cell".into());
     }
+    let keep: Vec<bool> = (0..cells).map(|c| pads.iter().any(|pad| pad.get(c).copied().unwrap_or(false))).collect();
     let free: Vec<f64> = keep.iter().map(|k| if *k { 0.0 } else { 1.0 }).collect();
     let mut beta = 1.0f64;
     let free_count = free.iter().sum::<f64>();
@@ -194,7 +202,6 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
 
     let ke = stress3d::brick_stiffness_d(&stress3d::isotropic_d(p.e_mpa, p.nu));
     let solid = vec![true; cells];
-    let case = [Case { name: "load".into(), force: p.force, moment: [0.0; 3] }];
     // the kept cells stay 1 in the design too, or the filter would thin their neighbours
     let mut x: Vec<f64> = keep.iter().map(|k| if *k { 1.0 } else { p.volfrac }).collect();
     let mut history = Vec::new();
@@ -207,30 +214,35 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
         let (proj, slope) = projected(&x, beta);
         let phys = printed(&proj);
         let rel: Vec<f64> = phys.iter().map(|v| EMIN + (1.0 - EMIN) * v.powf(p.penal)).collect();
-        let setup = Setup {
-            grid,
-            solid: &solid,
-            e_mpa: p.e_mpa,
-            nu: p.nu,
-            fixed: &p.fixed,
-            load: &p.load,
-            cg_tol: 1e-6,
-            cg_max: 3000,
-            exclude_layers: 0,
-            cell_scale: Some(&rel),
-            multigrid: true,
-            contact: None,
-        };
-        let analysis = stress3d::analyse(&setup, &case, |_| {})?;
-        let result = analysis.cases.first().ok_or("the solver returned no result")?;
-        // element strain energy at full stiffness, h u_e' Ke u_e (the solver scales Ke by h)
-        let energy: Vec<f64> = (0..cells)
-            .map(|c| {
+        // one solve per load case; the strain energies add up (the sum of the compliances)
+        let mut energy = vec![0.0; cells];
+        let (mut cg_iterations, mut converged) = (0, true);
+        for (region, force) in &p.loads {
+            let setup = Setup {
+                grid,
+                solid: &solid,
+                e_mpa: p.e_mpa,
+                nu: p.nu,
+                fixed: &p.fixed,
+                load: region,
+                cg_tol: 1e-6,
+                cg_max: 3000,
+                exclude_layers: 0,
+                cell_scale: Some(&rel),
+                multigrid: true,
+                contact: None,
+            };
+            let analysis = stress3d::analyse(&setup, &[Case { name: "load".into(), force: *force, moment: [0.0; 3] }], |_| {})?;
+            let result = analysis.cases.first().ok_or("the solver returned no result")?;
+            cg_iterations += result.cg_iterations;
+            converged &= result.converged();
+            // element strain energy at full stiffness, h u_e' Ke u_e (the solver scales Ke by h)
+            for (c, e) in energy.iter_mut().enumerate() {
                 let nodes = grid.cell_nodes(c);
                 let ue: [f64; 24] = std::array::from_fn(|i| result.u.get(3 * nodes.get(i / 3).copied().unwrap_or(0) + i % 3).copied().unwrap_or(0.0));
-                grid.h * ke.iter().zip(&ue).map(|(row, a)| a * row.iter().zip(&ue).map(|(k, b)| k * b).sum::<f64>()).sum::<f64>()
-            })
-            .collect();
+                *e += grid.h * ke.iter().zip(&ue).map(|(row, a)| a * row.iter().zip(&ue).map(|(k, b)| k * b).sum::<f64>()).sum::<f64>();
+            }
+        }
         let compliance: f64 = rel.iter().zip(&energy).map(|(r, e)| r * e).sum();
         let dc_phys: Vec<f64> = phys.iter().zip(&energy).zip(&free).map(|((v, e), f)| -f * p.penal * (1.0 - EMIN) * v.powf(p.penal - 1.0) * e).collect();
         let dc = chain(&proj, &phys, &slope, &dc_phys);
@@ -252,7 +264,7 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
         let change = next.iter().zip(&x).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
         x = next;
         let volume = free_volume(&physical(&x, beta)) / free_count;
-        let row = Iteration { compliance, volume, change, cg_iterations: result.cg_iterations, converged: result.converged() };
+        let row = Iteration { compliance, volume, change, cg_iterations, converged };
         let go_on = step(it, &row);
         history.push(row);
         if !go_on {
@@ -317,7 +329,7 @@ fn supported(grid: &Grid, build: Option<(usize, bool)>, solid: &[bool], c: usize
 
 /// In every 2 x 2 x 2 block, solid cells that touch only at an edge or the corner (two or more face-joined
 /// groups inside the block) get joined by filling an empty cell of the block, one that rests on solid
-/// material when printed from `build` if there is such a one. Only adds material.
+/// material when printed from `build` if there is such a one, else shored up from below. Only adds material.
 fn close_edge_and_corner_contacts(grid: &Grid, solid: &mut [bool], build: Option<(usize, bool)>) -> usize {
     let [nx, ny, nz] = grid.n;
     let mut added = 0;
@@ -331,7 +343,7 @@ fn close_edge_and_corner_contacts(grid: &Grid, solid: &mut [bool], build: Option
                         if let Some(s) = solid.get_mut(fill) {
                             *s = true;
                         }
-                        added += 1;
+                        added += 1 + shore_up(grid, build, solid, fill);
                         changed = true;
                     }
                 }
@@ -340,6 +352,27 @@ fn close_edge_and_corner_contacts(grid: &Grid, solid: &mut [bool], build: Option
         if !changed {
             break;
         }
+    }
+    added
+}
+
+/// Fills the cells straight under `c` (towards the build plate) until it rests on material, so a cell
+/// added to close a contact needs no support when printed. Returns the number of cells filled.
+fn shore_up(grid: &Grid, build: Option<(usize, bool)>, solid: &mut [bool], mut c: usize) -> usize {
+    let Some((axis, reverse)) = build else { return 0 };
+    let mut added = 0;
+    while !supported(grid, build, solid, c) {
+        let mut ijk = grid.cell_ijk(c);
+        let len = grid.n.get(axis).copied().unwrap_or(0);
+        // supported() holds on the plate layer, so there is always a cell under this one
+        let Some(v) = ijk.get_mut(axis) else { break };
+        let Some(under) = (if reverse { Some(*v + 1).filter(|u| *u < len) } else { v.checked_sub(1) }) else { break };
+        *v = under;
+        c = grid.cell_index(ijk[0], ijk[1], ijk[2]);
+        if let Some(s) = solid.get_mut(c) {
+            *s = true;
+        }
+        added += 1;
     }
     added
 }
@@ -465,6 +498,24 @@ pub fn build_commands(grid: &Grid, solid: &[bool], density: &[f64], name: &str) 
     Ok((commands, volume))
 }
 
+/// Further load cases as text: `X:Y:Z:FX:FY:FZ` (mm, N) per load, loads separated by `;`. Empty = none.
+pub fn more_loads(text: &str) -> Result<Vec<(P3, P3)>, String> {
+    let items: Vec<&str> = text.split(';').map(str::trim).filter(|i| !i.is_empty()).collect();
+    if items.len() >= MAX_LOADS {
+        return Err(format!("at most {} more loads", MAX_LOADS - 1));
+    }
+    items
+        .iter()
+        .map(|item| {
+            let v: Vec<f64> = item.split(':').map(|x| x.trim().parse::<f64>().ok().filter(|v| v.is_finite())).collect::<Option<_>>().ok_or(format!("{item:?}: expected X:Y:Z:FX:FY:FZ (mm, N)"))?;
+            match v.as_slice() {
+                [x, y, z, fx, fy, fz] => Ok(([*x, *y, *z], [*fx, *fy, *fz])),
+                _ => Err(format!("{item:?}: expected six numbers X:Y:Z:FX:FY:FZ (mm, N)")),
+            }
+        })
+        .collect()
+}
+
 /// The box faces a block can be held on: (name, axis, at the max end).
 pub const SIDES: [(&str, usize, bool); 6] = [("left", 0, false), ("right", 0, true), ("front", 1, false), ("back", 1, true), ("bottom", 2, false), ("top", 2, true)];
 
@@ -476,9 +527,9 @@ pub struct Spec {
     pub cells: usize,
     /// One of [`SIDES`].
     pub fixed_side: String,
-    /// Where the load acts (a patch of nodes within 1.1 cells of it).
-    pub load_point: P3,
-    pub force: P3,
+    /// Load cases, each acting on its own: (point, force). A load acts on the patch of nodes within
+    /// 1.1 cells of its point.
+    pub loads: Vec<(P3, P3)>,
     pub share: f64,
     pub e_mpa: f64,
     pub nu: f64,
@@ -506,8 +557,8 @@ impl Spec {
         if count > MAX_CELLS {
             return Err(format!("{} x {} x {} = {count} cells, more than {MAX_CELLS} (a thin side makes the cells small)", n[0], n[1], n[2]));
         }
-        if (0..3).any(|k| self.load_point.get(k).zip(self.size.get(k)).is_none_or(|(p, s)| !(-1e-9..=s + 1e-9).contains(p))) {
-            return Err("the load point lies outside the box".into());
+        if self.loads.iter().any(|(at, _)| (0..3).any(|k| at.get(k).zip(self.size.get(k)).is_none_or(|(p, s)| !(-1e-9..=s + 1e-9).contains(p)))) {
+            return Err("a load point lies outside the box".into());
         }
         let p = Problem {
             grid: Grid { origin: [0.0; 3], h, n },
@@ -517,8 +568,7 @@ impl Spec {
             e_mpa: self.e_mpa,
             nu: self.nu,
             fixed: Region::Side { axis: *axis, max: *max, depth: 0.1 * h },
-            load: Region::Ball { centre: self.load_point, r: 1.1 * h },
-            force: self.force,
+            loads: self.loads.iter().map(|(at, f)| (Region::Ball { centre: *at, r: 1.1 * h }, *f)).collect(),
             max_iterations: self.iterations,
             change_tol: 0.01,
             beta_final: 16.0,
@@ -526,8 +576,9 @@ impl Spec {
             build,
         };
         p.check()?;
-        if touching(&p.grid, &stress3d::nodes_in(&p.fixed, &p.grid)).iter().zip(&touching(&p.grid, &stress3d::nodes_in(&p.load, &p.grid))).any(|(a, b)| *a && *b) {
-            return Err("the load point is on the held side or one cell from it".into());
+        let held = touching(&p.grid, &stress3d::nodes_in(&p.fixed, &p.grid));
+        if p.loads.iter().any(|(r, _)| held.iter().zip(&touching(&p.grid, &stress3d::nodes_in(r, &p.grid))).any(|(a, b)| *a && *b)) {
+            return Err("a load point is on the held side or one cell from it".into());
         }
         Ok(p)
     }
@@ -539,23 +590,28 @@ pub fn unsupported(p: &Problem, solid: &[bool]) -> Option<usize> {
     p.build.map(|(axis, reverse)| Overhang::new_3d(p.grid.n, axis, reverse, Vec::new()).unsupported(solid))
 }
 
-/// A stress solve of the built cells at full stiffness: the check of the design as drawn.
-pub fn check_solid(p: &Problem, solid: &[bool]) -> Result<stress3d::Analysis, String> {
-    let setup = Setup {
-        grid: &p.grid,
-        solid,
-        e_mpa: p.e_mpa,
-        nu: p.nu,
-        fixed: &p.fixed,
-        load: &p.load,
-        cg_tol: 1e-6,
-        cg_max: 5000,
-        exclude_layers: 1,
-        cell_scale: None,
-        multigrid: true,
-        contact: None,
-    };
-    stress3d::analyse(&setup, &[Case { name: "load".into(), force: p.force, moment: [0.0; 3] }], |_| {})
+/// A stress solve of the built cells at full stiffness per load case: the check of the design as drawn.
+pub fn check_solid(p: &Problem, solid: &[bool]) -> Result<Vec<stress3d::Analysis>, String> {
+    p.loads
+        .iter()
+        .map(|(region, force)| {
+            let setup = Setup {
+                grid: &p.grid,
+                solid,
+                e_mpa: p.e_mpa,
+                nu: p.nu,
+                fixed: &p.fixed,
+                load: region,
+                cg_tol: 1e-6,
+                cg_max: 5000,
+                exclude_layers: 1,
+                cell_scale: None,
+                multigrid: true,
+                contact: None,
+            };
+            stress3d::analyse(&setup, &[Case { name: "load".into(), force: *force, moment: [0.0; 3] }], |_| {})
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -573,8 +629,7 @@ mod tests {
             e_mpa: 70_000.0,
             nu: 0.3,
             fixed: Region::Side { axis: 0, max: false, depth: 0.1 },
-            load: Region::Ball { centre: [nx, 0.5 * ny, 0.5 * nz], r: 1.1 * h },
-            force: [0.0, 0.0, -100.0],
+            loads: vec![(Region::Ball { centre: [nx, 0.5 * ny, 0.5 * nz], r: 1.1 * h }, [0.0, 0.0, -100.0])],
             max_iterations: 60,
             change_tol: 0.01,
             beta_final: 16.0,
@@ -597,6 +652,29 @@ mod tests {
         let vol = out.history.last().map_or(0.0, |r| r.volume);
         assert!((vol - 0.3).abs() < 0.02, "volume {vol}");
         assert!(solid.iter().enumerate().any(|(c, s)| *s && p.grid.cell_ijk(c)[0] == 11), "still reaches the load");
+    }
+
+    #[test]
+    fn a_second_load_case_gets_its_own_path_to_the_wall() {
+        // the tip loaded down, and on its own the middle of the top pushed sideways
+        let mut p = cantilever([12, 4, 6]);
+        let one = optimise(&p, |_, _| true).unwrap_or_else(|e| unreachable!("{e}"));
+        p.loads.push((Region::Ball { centre: [60.0, 0.0, 60.0], r: 11.0 }, [0.0, 100.0, 0.0]));
+        let out = optimise(&p, |_, _| true).unwrap_or_else(|e| unreachable!("{e}"));
+        let (solid, _) = solid_cells(&p, &out);
+        // both load patches are built, so both join the held face
+        for (r, _) in &p.loads {
+            let pad = touching(&p.grid, &stress3d::nodes_in(r, &p.grid));
+            assert!(solid.iter().zip(&pad).any(|(s, k)| *s && *k), "a load patch is not built");
+        }
+        assert!(one.keep.iter().filter(|k| **k).count() < out.keep.iter().filter(|k| **k).count());
+        let vol = out.history.last().map_or(0.0, |r| r.volume);
+        assert!((vol - 0.3).abs() < 0.02, "volume {vol}");
+        let checks = check_solid(&p, &solid).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(checks.len(), 2);
+        assert_eq!(more_loads(" 60:0:60:0:100:0 ; 1:2:3:4:5:6").map(|v| v.len()), Ok(2));
+        assert!(more_loads("1:2:3").is_err() && more_loads("a:2:3:4:5:6").is_err() && more_loads("1:1:1:1:1:1;1:1:1:1:1:1;1:1:1:1:1:1;1:1:1:1:1:1").is_err());
+        assert_eq!(more_loads("  "), Ok(vec![]));
     }
 
     #[test]
@@ -638,5 +716,15 @@ mod tests {
         // printed from the top, every cell of the path rests on something
         close_edge_and_corner_contacts(&grid, &mut printed, Some((2, true)));
         assert!((0..8).all(|c| !printed[c] || supported(&grid, Some((2, true)), &printed, c)), "{printed:?}");
+        // a cell with nothing under it gets a column down to the plate, from either end
+        let tall = Grid { origin: [0.0; 3], h: 1.0, n: [1, 1, 4] };
+        for (build, top, want) in [((2, false), 3, [true; 4]), ((2, true), 1, [false, true, true, true])] {
+            let mut s = vec![false; 4];
+            if let Some(x) = s.get_mut(top) {
+                *x = true;
+            }
+            assert_eq!(shore_up(&tall, Some(build), &mut s, top), want.iter().filter(|w| **w).count() - 1);
+            assert_eq!(s, want);
+        }
     }
 }
