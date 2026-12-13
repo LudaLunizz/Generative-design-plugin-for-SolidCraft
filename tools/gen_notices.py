@@ -20,6 +20,46 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COPYRIGHT = re.compile(r"^\s*copyright\b.*$", re.IGNORECASE | re.MULTILINE)
 
 
+# The Rust standard library is linked into plugin.wasm but is not in Cargo.lock. These are the parts found in an
+# unstripped wasm32 release build (13 Dec 2026, rustc 1.99): core, alloc, std, and the crates std brings in on
+# this target. shortcut: written by hand; re-check after a toolchain jump with an unstripped build
+# (CARGO_PROFILE_RELEASE_STRIP=false) and `wasm-tools print` for dlmalloc / hashbrown / compiler_builtins names.
+RUST_STD = """RUST STANDARD LIBRARY
+
+The Rust compiler links parts of its standard library into plugin.wasm. They are used under MIT except where
+a part's notice says otherwise below; the MIT permission notice at the end of this file applies to them too.
+
+core, alloc, std (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) The Rust Project Developers (https://github.com/rust-lang/rust)
+
+hashbrown, as built into std (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) 2016 Amanieu d'Antras
+
+dlmalloc, the memory allocator std uses on wasm32 (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) Alex Crichton (author in Cargo.toml; the crate's licence file has no copyright line)
+    Based on Doug Lea's malloc, which its author released to the public domain.
+
+compiler_builtins (MIT AND Apache-2.0 WITH LLVM-exception)
+    Copyright (c) The Rust Project Developers
+    Its integer helpers are ported from LLVM compiler-rt (Apache-2.0 WITH LLVM-exception). The LLVM exception
+    waives the attribution terms for code compiled into object form, so no further notice is owed for them.
+
+libm, the maths routines inside compiler_builtins (MIT)
+    Copyright (c) 2018 Jorge Aparicio
+    Portions derived from musl libc: Copyright (c) 2005-2020 Rich Felker, et al.
+    The trigonometric, pow and expm1 routines come from FreeBSD msun and carry this notice:
+
+    ====================================================
+    Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+
+    Developed at SunSoft, a Sun Microsystems, Inc. business.
+    Permission to use, copy, modify, and distribute this
+    software is freely granted, provided that this notice
+    is preserved.
+    ====================================================
+
+"""
+
 def linked_packages():
     meta = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET],
@@ -89,11 +129,12 @@ def main():
         "Each crate is used under the MIT licence, which it offers (alongside other licences where it has them).\n"
         "The copyright lines below belong to each crate. The MIT permission notice after the list applies to all\n"
         "of them, and the MIT licence asks that both be kept with every copy.\n\n"
+        "The Rust standard library parts linked into it follow the crate list.\n\n"
         "The plugin's own code is MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE). The SolidCraft host and its\n"
         "runtime are not part of this package.\n\n"
         "This file is generated from Cargo.lock by tools/gen_notices.py (build.sh runs it). Do not edit it by hand.\n\n"
-        "CRATES\n\n" + "\n".join(entries) + "\n"
-        "MIT LICENSE (permission notice for every crate above)\n\n" + mit
+        "CRATES\n\n" + "\n".join(entries) + "\n" + RUST_STD +
+        "MIT LICENSE (permission notice for every crate and library part above)\n\n" + mit
     )
     with open(out, "w", encoding="utf-8") as f:
         f.write(text)

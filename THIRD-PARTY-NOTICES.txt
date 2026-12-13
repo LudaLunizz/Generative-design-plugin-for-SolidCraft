@@ -5,6 +5,8 @@ Each crate is used under the MIT licence, which it offers (alongside other licen
 The copyright lines below belong to each crate. The MIT permission notice after the list applies to all
 of them, and the MIT licence asks that both be kept with every copy.
 
+The Rust standard library parts linked into it follow the crate list.
+
 The plugin's own code is MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE). The SolidCraft host and its
 runtime are not part of this package.
 
@@ -35,7 +37,41 @@ wit-bindgen 0.57.1 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, used un
 zmij 1.0.23 (MIT, used under MIT)
     Copyright (c) David Tolnay (author in Cargo.toml; the crate's licence file has no copyright line)
 
-MIT LICENSE (permission notice for every crate above)
+RUST STANDARD LIBRARY
+
+The Rust compiler links parts of its standard library into plugin.wasm. They are used under MIT except where
+a part's notice says otherwise below; the MIT permission notice at the end of this file applies to them too.
+
+core, alloc, std (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) The Rust Project Developers (https://github.com/rust-lang/rust)
+
+hashbrown, as built into std (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) 2016 Amanieu d'Antras
+
+dlmalloc, the memory allocator std uses on wasm32 (MIT OR Apache-2.0, used under MIT)
+    Copyright (c) Alex Crichton (author in Cargo.toml; the crate's licence file has no copyright line)
+    Based on Doug Lea's malloc, which its author released to the public domain.
+
+compiler_builtins (MIT AND Apache-2.0 WITH LLVM-exception)
+    Copyright (c) The Rust Project Developers
+    Its integer helpers are ported from LLVM compiler-rt (Apache-2.0 WITH LLVM-exception). The LLVM exception
+    waives the attribution terms for code compiled into object form, so no further notice is owed for them.
+
+libm, the maths routines inside compiler_builtins (MIT)
+    Copyright (c) 2018 Jorge Aparicio
+    Portions derived from musl libc: Copyright (c) 2005-2020 Rich Felker, et al.
+    The trigonometric, pow and expm1 routines come from FreeBSD msun and carry this notice:
+
+    ====================================================
+    Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+
+    Developed at SunSoft, a Sun Microsystems, Inc. business.
+    Permission to use, copy, modify, and distribute this
+    software is freely granted, provided that this notice
+    is preserved.
+    ====================================================
+
+MIT LICENSE (permission notice for every crate and library part above)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
