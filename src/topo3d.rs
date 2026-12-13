@@ -342,32 +342,59 @@ fn block_fill(block: &[usize; 8], solid: &[bool]) -> Option<usize> {
     block.get(*pick).copied()
 }
 
-/// SolidCraft commands that build `solid` as one body `name`: per run of equal z layers a sketch on the
-/// XY plane at that height (every boundary loop of the layer's cells, holes as loops inside) and an
-/// extrude through the run; the first makes the body, the rest join it.
-pub fn build_commands(grid: &Grid, solid: &[bool], name: &str) -> Result<Vec<(&'static str, Value)>, String> {
+/// SolidCraft commands in order: (command, its params).
+pub type Commands = Vec<(&'static str, Value)>;
+
+/// SolidCraft commands that build `solid` as one body `name`, and the volume they build (mm³): per run of
+/// equal z layers a sketch on the XY plane at that height and an extrude through the run; the first makes
+/// the body, the rest join it. Each layer's outline is smoothed as the plate optimiser's is: it runs where
+/// the run's mean `density` crosses 0.5 and becomes curves, straight only along the box's own sides.
+pub fn build_commands(grid: &Grid, solid: &[bool], density: &[f64], name: &str) -> Result<(Commands, f64), String> {
+    use crate::outline::{Mask, Piece, Point, Shape, smooth_outlines};
     let [nx, ny, nz] = grid.n;
-    let layer = |k: usize| -> Vec<f64> { (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).map(|(i, j)| if solid.get(grid.cell_index(i, j, k)).copied().unwrap_or(false) { 1.0 } else { 0.0 }).collect() };
+    let layer = |k: usize| -> Vec<bool> { (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).map(|(i, j)| solid.get(grid.cell_index(i, j, k)).copied().unwrap_or(false)).collect() };
+    let r = |v: f64| (v * 1e4).round() / 1e4;
+    let xy = |pts: &[Point]| -> Vec<Value> { pts.iter().map(|&(x, y)| json!([r(grid.origin[0] + x * grid.h), r(grid.origin[1] + y * grid.h)])).collect() };
     let mut commands = Vec::new();
+    let mut volume = 0.0;
     let mut k = 0;
     let mut first = true;
-    let r = |v: f64| (v * 1e4).round() / 1e4;
     while k < nz {
         let cells = layer(k);
         let mut run = 1;
         while k + run < nz && layer(k + run) == cells {
             run += 1;
         }
-        if cells.contains(&1.0) {
-            let mut mask = crate::outline::Mask::from_density(&cells, nx, ny, 0.5).ok_or("layer size mismatch")?;
+        if cells.contains(&true) {
+            // the run's mean density, held on the built side of 0.5, so the mask is exactly the built cells
+            // and the outline still follows the density between them
+            let values: Vec<f64> = (0..nx)
+                .flat_map(|i| (0..ny).map(move |j| (i, j)))
+                .zip(&cells)
+                .map(|((i, j), built)| {
+                    let mean = (k..k + run).map(|kk| density.get(grid.cell_index(i, j, kk)).copied().unwrap_or(0.0)).sum::<f64>() / run as f64;
+                    if *built { mean.clamp(0.5 + 1e-6, 1.0) } else { mean.clamp(0.0, 0.5 - 1e-6) }
+                })
+                .collect();
+            let mut mask = Mask::from_density(&values, nx, ny, 0.5).ok_or("layer size mismatch")?;
             mask.close_diagonal_contacts()?;
-            let loops = mask.trace()?;
+            let loops = smooth_outlines(&mask)?;
             let z0 = grid.origin[2] + k as f64 * grid.h;
-            let sketch = format!("{name} layer {}", k + 1);
-            commands.push(("sketch.create", json!({"plane": "XY", "offset": r(z0), "name": sketch})));
-            for l in &loops {
-                let points: Vec<Value> = l.iter().map(|(i, j)| json!([r(grid.origin[0] + *i as f64 * grid.h), r(grid.origin[1] + *j as f64 * grid.h)])).collect();
-                commands.push(("sketch.line", json!({"points": points, "closed": true})));
+            commands.push(("sketch.create", json!({"plane": "XY", "offset": r(z0), "name": format!("{name} layer {}", k + 1)})));
+            for outline in &loops {
+                volume += outline.area * grid.h * grid.h * run as f64 * grid.h;
+                match &outline.shape {
+                    Shape::Polygon(p) => commands.push(("sketch.line", json!({"points": xy(p), "closed": true}))),
+                    Shape::Spline(p) => commands.push(("sketch.spline.fit_point", json!({"points": xy(p), "periodic": true}))),
+                    Shape::Mixed(pieces) => {
+                        for piece in pieces {
+                            match piece {
+                                Piece::Line(p) => commands.push(("sketch.line", json!({"points": xy(p)}))),
+                                Piece::Curve(p) => commands.push(("sketch.spline.fit_point", json!({"points": xy(p)}))),
+                            }
+                        }
+                    }
+                }
             }
             commands.push(("sketch.finish", json!({})));
             let mut extrude = json!({"distance": r(run as f64 * grid.h), "name": format!("{name} layers {}-{}", k + 1, k + run)});
@@ -377,7 +404,9 @@ pub fn build_commands(grid: &Grid, solid: &[bool], name: &str) -> Result<Vec<(&'
                     o.insert("body_name".into(), json!(name));
                 } else {
                     o.insert("operation".into(), json!("join"));
-                    o.insert("targets".into(), json!([name]));
+                    // every body it touches: a first layer in separate pieces (two feet on the held face) is
+                    // several bodies until a layer above joins them
+                    o.insert("all_bodies_touched".into(), json!(true));
                 }
             }
             commands.push(("solid.extrude", extrude));
@@ -388,7 +417,7 @@ pub fn build_commands(grid: &Grid, solid: &[bool], name: &str) -> Result<Vec<(&'
     if first {
         return Err("no material left to build".into());
     }
-    Ok(commands)
+    Ok((commands, volume))
 }
 
 /// The box faces a block can be held on: (name, axis, at the max end).
@@ -508,8 +537,12 @@ mod tests {
         // reaches from the wall to the load
         assert!(solid.iter().enumerate().any(|(c, s)| *s && p.grid.cell_ijk(c)[0] == 0));
         assert!(solid.iter().enumerate().any(|(c, s)| *s && p.grid.cell_ijk(c)[0] == 11));
-        let cmds = build_commands(&p.grid, &solid, "B").unwrap_or_else(|e| unreachable!("{e}"));
+        let (cmds, volume) = build_commands(&p.grid, &solid, &out.density, "B").unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(cmds.iter().filter(|c| c.1["operation"] == "new").count(), 1);
+        assert!(cmds.iter().any(|c| c.0 == "sketch.spline.fit_point"), "the layers are drawn with curves");
+        // smoothing moves the outline less than half a cell, so the volume stays near the cells'
+        let cells = solid.iter().filter(|s| **s).count() as f64 * p.grid.h.powi(3);
+        assert!((volume / cells - 1.0).abs() < 0.2, "smoothed {volume} vs cells {cells}");
     }
 
     #[test]
