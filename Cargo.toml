@@ -31,7 +31,7 @@ name = "gpu_check"
 required-features = ["gpu"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen = { version = "0.57", default-features = false, features = ["macros", "realloc"] }
+wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }
 
 # SolidCraft's [workspace.lints] plus its crash-safety rules (no unwrap/expect/panic/indexing outside
 # tests). unsafe_code is deny, not SolidCraft's forbid: src/component.rs allows it for the WIT bindings.

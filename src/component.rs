@@ -1,4 +1,4 @@
-//! The WebAssembly component: binds the engine to SolidCraft's `craft:plugin@0.1.0` WIT.
+//! The WebAssembly component: binds the engine to SolidCraft's `craft:plugin@0.2.0` WIT.
 //! Generated binding code needs `unsafe` internally; nothing in this file adds any.
 // lint-allow(blanket-expect): generated WIT bindings need unsafe internally
 #![allow(unsafe_code)]
