@@ -1,10 +1,11 @@
 //! Generative Design Engine's solver maths, on plain numbers: plane-stress and 3D finite elements,
-//! multigrid, 2D and 3D topology optimisation, overhang limits, outlines and trusses. As in SolidCraft,
-//! where the maths is solidcore's and the feature crates keep only choices, the plugin crate keeps the
-//! entries, their parameters and defaults and the SolidCraft commands they send; nothing here reads
-//! plugin text or names a SolidCraft command.
+//! multigrid, 2D and 3D topology optimisation (also eso3d's take-out-what-is-not-needed and its round
+//! bars), overhang limits, outlines and trusses. As in SolidCraft, where the maths is solidcore's and the
+//! feature crates keep only choices, the plugin crate keeps the entries, their parameters and defaults
+//! and the SolidCraft commands they send; nothing here reads plugin text or names a SolidCraft command.
 
 pub mod beam;
+pub mod eso3d;
 pub mod fatigue;
 #[cfg(feature = "gpu")]
 pub mod gpu;
