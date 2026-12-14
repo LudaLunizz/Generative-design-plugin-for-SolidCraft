@@ -52,12 +52,10 @@
 
 #![allow(clippy::indexing_slicing, clippy::cast_precision_loss)] // command-line tool: indices come from the grid itself
 
+use gde_core::linalg::v3::{cross, dist, dot, sub};
+use gde_core::stress3d::{Analysis, Case, Contact, Grid, Region, Setup, analyse, heat, png, printed_stress, projection, read_stl, voxelize};
 use generative_design_engine::cli::Args;
 use generative_design_engine::library::Library;
-use generative_design_engine::linalg::v3::{cross, dist, dot, sub};
-use generative_design_engine::stress3d::{
-    Analysis, Case, Contact, Grid, Region, Setup, analyse, heat, png, printed_stress, projection, read_stl, voxelize,
-};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -2670,7 +2668,7 @@ mod tests {
 
     #[test]
     fn buckling_reads_the_push_along_a_rod() {
-        use generative_design_engine::stress3d::box_stl;
+        use gde_core::stress3d::box_stl;
         // a 100 x 10 x 10 rod pushed with 100 N along x: 1 MPa of compression in its middle
         let (p, t) = box_stl([0.0, -5.0, -5.0], [100.0, 5.0, 5.0]);
         let (g, sol) = voxelize(&p, &t, 1.0).unwrap();

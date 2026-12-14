@@ -17,11 +17,11 @@
 
 #![allow(clippy::indexing_slicing)] // command-line tool: every index below follows a length check
 
-use generative_design_engine::cli::{self, case, ranged, side};
-use generative_design_engine::library::Library;
-use generative_design_engine::stress3d::{
+use gde_core::stress3d::{
     LayerStrengths, Region, Setup, across_layers, analyse_with, png, projection, read_stl, transversely_isotropic_d, tsai_wu_ratio, voxelize,
 };
+use generative_design_engine::cli::{self, case, ranged, side};
+use generative_design_engine::library::Library;
 use serde_json::json;
 use std::time::Instant;
 

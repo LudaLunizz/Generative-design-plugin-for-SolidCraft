@@ -5,7 +5,7 @@
 //! names are bounded, and nothing here panics.
 
 use crate::library::{Library, Material};
-use crate::linalg::Stop;
+use gde_core::linalg::Stop;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -566,8 +566,8 @@ impl Default for BenchParams {
 }
 
 impl BenchParams {
-    pub fn problem<E>(&self) -> Result<crate::topo2d::Problem, Failure<E>> {
-        use crate::topo2d::{LoadCase, Problem, Solver};
+    pub fn problem<E>(&self) -> Result<gde_core::topo2d::Problem, Failure<E>> {
+        use gde_core::topo2d::{LoadCase, Problem, Solver};
         const E: &str = "solver-benchmark";
         let solver = if choice(E, "solver", &self.solver)? == "jacobi" { Solver::Jacobi } else { Solver::Multigrid };
         let load = if choice(E, "load", &self.load)? == "mbb" { LoadCase::Mbb } else { LoadCase::Cantilever };
@@ -600,8 +600,8 @@ impl BenchParams {
             mirror_y: false,
             repeat_x: 1,
             repeat_y: 1,
-            build: crate::overhang::Build::None,
-            goal: crate::topo2d::Goal::default(),
+            build: gde_core::overhang::Build::None,
+            goal: gde_core::topo2d::Goal::default(),
         };
         p.check().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the fields the message names"))?;
         Ok(p)
@@ -609,7 +609,7 @@ impl BenchParams {
 }
 
 /// The benchmark's JSON report for a finished run.
-pub fn bench_report(p: &crate::topo2d::Problem, out: &crate::topo2d::Outcome, picture: bool) -> Value {
+pub fn bench_report(p: &gde_core::topo2d::Problem, out: &gde_core::topo2d::Outcome, picture: bool) -> Value {
     let cg: Vec<usize> = out.history.iter().map(|i| i.cg_iterations).collect();
     let total_cg: usize = cg.iter().sum();
     let elements = p.nx * p.ny;
@@ -621,7 +621,7 @@ pub fn bench_report(p: &crate::topo2d::Problem, out: &crate::topo2d::Outcome, pi
         "cg_iterations_total": total_cg,
         "cg_iterations_per_design_iteration": cg,
         "all_solves_converged": out.history.iter().all(|i| i.cg_stop == Stop::Converged),
-        "solver": match p.solver { crate::topo2d::Solver::Jacobi => "jacobi", crate::topo2d::Solver::Multigrid => "multigrid", crate::topo2d::Solver::Gpu => "gpu" },
+        "solver": match p.solver { gde_core::topo2d::Solver::Jacobi => "jacobi", gde_core::topo2d::Solver::Multigrid => "multigrid", gde_core::topo2d::Solver::Gpu => "gpu" },
         "multigrid_levels": out.history.first().map(|i| i.levels),
         // One stiffness product touches every element once: 8x8 multiply-adds per element.
         "element_products": (total_cg + out.history.len()) * elements,
@@ -630,7 +630,7 @@ pub fn bench_report(p: &crate::topo2d::Problem, out: &crate::topo2d::Outcome, pi
         "volume_last": out.history.last().map(|i| round(i.volume, 4)),
         "change_last": out.history.last().map(|i| round(i.change, 4)),
         "cancelled": out.cancelled,
-        "picture": if picture { json!(crate::topo2d::ascii(&out.density, p.nx, p.ny, 60)) } else { Value::Null },
+        "picture": if picture { json!(gde_core::topo2d::ascii(&out.density, p.nx, p.ny, 60)) } else { Value::Null },
     })
 }
 
@@ -662,10 +662,11 @@ fn solver_benchmark<H: Host>(host: &mut H, b: BenchParams) -> Result<Value, Fail
                 "lower repeat, nx or ny",
             ));
         }
-        return crate::topo2d::profile_part(&p, &b.part, b.repeat)
-            .map_err(|reason| Failure::refuse("part", Code::NotAChoice, reason, "use apply, setup or vcycle"));
+        let levels = gde_core::topo2d::profile_part(&p, &b.part, b.repeat)
+            .map_err(|reason| Failure::refuse("part", Code::NotAChoice, reason, "use apply, setup or vcycle"))?;
+        return Ok(json!({ "part": b.part, "repeat": b.repeat, "elements": p.nx * p.ny, "dofs": p.ndof(), "multigrid_levels": levels }));
     }
-    let max_work = if p.solver == crate::topo2d::Solver::Jacobi { MAX_BENCH_WORK_JACOBI } else { MAX_BENCH_WORK_MULTIGRID };
+    let max_work = if p.solver == gde_core::topo2d::Solver::Jacobi { MAX_BENCH_WORK_JACOBI } else { MAX_BENCH_WORK_MULTIGRID };
     if cells.saturating_mul(p.max_iterations) > max_work {
         return Err(Failure::refuse(
             "iterations",
@@ -678,7 +679,7 @@ fn solver_benchmark<H: Host>(host: &mut H, b: BenchParams) -> Result<Value, Fail
         return Err(Failure::Cancelled);
     }
     let total = p.max_iterations;
-    let out = crate::topo2d::optimise(&p, |it, i| {
+    let out = gde_core::topo2d::optimise(&p, |it, i| {
         host.progress((it + 1) as f32 / total as f32, &format!("Iteration {} of {total}, compliance {:.3}", it + 1, i.compliance));
         !host.cancelled()
     });
@@ -802,7 +803,7 @@ const VERIFY_DISP_TOL: f64 = 0.02;
 /// Compares a check with the same check at half the resolution: `converged` only when both the peak
 /// stress and the largest displacement moved less than their tolerance, else `unverifiable` with the
 /// reason (then no pass/fail verdict is given).
-fn verify_report(fine: &crate::stress2d::Output, coarse: &crate::stress2d::Output, coarse_resolution: usize) -> Value {
+fn verify_report(fine: &gde_core::stress2d::Output, coarse: &gde_core::stress2d::Output, coarse_resolution: usize) -> Value {
     let change = |a: f64, b: f64| if a.abs() > 0.0 { (a - b).abs() / a.abs() } else { f64::INFINITY };
     let (peak, disp) = (change(fine.max_vm, coarse.max_vm), change(fine.max_disp, coarse.max_disp));
     let reason = if !(fine.converged() && coarse.converged()) {
@@ -835,7 +836,7 @@ fn verify_report(fine: &crate::stress2d::Output, coarse: &crate::stress2d::Outpu
 }
 
 fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Result<Value, Failure<H::Error>> {
-    use crate::stress2d::{Face, FaceGeom, Input, PlaneChoice, check};
+    use gde_core::stress2d::{Face, FaceGeom, Input, PlaneChoice, check};
     const E: &str = "stress-check";
     let sf = number(E, "safety_factor", p.safety_factor)?;
     integer(E, "resolution", p.resolution, None)?;
@@ -972,7 +973,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     }
     host.progress(0.15, "Reading the mesh and faces");
     let mesh = host.run("model.mesh", &json!({ "body": body, "tolerance": (longest / 400.0).max(0.05) }))?;
-    let positions: Vec<crate::stress2d::P3> = mesh
+    let positions: Vec<gde_core::stress2d::P3> = mesh
         .get("positions")
         .and_then(Value::as_array)
         // all or nothing: a skipped vertex would shift every later index and give a wrong shape without an error
@@ -1010,7 +1011,7 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         ));
     }
     let faces_json = host.run("model.faces", &json!({ "body": body }))?;
-    let p3 = |v: Option<&Value>| -> Option<crate::stress2d::P3> {
+    let p3 = |v: Option<&Value>| -> Option<gde_core::stress2d::P3> {
         let a = v?.as_array()?;
         Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
     };
@@ -1137,8 +1138,8 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         "max_von_mises_mpa": round(out.max_vm, 3),
         "max_von_mises_at_mm": pt(out.max_vm_at),
         "peak_read": match out.peak_read {
-            crate::stress2d::PeakRead::Surface => json!({ "method": "surface" }),
-            crate::stress2d::PeakRead::Extrapolated { r_mm } => json!({ "method": "extrapolated to the edge of a support", "r_mm": round(r_mm, 3) }),
+            gde_core::stress2d::PeakRead::Surface => json!({ "method": "surface" }),
+            gde_core::stress2d::PeakRead::Extrapolated { r_mm } => json!({ "method": "extrapolated to the edge of a support", "r_mm": round(r_mm, 3) }),
         },
         "singular_peak_mpa": out.singular_peak.map(|v| round(v, 3)),
         "fatigue": fatigue.as_ref().map(|f| f.to_json(sf)),
@@ -1229,7 +1230,7 @@ pub struct PlateLimits {
     pub max_iterations: usize,
     /// Largest filter radius (smallest member) in cells.
     pub max_filter: f64,
-    pub solver: crate::topo2d::Solver,
+    pub solver: gde_core::topo2d::Solver,
 }
 
 impl PlateLimits {
@@ -1239,7 +1240,7 @@ impl PlateLimits {
         max_across: 240,
         max_iterations: 150,
         max_filter: 4.0,
-        solver: crate::topo2d::Solver::Multigrid,
+        solver: gde_core::topo2d::Solver::Multigrid,
     };
 }
 
@@ -1294,10 +1295,10 @@ fn setup_numbers<const N: usize, E>(item: &str) -> Result<[f64; N], Failure<E>> 
 /// load lists (`load`, `line`, `bearing`, `moment`), `|` starts the next load case (each acts on its
 /// own). The second value is the sum of the force sizes of each load case, N (0 for a case that
 /// only has a moment).
-fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate::topo2d::Custom, Vec<f64>), Failure<E>> {
+fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_core::topo2d::Custom, Vec<f64>), Failure<E>> {
     let bad = |why: String| Failure::refuse("setup", Code::BadText, why, SETUP_HELP);
     let (w, h) = (nx as f64 * cell, ny as f64 * cell);
-    let mut c = crate::topo2d::Custom::default();
+    let mut c = gde_core::topo2d::Custom::default();
     let mut totals: Vec<f64> = vec![0.0];
     // load cases with a moment (they count as loaded without a force)
     let mut turning: Vec<bool> = vec![false];
@@ -1383,8 +1384,8 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
         }
         // (load case, item): `|` in a load list starts the next case
         let groups: Vec<&str> = list.split('|').collect();
-        if groups.len() > crate::topo2d::MAX_CASES {
-            return Err(bad(format!("{key}: at most {} load cases", crate::topo2d::MAX_CASES)));
+        if groups.len() > gde_core::topo2d::MAX_CASES {
+            return Err(bad(format!("{key}: at most {} load cases", gde_core::topo2d::MAX_CASES)));
         }
         let items: Vec<(usize, &str)> =
             groups.iter().enumerate().flat_map(|(g, l)| l.split(',').map(str::trim).filter(|i| !i.is_empty()).map(move |i| (g, i))).collect();
@@ -1600,8 +1601,8 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
             "add a fixed edge or box, a pin, or rollers that hold both x and y at two places or more",
         ));
     }
-    if totals.len() > crate::topo2d::MAX_CASES {
-        return Err(bad(format!("load: at most {} load cases", crate::topo2d::MAX_CASES)));
+    if totals.len() > gde_core::topo2d::MAX_CASES {
+        return Err(bad(format!("load: at most {} load cases", gde_core::topo2d::MAX_CASES)));
     }
     Ok((c, totals))
 }
@@ -1693,8 +1694,8 @@ fn material_options(
 /// Optimises a plate and draws it in the design. `limits` are the plugin's inside SolidCraft; the
 /// native refine pass (`plate_refine`) passes larger ones and the GPU solver.
 pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, limits: PlateLimits) -> Result<Value, Failure<H::Error>> {
-    use crate::outline::{Mask, Piece, Shape, smooth_outlines};
-    use crate::topo2d::{LoadCase, Problem, optimise};
+    use gde_core::outline::{Mask, Piece, Shape, smooth_outlines};
+    use gde_core::topo2d::{LoadCase, Problem, optimise};
 
     const E: &str = "optimise-plate";
     let width = number(E, "width_mm", p.width_mm)?;
@@ -1716,7 +1717,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         "both" => (true, true),
         _ => (false, false),
     };
-    let build = crate::overhang::Build::parse(choice(E, "build_direction", &p.build_direction)?)
+    let build = gde_core::overhang::Build::parse(choice(E, "build_direction", &p.build_direction)?)
         .ok_or_else(|| Failure::Internal(format!("build direction {:?} is in plugin.json but not known", p.build_direction)))?;
     if (build.along_y() && mirror_y) || (build.along_x() && mirror_x) {
         return Err(Failure::refuse(
@@ -1798,7 +1799,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             "raise cells, or make the plate taller",
         ));
     }
-    if !crate::mg2d::coarsest_is_direct_for(nx, ny) {
+    if !gde_core::mg2d::coarsest_is_direct_for(nx, ny) {
         return Err(Failure::refuse(
             "height_mm",
             Code::Conflict,
@@ -1825,7 +1826,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     // the deflection limit in the grid's units: compliance = load-weighted deflection x total force x E x t
     // (custom loads in N; the built-in cases use a unit force). A load case with only a moment has no force
     // to weigh a deflection with, so it gets no limit.
-    let mut compliance_limits = [0.0; crate::topo2d::MAX_CASES];
+    let mut compliance_limits = [0.0; gde_core::topo2d::MAX_CASES];
     if max_deflection > 0.0 {
         for (slot, total) in compliance_limits.iter_mut().zip(&case_totals) {
             *slot = if load == LoadCase::Custom { max_deflection * e_mpa * thickness * total } else { max_deflection * e_mpa * thickness / force };
@@ -1838,7 +1839,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     // adjoint, the stress sensitivities, MMA, and sharper designs that take more solver steps late in the run).
     // Measured in SolidCraft on 28 Nov, optimised tier: lightest 120 cells x 100 iterations fit the 1e11 fuel,
     // x 107 did not; worst case with 3 cases 240 x 13 fit, 160 x 31 did not; sum of 3 cases 240 x 27 did not.
-    let weight = if build == crate::overhang::Build::None { 1 } else { 2 };
+    let weight = if build == gde_core::overhang::Build::None { 1 } else { 2 };
     let worst_case = !lightest && combine_word == "worst" && cases > 1;
     let per_case = if lightest {
         4
@@ -1921,9 +1922,9 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
                 "pick a material with a strength",
             ));
         };
-        crate::topo2d::Goal::Lightest { limit: allowed_mpa / to_mpa, p_norm: 8.0, compliance_limits }
+        gde_core::topo2d::Goal::Lightest { limit: allowed_mpa / to_mpa, p_norm: 8.0, compliance_limits }
     } else {
-        crate::topo2d::Goal::Stiffness { worst: worst_case }
+        gde_core::topo2d::Goal::Stiffness { worst: worst_case }
     };
     // stress: projection to beta 6 in steps of 1 (the optimiser's linear schedule), the last step about 70 %
     // of the way through the iterations after the first third
@@ -1987,7 +1988,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let grid_peak = |m: &Mask| -> Option<(f64, f64)> {
         let solid: Vec<bool> = (0..nx * ny).map(|e| m.get((e / ny) as i64, (e % ny) as i64)).collect();
         let modulus: Vec<f64> = solid.iter().map(|s| if *s { 1.0 } else { 1e-9 }).collect();
-        let prep = crate::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
+        let prep = gde_core::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
         let mut worst = 0.0f64;
         let mut bent = 0.0f64;
         for (k, f) in problem.load_vectors().iter().enumerate() {
@@ -1998,7 +1999,7 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             if let Some(&limit) = compliance_limits.get(k).filter(|l| **l > 0.0) {
                 bent = bent.max(a.compliance / limit);
             }
-            let vm = crate::topo2d::cell_von_mises(&problem, &a.u, &solid);
+            let vm = gde_core::topo2d::cell_von_mises(&problem, &a.u, &solid);
             let peak_of = |away: bool| {
                 vm.iter()
                     .enumerate()
@@ -2143,15 +2144,15 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     }
     // every load case of the result, solved on one prepared stiffness; the strength estimate reports the
     // case with the lowest safety factor
-    let prepared = crate::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
+    let prepared = gde_core::topo2d::Prepared::new(&problem, &modulus, &|| 0.0);
     let solid: Vec<bool> = (0..nx * ny).map(|e| mask.get((e / ny) as i64, (e % ny) as i64)).collect();
     let singular = problem.singular_cells();
     let at_mm = |at: usize| json!([round(((at / ny) as f64 + 0.5) * cell, 2), round(((at % ny) as f64 + 0.5) * cell, 2)]);
     let strength = strengths.allowable_mpa(1.0);
-    let estimate = |solved: &crate::topo2d::Analysis| {
+    let estimate = |solved: &gde_core::topo2d::Analysis| {
         // Strength estimate on the grid: stress at the cell centres of the result, the peak taken away from
         // point loads and point supports (there a grid stress only grows with refinement).
-        let vm = crate::topo2d::cell_von_mises(&problem, &solved.u, &solid);
+        let vm = gde_core::topo2d::cell_von_mises(&problem, &solved.u, &solid);
         // Cells away from the points (the estimate) and the cells left out next to them: their peak grows
         // as the cells shrink (a point force has no finite stress), so it is reported beside the estimate,
         // with the cell size, not hidden.
@@ -2382,8 +2383,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     }
     // Printing check of the finished shape: solid cells with nothing solid under them (45 degrees, as
     // the optimiser limited it). The outline smoothing and the fillets can still leave a few.
-    let unsupported = (build != crate::overhang::Build::None)
-        .then(|| crate::overhang::Overhang::new(nx, ny, build, vec![crate::overhang::Kind::Free; nx * ny]).unsupported(&solid));
+    let unsupported = (build != gde_core::overhang::Build::None)
+        .then(|| gde_core::overhang::Overhang::new(nx, ny, build, vec![gde_core::overhang::Kind::Free; nx * ny]).unsupported(&solid));
     if let Some(u) = unsupported
         && u > 0
     {
@@ -2553,10 +2554,10 @@ impl Default for BarBracketParams {
     }
 }
 
-/// Designs a bar bracket with [`crate::truss`] and builds it: plate, pad, every bar a cylinder, a ball
+/// Designs a bar bracket with [`gde_core::truss`] and builds it: plate, pad, every bar a cylinder, a ball
 /// at every joint, countersunk screw holes, the library material. One undo step.
 pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams) -> Result<Value, Failure<H::Error>> {
-    use crate::truss::{Spec, design};
+    use gde_core::truss::{Spec, design};
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(Failure::refuse(
@@ -2695,7 +2696,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         hole_clear: 0.5 * sink + 4.0,
         gradient: gradient_sizing,
     };
-    crate::truss::check(&spec).map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the fields the message names"))?;
+    gde_core::truss::check(&spec).map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the fields the message names"))?;
     // the design below is the long part: a cancel before it starts takes effect now
     if host.cancelled() {
         return Err(Failure::Cancelled);
@@ -2789,7 +2790,7 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     }
     host.progress(1.0, "Done");
 
-    let worst = |f: &dyn Fn(&crate::truss::Bar) -> f64| d.bars.iter().map(f).fold(f64::INFINITY, f64::min);
+    let worst = |f: &dyn Fn(&gde_core::truss::Bar) -> f64| d.bars.iter().map(f).fold(f64::INFINITY, f64::min);
     // the sizing stops after a fixed number of rounds; in a truss that is not settled, forces move between bars
     let below = d.bars.iter().filter(|b| b.sf_strength.min(b.sf_buckling) < 0.995 * sf).count();
     if below > 0 {
@@ -2847,7 +2848,7 @@ struct Piece {
 /// The bars and joints of a truss as solids that join cleanly: bar ends on the plate run into the plate,
 /// bars to the tip run into the pad (no end face flat on a face), and each free node gets a ball 1.2 times
 /// its thickest bar (a ball exactly as thick touches the bar all round, which kernels refuse).
-fn bar_bracket_pieces(d: &crate::truss::Design, plate_t: f64, pad: f64) -> Vec<Piece> {
+fn bar_bracket_pieces(d: &gde_core::truss::Design, plate_t: f64, pad: f64) -> Vec<Piece> {
     let node = |i: usize| d.nodes.get(i).copied().unwrap_or([0.0; 3]);
     let held = |i: usize| d.held.get(i).copied().unwrap_or(false);
     let mut out = Vec::new();
@@ -2981,7 +2982,7 @@ fn shell_word(s: &str) -> String {
 }
 
 /// The `topo3d` command line that runs these settings outside SolidCraft, then how to build its script.
-fn topo3d_command(spec: &crate::topo3d::Spec, more: &str, material: &str, name: &str) -> String {
+fn topo3d_command(spec: &crate::block::Spec, more: &str, material: &str, name: &str) -> String {
     let three = |v: [f64; 3]| format!("{}:{}:{}", v[0], v[1], v[2]);
     let (load, force) = spec.loads.first().copied().unwrap_or_default();
     let mut words = vec![
@@ -3007,10 +3008,11 @@ fn topo3d_command(spec: &crate::topo3d::Spec, more: &str, material: &str, name: 
     )
 }
 
-/// Optimises a box with [`crate::topo3d`] and builds the cells it keeps: one sketch and extrude per run of
+/// Optimises a box with [`gde_core::topo3d`] and builds the cells it keeps: one sketch and extrude per run of
 /// equal layers, the library material, a stress check of the cells as built. One undo step.
 pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) -> Result<Value, Failure<H::Error>> {
-    use crate::topo3d::{SIDES, Spec, build_commands, check_solid, more_loads, optimise, solid_cells, unsupported};
+    use crate::block::{SIDES, Spec, build_commands, more_loads};
+    use gde_core::topo3d::{check_solid, optimise, solid_cells, unsupported};
     const E: &str = "optimise-block";
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
@@ -3154,7 +3156,7 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     host.progress(0.84, "Checking the design as built");
     let checks =
         check_solid(&problem, &solid).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
-    let cases: Vec<&crate::stress3d::CaseResult> = checks.iter().filter_map(|a| a.cases.first()).collect();
+    let cases: Vec<&gde_core::stress3d::CaseResult> = checks.iter().filter_map(|a| a.cases.first()).collect();
     if cases.len() != loads.len() {
         return Err(Failure::Internal("the check returned no result".into()));
     }
@@ -3469,16 +3471,16 @@ mod tests {
                     Ok(self.materials.iter().find(|m| m["name"] == name).cloned().unwrap_or(json!({"name": name, "density_g_cm3": 1.29})))
                 }
                 "model.mesh" => {
-                    let (p, tr, _) = crate::stress2d::box_mesh([100.0, 10.0, 5.0]);
+                    let (p, tr, _) = gde_core::stress2d::box_mesh([100.0, 10.0, 5.0]);
                     Ok(json!({ "body": args["body"], "positions": p, "triangles": tr }))
                 }
                 "model.faces" => {
-                    let (_, _, faces) = crate::stress2d::box_mesh([100.0, 10.0, 5.0]);
+                    let (_, _, faces) = gde_core::stress2d::box_mesh([100.0, 10.0, 5.0]);
                     let list: Vec<Value> = faces
                         .iter()
                         .map(|f| {
                             let normal = match &f.geom {
-                                crate::stress2d::FaceGeom::Plane { normal } => json!(normal),
+                                gde_core::stress2d::FaceGeom::Plane { normal } => json!(normal),
                                 _ => Value::Null,
                             };
                             json!({"index": f.index, "name": f.name, "centroid": f.centroid, "area": f.area, "plane_normal": normal})
@@ -3730,7 +3732,7 @@ mod tests {
     fn mbb_benchmark_matches_reference() {
         let b = BenchParams { nx: 60, ny: 20, iterations: 200, load: "mbb".into(), ..BenchParams::default() };
         let p = b.problem::<String>().unwrap();
-        let out = crate::topo2d::optimise(&p, |_, _| true);
+        let out = gde_core::topo2d::optimise(&p, |_, _| true);
         let c = out.history.last().unwrap().compliance;
         assert!((c / 218.587 - 1.0).abs() < 5e-4, "compliance {c}, reference 218.587");
     }
@@ -4283,7 +4285,7 @@ mod tests {
     }
 
     /// The forces of one load case of a parsed setup: (sum fx, sum fy, moment about `about`).
-    fn setup_forces(c: &crate::topo2d::Custom, case: usize, ny: usize, cell: f64, about: (f64, f64)) -> (f64, f64, f64) {
+    fn setup_forces(c: &gde_core::topo2d::Custom, case: usize, ny: usize, cell: f64, about: (f64, f64)) -> (f64, f64, f64) {
         let list = if case == 0 { &c.loads } else { &c.cases[case - 1] };
         list.iter().fold((0.0, 0.0, 0.0), |(sx, sy, m), &(nd, fx, fy)| {
             let (x, y) = ((nd / (ny + 1)) as f64 * cell - about.0, (nd % (ny + 1)) as f64 * cell - about.1);
@@ -4567,10 +4569,10 @@ mod tests {
             assert!(cell > 0.0 && cell.is_finite());
         }
         assert_eq!(plate_grid(200.0, 100.0, 80, MAX_PLATE_CELLS), (80, 40, 2.5));
-        assert!(crate::mg2d::coarsest_is_direct_for(80, 40) && crate::mg2d::coarsest_is_direct_for(240, 120));
-        assert!(!crate::mg2d::coarsest_is_direct_for(100, 3000));
+        assert!(gde_core::mg2d::coarsest_is_direct_for(80, 40) && gde_core::mg2d::coarsest_is_direct_for(240, 120));
+        assert!(!gde_core::mg2d::coarsest_is_direct_for(100, 3000));
         let (nx, ny, _) = plate_grid(1.0, 10_000.0, 120, MAX_PLATE_CELLS);
-        assert!(ny > 2000 || !crate::mg2d::coarsest_is_direct_for(nx, ny), "a needle is refused by the entry: {nx} x {ny}");
+        assert!(ny > 2000 || !gde_core::mg2d::coarsest_is_direct_for(nx, ny), "a needle is refused by the entry: {nx} x {ny}");
     }
 
     #[test]

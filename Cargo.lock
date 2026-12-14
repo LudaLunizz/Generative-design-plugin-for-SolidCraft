@@ -194,14 +194,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "generative-design-engine"
+name = "gde-core"
 version = "0.21.0"
 dependencies = [
  "bytemuck",
  "pollster",
+ "wgpu",
+]
+
+[[package]]
+name = "generative-design-engine"
+version = "0.21.0"
+dependencies = [
+ "gde-core",
  "serde",
  "serde_json",
- "wgpu",
  "wit-bindgen",
 ]
 

@@ -108,10 +108,10 @@ fn build(root: &Path) -> Result<(), String> {
     manifest::run(root)?;
     if std::env::var_os("SKIP_CHECKS").is_none() {
         let mut test = cargo(root);
-        test.args(["test", "--quiet"]);
+        test.args(["test", "--workspace", "--quiet"]);
         run(test)?;
         let mut clippy = cargo(root);
-        clippy.args(["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]);
+        clippy.args(["clippy", "--workspace", "--all-targets", "--quiet", "--", "-D", "warnings"]);
         run(clippy)?;
     }
     let mut wasm = cargo(root);
@@ -177,7 +177,7 @@ fn build(root: &Path) -> Result<(), String> {
 /// committed. The end-to-end tests (tests/run-all.sh) need an installed SolidCraft and run by hand.
 fn ci(root: &Path) -> Result<(), String> {
     let mut fmt = cargo(root);
-    fmt.args(["fmt", "--check"]);
+    fmt.args(["fmt", "--all", "--check"]);
     run(fmt)?;
     build(root)?;
     let mut diff = tool("git", root);

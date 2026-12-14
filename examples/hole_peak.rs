@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 //! Peak stress at a round hole against the grid: plate 120 x 40 x 5, hole 10 mm, 3000 N pull.
 //! Textbook (Peterson, d/w = 0.25): Kt on the net section 2.42, net stress 20 MPa -> about 48.4.
-use generative_design_engine::stress2d::{Input, PlaneChoice, box_mesh, check, plate_with_hole_mesh};
+use gde_core::stress2d::{Input, PlaneChoice, box_mesh, check, plate_with_hole_mesh};
 
 fn main() {
     let (_, _, faces) = box_mesh([120.0, 40.0, 5.0]);

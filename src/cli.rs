@@ -86,7 +86,7 @@ pub fn axis(s: &str) -> Result<usize, String> {
 }
 
 /// A load case `NAME:FX,FY,FZ[:MX,MY,MZ]` (N, N mm).
-pub fn case(v: &str) -> Result<crate::stress3d::Case, String> {
+pub fn case(v: &str) -> Result<gde_core::stress3d::Case, String> {
     let parts: Vec<&str> = v.split(':').collect();
     let (name, f, m) = match parts.as_slice() {
         [n, f] => (*n, numbers(f, 3, "force")?, vec![0.0; 3]),
@@ -98,7 +98,7 @@ pub fn case(v: &str) -> Result<crate::stress3d::Case, String> {
         return Err("--case: give the case a name of letters, digits, - or _".into());
     }
     let three = |v: &[f64]| [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0), v.get(2).copied().unwrap_or(0.0)];
-    Ok(crate::stress3d::Case { name: name.to_string(), force: three(&f), moment: three(&m) })
+    Ok(gde_core::stress3d::Case { name: name.to_string(), force: three(&f), moment: three(&m) })
 }
 
 /// A side of the part as `--fix` names it: (axis, at the max end).

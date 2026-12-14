@@ -27,7 +27,7 @@ fn main() {
     };
     let t = Instant::now();
     let clock = || t.elapsed().as_secs_f64();
-    let out = generative_design_engine::topo2d::optimise_timed(&p, &clock, |_, _| true);
+    let out = gde_core::topo2d::optimise_timed(&p, &clock, |_, _| true);
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     let r = bench_report(&p, &out, true);
     println!(
