@@ -1,0 +1,98 @@
+[
+  {
+    "case": "element_stiffness_nu0.3",
+    "k00": 0.4945054945054944,
+    "k01": 0.1785714285714285,
+    "k02": -0.3021978021978021,
+    "k05": -0.17857142857142852,
+    "k07": 0.013736263736263729
+  },
+  {
+    "case": "analyse_mbb_60x20_uniform0.5",
+    "compliance": 1007.0221077750031
+  },
+  {
+    "case": "mbb_60x20_200",
+    "compliance": 218.55699805213456,
+    "iterations": 200,
+    "stress_ratio": 0.0,
+    "volume": 0.5000005616168746
+  },
+  {
+    "case": "mbb_60x20_200_jacobi",
+    "compliance": 218.5577730124759,
+    "iterations": 200,
+    "stress_ratio": 0.0,
+    "volume": 0.49999957743861967
+  },
+  {
+    "case": "mbb_240x80_200",
+    "compliance": 196.7547346918315,
+    "iterations": 200,
+    "stress_ratio": 0.0,
+    "volume": 0.49999984520599017
+  },
+  {
+    "case": "cantilever_60x30_100",
+    "compliance": 68.96716652533307,
+    "iterations": 100,
+    "stress_ratio": 0.0,
+    "volume": 0.5000003901551753
+  },
+  {
+    "case": "mbb_120x40_heaviside16",
+    "compliance": 184.47351372705958,
+    "iterations": 200,
+    "stress_ratio": 0.0,
+    "volume": 0.499999589059196
+  },
+  {
+    "case": "tippad_120x30_taper",
+    "compliance": 735.0385233744464,
+    "iterations": 100,
+    "stress_ratio": 0.0,
+    "volume": 0.4999990257169796
+  },
+  {
+    "case": "custom_two_cases_sum",
+    "compliance": 95.13578794519148,
+    "iterations": 100,
+    "stress_ratio": 0.0,
+    "volume": 0.4999993815648945
+  },
+  {
+    "case": "custom_two_cases_worst",
+    "compliance": 71.08550703784043,
+    "iterations": 100,
+    "stress_ratio": 0.0,
+    "volume": 0.4999997658248488
+  },
+  {
+    "case": "mbb_60x20_mirror_x",
+    "compliance": 275.1063440213764,
+    "iterations": 100,
+    "stress_ratio": 0.0,
+    "volume": 0.49999994821883365
+  },
+  {
+    "case": "mbb_120x20_repeat2",
+    "compliance": 1478.533935522394,
+    "iterations": 100,
+    "stress_ratio": 0.0,
+    "volume": 0.49999963910382406
+  },
+  {
+    "case": "mbb_60x20_build_up",
+    "compliance": 235.78425847711065,
+    "iterations": 100,
+    "stress_ratio": 0.0,
+    "volume": 0.499999571980433
+  },
+  {
+    "case": "cantilever_lightest",
+    "compliance": 55.80012402544374,
+    "iterations": 150,
+    "stress_ratio": 0.9646979644271966,
+    "volume": 0.6775784992308599
+  }
+]
