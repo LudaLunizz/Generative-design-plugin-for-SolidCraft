@@ -22,7 +22,7 @@ use std::time::Instant;
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("stress3d: {e}");
+        generative_design_engine::note!("stress3d: {e}");
         std::process::exit(2);
     }
 }
@@ -80,7 +80,7 @@ fn run() -> Result<(), String> {
     let (positions, triangles) = read_stl(&bytes)?;
     let (grid, solid) = voxelize(&positions, &triangles, voxel)?;
     let material_cells = solid.iter().filter(|v| **v).count();
-    eprintln!(
+    generative_design_engine::note!(
         "{stl}: {} triangles, {}x{}x{} voxels of {voxel} mm, {material_cells} with material ({:.0} cm3)",
         triangles.len(),
         grid.n[0],
@@ -104,7 +104,7 @@ fn run() -> Result<(), String> {
         multigrid,
         contact: None,
     };
-    let result = analyse(&setup, &cases, |msg| eprintln!("  {msg} ..."))?;
+    let result = analyse(&setup, &cases, |msg| generative_design_engine::note!("  {msg} ..."))?;
     let secs = t0.elapsed().as_secs_f64();
 
     println!("{} with {} (E {e_gpa} GPa, nu {nu}, {basis} {strength} MPa), voxels {voxel} mm, {:.1} s", stl, m.name, secs);

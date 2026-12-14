@@ -43,7 +43,7 @@ const KEYS: &[&str] = &[
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("beam_opt: {e}");
+        generative_design_engine::note!("beam_opt: {e}");
         std::process::exit(2);
     }
 }
@@ -83,7 +83,7 @@ fn run() -> Result<(), String> {
         member_len_mm: num("member", 1.5 * 0.5 * (num("depth", 400.0)? + num("tip", num("depth", 400.0)?)?))?,
     };
     if s.gpu && !cfg!(feature = "gpu") {
-        eprintln!("gpu=1 needs a build with --features gpu; solving on the CPU");
+        generative_design_engine::note!("gpu=1 needs a build with --features gpu; solving on the CPU");
     }
     // a GPU named with GDE_GPU that does not open stops the run instead of solving on the CPU unnoticed
     #[cfg(feature = "gpu")]

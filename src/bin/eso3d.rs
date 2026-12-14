@@ -1492,7 +1492,7 @@ fn screw_tension(holes: &[[f64; 2]], half_y: f64, half_z: f64, reach: f64, down:
 /// converged and the wall contact (if any) settled.
 fn solver_ok(an: &Analysis, what: &str) -> bool {
     for w in &an.warnings {
-        eprintln!("  {what}: warning: {w}");
+        generative_design_engine::note!("  {what}: warning: {w}");
     }
     an.cases.iter().all(|c| c.converged()) && !an.warnings.iter().any(|w| w.contains("did not settle"))
 }
@@ -1641,7 +1641,7 @@ fn grid_line(g: &Grid) -> String {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("eso3d: {e}");
+        generative_design_engine::note!("eso3d: {e}");
         std::process::exit(2);
     }
 }
@@ -1699,7 +1699,7 @@ fn run() -> Result<(), String> {
     }
     let start = solid.iter().filter(|v| **v).count();
     let cell_cm3 = h.powi(3) / 1000.0;
-    eprintln!(
+    generative_design_engine::note!(
         "frustum {}x{}x{} voxels of {h} mm: {start} cells = {:.0} cm3, kept solid {}",
         n[0],
         n[1],
@@ -1775,7 +1775,7 @@ fn run() -> Result<(), String> {
         let an = layered(
             analyse(&setup, &cases, |m| {
                 if m.contains("wall contact") {
-                    eprintln!("  {m}")
+                    generative_design_engine::note!("  {m}")
                 }
             })?,
             &g,
@@ -1792,7 +1792,13 @@ fn run() -> Result<(), String> {
         let (pos, tri) = read_stl(&std::fs::read(file).map_err(|e| format!("{file}: {e}"))?)?;
         let (g, sol, fin) = analyse_mesh(&pos, &tri, &wall_face, false)?;
         let cells = sol.iter().filter(|v| **v).count();
-        eprintln!("{file}: {}x{}x{} voxels of {cv} mm, {cells} cells = {:.1} cm3", g.n[0], g.n[1], g.n[2], cells as f64 * cv.powi(3) / 1000.0);
+        generative_design_engine::note!(
+            "{file}: {}x{}x{} voxels of {cv} mm, {cells} cells = {:.1} cm3",
+            g.n[0],
+            g.n[1],
+            g.n[2],
+            cells as f64 * cv.powi(3) / 1000.0
+        );
         {
             // how much of the material is joined to the wall (cells touching by a corner count as joined)
             let mut seen = vec![false; g.cells()];
@@ -1819,7 +1825,7 @@ fn run() -> Result<(), String> {
                     }
                 }
             }
-            eprintln!("joined to the wall: {reached} of {cells} cells, {tip} cells of the tip face");
+            generative_design_engine::note!("joined to the wall: {reached} of {cells} cells, {tip} cells of the tip face");
         }
         // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
@@ -1868,7 +1874,9 @@ fn run() -> Result<(), String> {
                 ));
             }
             Ok(_) => {}
-            Err(_) => eprintln!("{dir}: no mask-grid.txt (an older run): only the cell count is checked; use the same reach/base_y/base_z/voxel"),
+            Err(_) => generative_design_engine::note!(
+                "{dir}: no mask-grid.txt (an older run): only the cell count is checked; use the same reach/base_y/base_z/voxel"
+            ),
         }
         solid = bytes.iter().map(|b| *b != 0).collect();
         "smoothing only".to_string()
@@ -1899,7 +1907,7 @@ fn run() -> Result<(), String> {
             }
             let found = if away > 0.0 { strength / away } else { f64::INFINITY };
             let disp = r.cases.iter().map(|c| c.max_disp).fold(0.0, f64::max);
-            eprintln!(
+            generative_design_engine::note!(
                 "round {round:>3}: {:.1} cm3 ({:.0} %), away peak {away:.2} MPa (SF {found:.1}), tip {disp:.3} mm, CG {}, {:.0} s",
                 count as f64 * cell_cm3,
                 100.0 * count as f64 / start as f64,
@@ -1984,7 +1992,7 @@ fn run() -> Result<(), String> {
             (p[1] - y).hypot(p[2] - z) < sr + 2.0 + 0.5 * h
         });
         if blocked {
-            eprintln!("warning: hole {y}:{z}: an arm is in the screwdriver's way");
+            generative_design_engine::note!("warning: hole {y}:{z}: an arm is in the screwdriver's way");
         }
     }
     if !holes.is_empty() {
@@ -2033,7 +2041,7 @@ fn run() -> Result<(), String> {
         let reach = n[0] as f64 * h;
         let (mut list, lost) = bars(&grid, &solid, &keep);
         let arms = (0..grid.cells()).filter(|c| solid[*c] && !keep[*c]).count() as f64 * h.powi(3);
-        eprintln!("{} pillars from {:.1} cm3 of arms ({:.2} cm3 belongs to none)", list.len(), arms / 1000.0, lost / 1000.0);
+        generative_design_engine::note!("{} pillars from {:.1} cm3 of arms ({:.2} cm3 belongs to none)", list.len(), arms / 1000.0, lost / 1000.0);
         let taper = o.flag("taper", /* default = */ false)?;
         let (blend, res, rounds) = (num("blend", 3.0)?, num("bar_res", 0.75)?, o.count("rounds", 4)?);
         if !(0.2..=h).contains(&res) || !(0.0..=20.0).contains(&blend) {
@@ -2049,7 +2057,7 @@ fn run() -> Result<(), String> {
             let before = list.len();
             let (tidied, [merged, dropped, joined]) = tidy(std::mem::take(&mut list), knot, xb + h, pad_from - h);
             list = tidied;
-            eprintln!(
+            generative_design_engine::note!(
                 "knot={knot}: {merged} knots merged, {dropped} bars inside them dropped, {joined} parallel bars joined: {before} -> {} bars",
                 list.len()
             );
@@ -2129,7 +2137,7 @@ fn run() -> Result<(), String> {
             let unmeasured: Vec<usize> = (0..list.len()).filter(|i| peak[*i].is_nan() || peak[*i] <= 0.0).collect();
             let plate_unmeasured = plate_peak.is_nan() || plate_peak <= 0.0;
             if !unmeasured.is_empty() || plate_unmeasured {
-                eprintln!(
+                generative_design_engine::note!(
                     "  bars round {round}: no stress measured on {}{}; this round cannot pass (a smaller check_voxel= gives more cells away from the screws and the wall)",
                     if unmeasured.is_empty() { String::new() } else { format!("bar(s) {unmeasured:?}") },
                     if plate_unmeasured { if unmeasured.is_empty() { "the plate" } else { " and the plate" } } else { "" }
@@ -2151,7 +2159,7 @@ fn run() -> Result<(), String> {
                 })
                 .count();
             let vol = volume(&tris);
-            eprintln!(
+            generative_design_engine::note!(
                 "bars round {round}: {:.1} cm3, {}; plate SF {:.1} (strips {strip:.1} mm); {weak} bars below SF {sf}, {slack} well above, {:.0} s",
                 vol / 1000.0,
                 sfs.join("; "),

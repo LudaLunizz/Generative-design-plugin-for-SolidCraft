@@ -914,7 +914,7 @@ pub fn start() -> Result<Option<String>, GpuError> {
         Ok(g) => Ok(g.lock().ok().map(|g| g.adapter_name.clone())),
         Err(e) if std::env::var_os("GDE_GPU").is_some() => Err(e.clone()),
         Err(e) => {
-            eprintln!("GPU solver not available ({e}); using the CPU");
+            crate::note!("GPU solver not available ({e}); using the CPU");
             Ok(None)
         }
     }
@@ -942,7 +942,7 @@ pub fn solve_shared(
     match guard.solve(nx, ny, nu, modulus, fixed, f, start, settings, tol, max) {
         Ok((s, _)) => Some(s),
         Err(e) => {
-            eprintln!("GPU solve failed ({e}); this solve runs on the CPU");
+            crate::note!("GPU solve failed ({e}); this solve runs on the CPU");
             None
         }
     }

@@ -110,7 +110,7 @@ fn distance_to_void(n: [usize; 3], solid: &[bool]) -> Vec<f64> {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("stress3d_printed: {e}");
+        generative_design_engine::note!("stress3d_printed: {e}");
         std::process::exit(2);
     }
 }
@@ -178,7 +178,7 @@ fn run() -> Result<(), String> {
     };
     // creep only lowers the across-layer strength: a long-term value above the short-term one would read safer
     if !mass_only && z_long > z_tensile {
-        eprintln!("--z-long {z_long} MPa is above the short-term {z_tensile} MPa: using {z_tensile}");
+        generative_design_engine::note!("--z-long {z_long} MPa is above the short-term {z_tensile} MPa: using {z_tensile}");
     }
     let z_long = if mass_only { z_long } else { z_long.min(z_tensile) };
     let fix = fix.unwrap_or_else(|| "zmin".into());
@@ -250,7 +250,7 @@ fn run() -> Result<(), String> {
         }
     }
     let mass = density * mass_cm3;
-    eprintln!(
+    generative_design_engine::note!(
         "{stl}: {nx}x{ny}x{nz} voxels of {h} mm; walls {wall_mm:.2} mm, skins {top_mm:.1}/{bottom_mm:.1} mm: {n_shell} shell + {n_core} core voxels; {total_cm3:.0} cm3 total, predicted mass {mass:.1} g (all solid {:.0} g)",
         density * total_cm3
     );
@@ -285,8 +285,11 @@ fn run() -> Result<(), String> {
     // Stiffer in the layer plane than across it when the library (or --z-modulus, GPa) gives the Z modulus.
     let e3_gpa = z_modulus.or(s.z_young_modulus_gpa).unwrap_or(e_gpa);
     let d = transversely_isotropic_d(e_gpa * 1000.0, e3_gpa * 1000.0, nu, 2)?;
-    eprintln!("  stiffness: {e_gpa} GPa in the layers, {e3_gpa} GPa across{}", if e3_gpa == e_gpa { " (isotropic: no Z modulus)" } else { "" });
-    let result = analyse_with(&setup, &d, &cases, |msg| eprintln!("  {msg} ..."))?;
+    generative_design_engine::note!(
+        "  stiffness: {e_gpa} GPa in the layers, {e3_gpa} GPa across{}",
+        if e3_gpa == e_gpa { " (isotropic: no Z modulus)" } else { "" }
+    );
+    let result = analyse_with(&setup, &d, &cases, |msg| generative_design_engine::note!("  {msg} ..."))?;
     let secs = t0.elapsed().as_secs_f64();
 
     // Zones left out of the peaks: around the bore (how the load goes in) and at the held face.
