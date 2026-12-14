@@ -3206,8 +3206,8 @@ mod tests {
     }
 
     /// The README's benchmark: the MBB half beam of Andreassen et al.'s top88 (60 x 20, volume 0.5,
-    /// penalty 3, filter radius 1.5, 200 iterations). Our own reference solver
-    /// (docs/showcase/mbb_reference.py) ends at compliance 218.587, as top88 does; this solver must stay within 0.05 %.
+    /// penalty 3, filter radius 1.5, 200 iterations). top88 ends at compliance 218.587; this solver must stay
+    /// within 0.05 %.
     #[test]
     fn mbb_benchmark_matches_reference() {
         let b = BenchParams { nx: 60, ny: 20, iterations: 200, load: "mbb".into(), ..BenchParams::default() };
