@@ -18,6 +18,9 @@ use crate::linalg::v3::{norm, sub};
 use std::f64::consts::PI;
 
 mod gradient;
+mod solids;
+
+pub use solids::{Solid, solids};
 
 /// What to design.
 #[derive(Clone, Debug)]

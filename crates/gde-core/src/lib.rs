@@ -5,6 +5,7 @@
 //! plugin text or names a SolidCraft command.
 
 pub mod beam;
+pub mod fatigue;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod linalg;
@@ -14,6 +15,7 @@ pub mod mg3d;
 pub mod mma;
 pub mod outline;
 pub mod overhang;
+pub mod plate;
 pub mod stderr;
 pub mod stress2d;
 pub mod stress3d;

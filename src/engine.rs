@@ -6,6 +6,7 @@
 
 use crate::library::{Library, Material};
 use gde_core::linalg::Stop;
+use gde_core::plate::{PlateGrid, plate_grid};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -769,16 +770,13 @@ impl FatigueCheck {
 /// The fatigue check of a peak von Mises stress `peak_mpa` under `cycling` ("none" gives None).
 pub fn fatigue_check(cycling: &'static str, peak_mpa: f64, material: &Material) -> Option<FatigueCheck> {
     let (amplitude, mean) = match cycling {
-        "pulsating" => (0.5 * peak_mpa, 0.5 * peak_mpa),
-        "reversed" => (peak_mpa, 0.0),
+        "pulsating" => gde_core::fatigue::cycle(peak_mpa, false),
+        "reversed" => gde_core::fatigue::cycle(peak_mpa, true),
         _ => return None,
     };
     let tensile = material.strengths().tensile_mpa;
     let endurance = material.endurance();
-    let safety_factor = endurance.and_then(|(e, _)| {
-        let demand = amplitude / e.mpa + if mean > 0.0 { mean / tensile? } else { 0.0 };
-        Some(if demand > 0.0 { 1.0 / demand } else { f64::INFINITY })
-    });
+    let safety_factor = endurance.and_then(|(e, _)| gde_core::fatigue::goodman(amplitude, mean, e.mpa, tensile));
     Some(FatigueCheck {
         cycling,
         amplitude_mpa: amplitude,
@@ -1278,9 +1276,6 @@ const MAX_SETUP_ITEMS: usize = 64;
 /// How the `setup` text reads, for refusals and the form.
 const SETUP_HELP: &str = "write setup as fixed=left (or x0:y0:x1:y1); roller=bottom (or x0:y0:x1:y1:x|y); pin=x:y:d:ring; load=x:y:fx:fy; line=x0:y0:x1:y1:fx:fy; bearing=x:y:d:ring:fx:fy; moment=x:y:d:ring:Nmm; keep=x0:y0:x1:y1; hole=x:y:d:ring (mm from the lower-left corner, | before the next load case in the load lists)";
 
-/// A setup hole on the grid: its empty cells, its ring of kept cells and the nodes on its rim.
-type HoleCells = (Vec<usize>, Vec<usize>, Vec<usize>);
-
 /// `N` numbers joined by ':' in one setup item.
 fn setup_numbers<const N: usize, E>(item: &str) -> Result<[f64; N], Failure<E>> {
     // lint-allow(result-to-default): a bad number becomes NaN and the finite check right after rejects it
@@ -1294,77 +1289,45 @@ fn setup_numbers<const N: usize, E>(item: &str) -> Result<[f64; N], Failure<E>> 
 /// Reads the `setup` text of a custom plate onto the grid (`nx` x `ny` cells of `cell` mm). In the
 /// load lists (`load`, `line`, `bearing`, `moment`), `|` starts the next load case (each acts on its
 /// own). The second value is the sum of the force sizes of each load case, N (0 for a case that
-/// only has a moment).
+/// only has a moment). The text and the refusals are here; where each item lands on the grid and how
+/// a load spreads is [`gde_core::plate`].
 fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_core::topo2d::Custom, Vec<f64>), Failure<E>> {
     let bad = |why: String| Failure::refuse("setup", Code::BadText, why, SETUP_HELP);
-    let (w, h) = (nx as f64 * cell, ny as f64 * cell);
+    let g = PlateGrid { nx, ny, cell };
     let mut c = gde_core::topo2d::Custom::default();
     let mut totals: Vec<f64> = vec![0.0];
     // load cases with a moment (they count as loaded without a force)
     let mut turning: Vec<bool> = vec![false];
-    let node = |i: usize, j: usize| i * (ny + 1) + j;
     let inside = |x: f64, y: f64, what: &str| -> Result<(), Failure<E>> {
-        if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) {
-            Ok(())
-        } else {
-            Err(bad(format!("{what} at {x}:{y} is outside the {w:.2} x {h:.2} mm plate")))
-        }
-    };
-    // Cells whose centre passes `test`.
-    let cells = |test: &dyn Fn(f64, f64) -> bool| -> Vec<usize> {
-        (0..nx)
-            .flat_map(|i| (0..ny).map(move |j| (i, j)))
-            .filter(|&(i, j)| test((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell))
-            .map(|(i, j)| i * ny + j)
-            .collect()
+        if g.contains(x, y) { Ok(()) } else { Err(bad(format!("{what} at {x}:{y} is outside the {:.2} x {:.2} mm plate", g.width(), g.height()))) }
     };
     let edge_nodes = |name: &str| -> Option<Vec<usize>> {
         Some(match name {
-            "bottom" => (0..=nx).map(|i| node(i, 0)).collect(),
-            "top" => (0..=nx).map(|i| node(i, ny)).collect(),
-            "left" => (0..=ny).map(|j| node(0, j)).collect(),
-            "right" => (0..=ny).map(|j| node(nx, j)).collect(),
+            "bottom" => g.edge_nodes(1, false),
+            "top" => g.edge_nodes(1, true),
+            "left" => g.edge_nodes(0, false),
+            "right" => g.edge_nodes(0, true),
             _ => return None,
         })
     };
-    // nodes in a box, half a cell of slack so a box drawn on an edge catches it
-    let box_nodes = |[ax, ay, bx, by]: [f64; 4], what: &str| -> Result<Vec<usize>, Failure<E>> {
+    let box_nodes = |corners: [f64; 4], what: &str| -> Result<Vec<usize>, Failure<E>> {
+        let [ax, ay, bx, by] = corners;
         inside(ax, ay, what)?;
         inside(bx, by, what)?;
-        let s = 0.5 * cell + 1e-9;
-        let (x0, x1, y0, y1) = (ax.min(bx) - s, ax.max(bx) + s, ay.min(by) - s, ay.max(by) + s);
-        let found: Vec<usize> = (0..=nx)
-            .flat_map(|i| (0..=ny).map(move |j| (i, j)))
-            .filter(|&(i, j)| (x0..=x1).contains(&(i as f64 * cell)) && (y0..=y1).contains(&(j as f64 * cell)))
-            .map(|(i, j)| node(i, j))
-            .collect();
+        let found = g.box_nodes(corners);
         if found.is_empty() { Err(bad(format!("{what} {ax}:{ay}:{bx}:{by} holds no grid node"))) } else { Ok(found) }
     };
-    // A hole (diameter d, centre x:y): its empty cells, its ring of kept cells and the nodes on its rim
-    // (a corner of both an empty cell of the hole and a cell outside it).
-    let hole = |[hx, hy, d, ring_w]: [f64; 4], what: &str| -> Result<HoleCells, Failure<E>> {
+    let ring_ok = |hx: f64, hy: f64, d: f64, ring_w: f64, what: &str| -> Result<(), Failure<E>> {
         inside(hx, hy, what)?;
         if d <= 0.0 || ring_w < 0.0 {
             return Err(bad(format!("{what} at {hx}:{hy}: the diameter must be above 0 and the ring at least 0")));
         }
-        let (r, ring) = (d / 2.0, d / 2.0 + ring_w);
-        let empty = cells(&|x, y| (x - hx).hypot(y - hy) < r);
-        let kept = cells(&|x, y| (r..ring).contains(&(x - hx).hypot(y - hy)));
-        let set: std::collections::BTreeSet<usize> = empty.iter().copied().collect();
-        let mut rim = Vec::new();
-        for i in 0..=nx {
-            for j in 0..=ny {
-                let around: Vec<usize> = [(i.wrapping_sub(1), j.wrapping_sub(1)), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j), (i, j)]
-                    .iter()
-                    .filter(|&&(a, b)| a < nx && b < ny)
-                    .map(|&(a, b)| a * ny + b)
-                    .collect();
-                if around.iter().any(|e| set.contains(e)) && around.iter().any(|e| !set.contains(e)) {
-                    rim.push(node(i, j));
-                }
-            }
-        }
-        if empty.is_empty() || rim.is_empty() {
+        Ok(())
+    };
+    let hole = |[hx, hy, d, ring_w]: [f64; 4], what: &str| -> Result<gde_core::plate::Hole, Failure<E>> {
+        ring_ok(hx, hy, d, ring_w, what)?;
+        let found = g.hole(hx, hy, d, ring_w);
+        if found.empty.is_empty() || found.rim.is_empty() {
             return Err(Failure::refuse(
                 "setup",
                 Code::BadText,
@@ -1372,9 +1335,8 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_co
                 "make the hole at least two cells across, or raise cells",
             ));
         }
-        Ok((empty, kept, rim))
+        Ok(found)
     };
-    let at = |nd: usize| ((nd / (ny + 1)) as f64 * cell, (nd % (ny + 1)) as f64 * cell);
     for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
         let Some((key, list)) = part.split_once('=') else { return Err(bad(format!("{part:?}: expected key=values"))) };
         let key = key.trim();
@@ -1392,9 +1354,9 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_co
         if items.len() > MAX_SETUP_ITEMS {
             return Err(bad(format!("{key}: at most {MAX_SETUP_ITEMS} items")));
         }
-        for g in 1..groups.len() {
-            if !items.iter().any(|(k, _)| *k == g) {
-                return Err(bad(format!("{key}: load case {} has no load", g + 1)));
+        for k in 1..groups.len() {
+            if !items.iter().any(|(case, _)| *case == k) {
+                return Err(bad(format!("{key}: load case {} has no load", k + 1)));
             }
         }
         for (case, item) in items {
@@ -1430,108 +1392,46 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_co
                     c.fixed_dofs.extend(nodes.iter().map(|n| 2 * n + axis));
                 }
                 "pin" => {
-                    let (empty, kept, rim) = hole(setup_numbers::<4, E>(item)?, "a pin")?;
-                    c.void.extend(empty);
-                    c.keep.extend(kept);
-                    c.fixed_nodes.extend(rim);
+                    let h = hole(setup_numbers::<4, E>(item)?, "a pin")?;
+                    c.void.extend(h.empty);
+                    c.keep.extend(h.kept);
+                    c.fixed_nodes.extend(h.rim);
                 }
                 "load" => {
                     let [x, y, fx, fy] = setup_numbers::<4, E>(item)?;
                     inside(x, y, "a load")?;
-                    let (i, j) = (((x / cell).round() as usize).min(nx), ((y / cell).round() as usize).min(ny));
-                    forces.push((node(i, j), fx, fy));
+                    forces.push((g.nearest_node(x, y), fx, fy));
                     total = fx.hypot(fy);
                 }
                 "line" => {
-                    // the force spread along the segment, each node taking the length halfway to its neighbours
                     let [ax, ay, bx, by, fx, fy] = setup_numbers::<6, E>(item)?;
                     inside(ax, ay, "a line load")?;
                     inside(bx, by, "a line load")?;
-                    let (dx, dy) = (bx - ax, by - ay);
-                    let len = dx.hypot(dy);
-                    let mut on: Vec<(f64, usize)> = Vec::new();
-                    for i in 0..=nx {
-                        for j in 0..=ny {
-                            let (px, py) = (i as f64 * cell, j as f64 * cell);
-                            let s = if len > 0.0 { (((px - ax) * dx + (py - ay) * dy) / len).clamp(0.0, len) } else { 0.0 };
-                            let (qx, qy) = if len > 0.0 { (ax + dx * s / len, ay + dy * s / len) } else { (ax, ay) };
-                            if (px - qx).hypot(py - qy) <= 0.5 * cell + 1e-9 {
-                                on.push((s, node(i, j)));
-                            }
-                        }
-                    }
+                    let (on, pad) = g.line_load((ax, ay), (bx, by), (fx, fy));
                     if on.is_empty() {
                         return Err(bad(format!("line {item:?} touches no grid node")));
                     }
-                    on.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    // the boundaries halfway between neighbours, the segment's ends outside
-                    let mut bounds: Vec<f64> = vec![0.0];
-                    bounds.extend(on.windows(2).map(|p| 0.5 * (p.first().map_or(0.0, |a| a.0) + p.get(1).map_or(0.0, |b| b.0))));
-                    bounds.push(len);
-                    let mut weights: Vec<f64> =
-                        bounds.windows(2).map(|b| (b.get(1).copied().unwrap_or(0.0) - b.first().copied().unwrap_or(0.0)).max(0.0)).collect();
-                    let sum: f64 = weights.iter().sum();
-                    if sum <= 0.0 {
-                        weights = vec![1.0; on.len()];
-                    }
-                    let sum: f64 = weights.iter().sum();
-                    for (&(_, nd), wgt) in on.iter().zip(&weights) {
-                        forces.push((nd, fx * wgt / sum, fy * wgt / sum));
-                        // the cells at a line load stay solid (a load pad): the load needs material to act on
-                        let (i, j) = (nd / (ny + 1), nd % (ny + 1));
-                        c.keep.extend(
-                            [(i.wrapping_sub(1), j.wrapping_sub(1)), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j), (i, j)]
-                                .iter()
-                                .filter(|&&(a, b)| a < nx && b < ny)
-                                .map(|&(a, b)| a * ny + b),
-                        );
-                    }
+                    forces.extend(on);
+                    c.keep.extend(pad);
                     total = fx.hypot(fy);
                 }
                 "bearing" => {
-                    // a pin in the hole pushes on the half of its rim the force points to, most at the middle
-                    // (cosine spread), every node force along the force
                     let [hx, hy, d, ring_w, fx, fy] = setup_numbers::<6, E>(item)?;
-                    let (empty, kept, rim) = hole([hx, hy, d, ring_w], "a bearing load")?;
-                    c.void.extend(empty);
-                    c.keep.extend(kept);
-                    let f = fx.hypot(fy);
-                    if f > 0.0 {
-                        let weights: Vec<f64> = rim
-                            .iter()
-                            .map(|&nd| {
-                                let (px, py) = at(nd);
-                                let (dx, dy) = (px - hx, py - hy);
-                                let r = dx.hypot(dy).max(f64::MIN_POSITIVE);
-                                ((dx * fx + dy * fy) / (r * f)).max(0.0)
-                            })
-                            .collect();
-                        let sum: f64 = weights.iter().sum();
-                        for (&nd, wgt) in rim.iter().zip(&weights) {
-                            let share = if sum > 0.0 { wgt / sum } else { 1.0 / rim.len() as f64 };
-                            if share > 0.0 {
-                                forces.push((nd, fx * share, fy * share));
-                            }
-                        }
-                    }
-                    total = f;
+                    let h = hole([hx, hy, d, ring_w], "a bearing load")?;
+                    forces.extend(g.bearing_load(&h.rim, (hx, hy), (fx, fy)));
+                    c.void.extend(h.empty);
+                    c.keep.extend(h.kept);
+                    total = fx.hypot(fy);
                 }
                 "moment" => {
-                    // a turning moment (N mm, counter-clockwise positive) as forces round the rim: about the rim's
-                    // own centre, so they add up to the moment and to no net force
                     let [hx, hy, d, ring_w, torque] = setup_numbers::<5, E>(item)?;
-                    let (empty, kept, rim) = hole([hx, hy, d, ring_w], "a moment")?;
-                    c.void.extend(empty);
-                    c.keep.extend(kept);
-                    let pts: Vec<(f64, f64)> = rim.iter().map(|&nd| at(nd)).collect();
-                    let (cx, cy) = (pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64, pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64);
-                    let s: f64 = pts.iter().map(|(x, y)| (x - cx).powi(2) + (y - cy).powi(2)).sum();
-                    if s <= 0.0 {
+                    let h = hole([hx, hy, d, ring_w], "a moment")?;
+                    c.void.extend(h.empty);
+                    c.keep.extend(h.kept);
+                    let Some(turn) = g.moment_load(&h.rim, torque) else {
                         return Err(bad(format!("moment {item:?}: the hole is too small to turn")));
-                    }
-                    for (&nd, (x, y)) in rim.iter().zip(&pts) {
-                        forces.push((nd, -torque * (y - cy) / s, torque * (x - cx) / s));
-                    }
+                    };
+                    forces.extend(turn);
                     if torque != 0.0 {
                         while turning.len() <= case {
                             turning.push(false);
@@ -1545,8 +1445,7 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_co
                     let [ax, ay, bx, by] = setup_numbers::<4, E>(item)?;
                     inside(ax, ay, "a keep corner")?;
                     inside(bx, by, "a keep corner")?;
-                    let (x0, x1, y0, y1) = (ax.min(bx), ax.max(bx), ay.min(by), ay.max(by));
-                    c.keep.extend(cells(&|x, y| (x0..=x1).contains(&x) && (y0..=y1).contains(&y)));
+                    c.keep.extend(g.box_cells([ax, ay, bx, by]));
                 }
                 "hole" => {
                     let [hx, hy, d, ring_w] = setup_numbers::<4, E>(item)?;
@@ -1554,9 +1453,9 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_co
                     if d <= 0.0 || ring_w < 0.0 {
                         return Err(bad(format!("hole {item:?}: the diameter must be above 0 and the ring at least 0")));
                     }
-                    let (r, ring) = (d / 2.0, d / 2.0 + ring_w);
-                    c.void.extend(cells(&|x, y| (x - hx).hypot(y - hy) < r));
-                    c.keep.extend(cells(&|x, y| (r..ring).contains(&(x - hx).hypot(y - hy))));
+                    let (empty, kept) = g.disc(hx, hy, d, ring_w);
+                    c.void.extend(empty);
+                    c.keep.extend(kept);
                 }
                 other => return Err(bad(format!("{other:?}: expected fixed, roller, pin, load, line, bearing, moment, keep or hole"))),
             }
@@ -1585,15 +1484,8 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_co
     if (c.fixed_nodes.is_empty() && c.fixed_dofs.is_empty()) || c.loads.is_empty() || !(0..totals.len()).all(loaded) {
         return Err(bad("a custom plate needs at least one support (fixed, roller or pin), and every load case a load above 0 N or a moment".into()));
     }
-    // rollers alone may leave the part free to slide or turn: at least one x and one y held, and not all on one point
-    let mut held_x: Vec<usize> = c.fixed_nodes.clone();
-    let mut held_y: Vec<usize> = c.fixed_nodes.clone();
-    held_x.extend(c.fixed_dofs.iter().filter(|d| *d % 2 == 0).map(|d| d / 2));
-    held_y.extend(c.fixed_dofs.iter().filter(|d| *d % 2 == 1).map(|d| d / 2));
-    let mut all: Vec<usize> = held_x.iter().chain(&held_y).copied().collect();
-    all.sort_unstable();
-    all.dedup();
-    if held_x.is_empty() || held_y.is_empty() || all.len() < 2 {
+    // rollers alone may leave the part free to slide or turn
+    if !gde_core::plate::held_enough(&c.fixed_nodes, &c.fixed_dofs) {
         return Err(Failure::refuse(
             "setup",
             Code::Conflict,
@@ -1605,35 +1497,6 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(gde_co
         return Err(bad(format!("load: at most {} load cases", gde_core::topo2d::MAX_CASES)));
     }
     Ok((c, totals))
-}
-
-/// The grid for a plate: square cells across the width (at most `cells` of them, fewer so that
-/// the whole grid stays within [`MAX_PLATE_CELLS`]). Both counts are rounded to a multiple of 4
-/// (8 or 16 for tall grids), so the multigrid can halve the grid far enough for a cheap direct
-/// solve at the bottom; the height follows to whole cells.
-fn plate_grid(width: f64, height: f64, cells: usize, max_cells: usize) -> (usize, usize, f64) {
-    let ratio = height / width;
-    let max_nx = (max_cells as f64 / ratio).sqrt().floor() as usize;
-    let nx0 = cells.min(max_nx.max(1));
-    let unit = |n: f64| {
-        if n <= 160.0 {
-            4.0
-        } else if n <= 320.0 {
-            8.0
-        } else {
-            16.0
-        }
-    };
-    let snap = |v: f64, u: f64| ((u * (v / u).round()) as usize).max(u as usize);
-    let rows = height / (width / nx0 as f64);
-    let u = unit(rows.max(nx0 as f64));
-    let mut nx = snap(nx0 as f64, u);
-    // rounding up can pass the cap: step down a unit until the whole grid fits
-    while nx > u as usize && nx * snap(height / (width / nx as f64), u) > max_cells {
-        nx -= u as usize;
-    }
-    let cell = width / nx as f64;
-    (nx, snap(height / cell, u), cell)
 }
 
 /// The drawn shape in every library material that has a density, a stiffness and a strength: its mass,
@@ -2845,61 +2708,24 @@ struct Piece {
     label: String,
 }
 
-/// The bars and joints of a truss as solids that join cleanly: bar ends on the plate run into the plate,
-/// bars to the tip run into the pad (no end face flat on a face), and each free node gets a ball 1.2 times
-/// its thickest bar (a ball exactly as thick touches the bar all round, which kernels refuse).
+/// The solids of [`gde_core::truss::solids`] as SolidCraft commands.
 fn bar_bracket_pieces(d: &gde_core::truss::Design, plate_t: f64, pad: f64) -> Vec<Piece> {
-    let node = |i: usize| d.nodes.get(i).copied().unwrap_or([0.0; 3]);
-    let held = |i: usize| d.held.get(i).copied().unwrap_or(false);
-    let mut out = Vec::new();
-    for (i, b) in d.bars.iter().enumerate() {
-        let (mut a, mut z) = (node(b.a), node(b.b));
-        let l = b.length.max(1e-9);
-        let u = [(z[0] - a[0]) / l, (z[1] - a[1]) / l, (z[2] - a[2]) / l];
-        let side = (1.0 - u[0] * u[0]).max(0.0).sqrt();
-        let ux = u[0].abs().max(0.05);
-        // into the plate: half its thickness deep (x), never out of its back face
-        let into_plate = (0.5 * plate_t / ux).min(0.9 * plate_t / ux);
-        // into the pad: half its size deep, the end staying inside its sides
-        let into_pad = (0.5 * pad / ux).min(if side > 1e-9 { 0.4 * pad / side } else { f64::INFINITY });
-        if held(b.a) {
-            a = [a[0] - u[0] * into_plate, a[1] - u[1] * into_plate, a[2] - u[2] * into_plate];
-        }
-        if held(b.b) {
-            z = [z[0] + u[0] * into_plate, z[1] + u[1] * into_plate, z[2] + u[2] * into_plate];
-        }
-        if b.b == d.tip {
-            z = [z[0] + u[0] * into_pad, z[1] + u[1] * into_pad, z[2] + u[2] * into_pad];
-        }
-        if b.a == d.tip {
-            a = [a[0] - u[0] * into_pad, a[1] - u[1] * into_pad, a[2] - u[2] * into_pad];
-        }
-        let axis = [z[0] - a[0], z[1] - a[1], z[2] - a[2]];
-        let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-        out.push(Piece {
-            command: "solid.cylinder",
-            args: json!({"diameter": round(b.d, 3), "height": round(len, 3), "base": a.map(|v| round(v, 4)), "axis": axis.map(|v| round(v, 6))}),
-            label: format!("bar {i}"),
-        });
-    }
-    let mut thickest = vec![0.0f64; d.nodes.len()];
-    for b in &d.bars {
-        for n in [b.a, b.b] {
-            if let Some(j) = thickest.get_mut(n) {
-                *j = j.max(b.d);
-            }
-        }
-    }
-    for (k, (n, dj)) in d.nodes.iter().zip(&thickest).enumerate() {
-        if *dj > 0.0 && !held(k) && k != d.tip {
-            out.push(Piece {
+    use gde_core::truss::Solid;
+    gde_core::truss::solids(d, plate_t, pad)
+        .into_iter()
+        .map(|solid| match solid {
+            Solid::Bar { bar, base, axis, length, diameter } => Piece {
+                command: "solid.cylinder",
+                args: json!({"diameter": round(diameter, 3), "height": round(length, 3), "base": base.map(|v| round(v, 4)), "axis": axis.map(|v| round(v, 6))}),
+                label: format!("bar {bar}"),
+            },
+            Solid::Ball { node, centre, diameter } => Piece {
                 command: "solid.sphere",
-                args: json!({"diameter": round(1.2 * dj, 3), "center": n.map(|v| round(v, 4))}),
-                label: format!("joint {k}"),
-            });
-        }
-    }
-    out
+                args: json!({"diameter": round(diameter, 3), "center": centre.map(|v| round(v, 4))}),
+                label: format!("joint {node}"),
+            },
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
