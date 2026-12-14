@@ -273,6 +273,8 @@ class Ui:
 
     def shot(self, name):
         self.app.call("ui.screenshot", {"path": str(self.shots / f"{name}.png")}, ok=False)
+        # SolidCraft 0.64.0 reports the handles of tall dialogs 28-42 px too high for ~0.3 s after a screenshot.
+        time.sleep(0.5)
 
     def messages(self):
         return self.app.call("ui.messages")["result"]["messages"]
