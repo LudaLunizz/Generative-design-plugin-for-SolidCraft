@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Times the solver-benchmark entry inside the installed SolidCraft (WebAssembly, headless CLI)
 # and the same runs natively, and finds the fuel one run needs by bisection.
-# Usage: tests/bench-wasm.sh   (after ./build.sh); CASES="nx ny its solver;..." CG_TOL=1e-4 PARTS=1 WARM=0
+# Usage: tests/bench-wasm.sh   (after cargo xtask build); CASES="nx ny its solver;..." CG_TOL=1e-4 PARTS=1 WARM=0
 # It first runs `solidcraft-cli plugin test` once so the build is timed on the optimised compiler tier.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd)
 pkg=$root/target/package/gen-design-engine
-[ -f "$pkg/plugin.wasm" ] || { echo "run ./build.sh first" >&2; exit 1; }
+[ -f "$pkg/plugin.wasm" ] || { echo "run cargo xtask build first" >&2; exit 1; }
 cargo build -q --release --example bench
 work=$(mktemp -d /tmp/gde-bench.XXXXXX)
 trap '[ "${KEEP:-}" ] || rm -rf "$work"' EXIT
@@ -19,7 +19,7 @@ cd "$work"
 # One `plugin test` session (about 20 s) gets the optimised build cached, so every build is timed on
 # the same tier. WARM=0 skips it (to measure the baseline tier on purpose).
 if [ "${WARM:-1}" != 0 ]; then
-  [ -d "$pkg/tests" ] || { echo "no tests/ in the package: run ./build.sh" >&2; exit 1; }
+  [ -d "$pkg/tests" ] || { echo "no tests/ in the package: run cargo xtask build" >&2; exit 1; }
   rm -rf gen-design-engine && cp -r "$pkg" gen-design-engine
   if solidcraft-cli plugin test gen-design-engine > warm.out 2>&1; then
     echo "== Warm-up: $(tail -n 1 warm.out) (optimised build cached)"

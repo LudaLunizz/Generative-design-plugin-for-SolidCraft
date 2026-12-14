@@ -309,7 +309,7 @@ solidcraft-cli run block/smooth-script.json --save smooth.sc  # smooth all round
 </table>
 <p><b>For printed parts:</b> the library holds the strength <b>along</b> the layers. Across the layers (Z) a print is much weaker: PLA 38, PETG 30, ABS 32, ASA 31, PAHT-CF 47, PA12 SLS 42, PC 56, PETG-CF 38, PLA-CF 26 MPa (PA12 MJF is about the same both ways, 48 MPa). If your part is pulled apart across its layers, use a higher safety factor or turn the part on the print bed. Each plastic is one brand; other brands differ. PAHT-CF that has taken up moisture is weaker than its card.</p>
 <p><b>For printed metals:</b> the values are the ASTM acceptance minimums for the named heat treatment (for example T6 or HIP). The standards say these are not design allowables; real parts are usually stronger, but a rough as-built surface roughly halves the fatigue strength. Machine or polish surfaces that see repeated loads.</p>
-<p>To add or change a material: edit <code>materials/library.json</code>, run <code>./build.sh</code> (it regenerates <code>plugin.json</code>, runs every check and packs the zip), then <code>tests/cli-test.sh</code>, then install the new zip.</p>
+<p>To add or change a material: edit <code>materials/library.json</code>, run <code>cargo xtask build</code> (it regenerates <code>plugin.json</code>, runs every check and packs the zip), then <code>tests/cli-test.sh</code>, then install the new zip.</p>
 
 <h2>11. Limits</h2>
 <ul>

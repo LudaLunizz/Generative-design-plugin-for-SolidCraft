@@ -611,7 +611,7 @@ out of it (7075 thermal expansion 23.6, not 23.4). Things to know:
   six of them also carry the across-layer modulus (ASA, PAHT-CF, PC, PA12 MJF, PETG-CF, PLA-CF;
   `across_layers_young_modulus_gpa`); PLA, PETG and PA12 SLS sheets give none.
 
-To add or change a material: edit `materials/library.json`, run `./build.sh` (it regenerates
+To add or change a material: edit `materials/library.json`, run `cargo xtask build` (it regenerates
 `plugin.json`, runs every check and packages the zip), then `tests/cli-test.sh`.
 
 A design material with the same name as a library material but other values is never overwritten:
@@ -630,7 +630,7 @@ These run natively (no plugin limits on time or memory) and are built with
 | `plate_refine` | The plate optimiser's **refine pass**: the same optimisation as `optimise-plate` at up to 800 cells across, on the GPU (busy share capped, default 80 %), with members at least `min_member` mm wide and the inside corners rounded (`round`, mm). Writes a script that builds the body in SolidCraft. |
 | `eso3d` | 3D **"start with a pyramid and take out what is not needed"** for a wall bracket: a solid frustum on the wall, the voxels with the least stress removed round by round (hard-kill ESO on the 3D solver) with a minimum member size, until a safety factor or a target share is reached. Writes the voxel STL and a smooth STL (blurred arms, exact wall plate and tip pad, volume kept), optionally with countersunk screw holes (`holes=y:z,...`: 4.5 mm, 8.4 mm at 90°). `check=FILE.stl` stress-checks any STL with the same loads. |
 | `topo3d` | The `optimise-block` entry outside SolidCraft, for grids too big for a plugin call: the same optimiser and the same build, written as `script.json` (`solidcraft-cli run script.json --save part.sc`), `plate=` sets the build plate and `more=` the further load cases as in the entry, and a build smooth all round: `smooth.stl` (marching tetrahedra around the built cells, the held face pinned flat, 40 Taubin passes; `src/mesh3d.rs`) with `smooth-script.json`, which reads it (`file.insert_mesh`) and makes it a solid (`mesh.convert`). Also `density.txt` and `report.json`. Usage at the top of `src/bin/topo3d.rs`. |
-| `beam_opt` | Lightest plate-truss for a long cantilever beam: SIMP topology optimisation with a min-member filter, then strut and sideways (lateral-torsional) buckling checks. `tools/beam_to_script.py` turns its `design.json` into a SolidCraft script. |
+| `beam_opt` | Lightest plate-truss for a long cantilever beam: SIMP topology optimisation with a min-member filter, then strut and sideways (lateral-torsional) buckling checks. `cargo xtask beam-script` turns its `design.json` into a SolidCraft script. |
 
 The 3D tools use a geometric multigrid preconditioner (`src/mg3d.rs`): Galerkin coarse matrices per
 coarse cell, trilinear transfers, damped Jacobi smoothing with the damping set from the largest
@@ -703,7 +703,7 @@ structural calculation.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-tools --locked
-./build.sh              # tests, clippy -D warnings, wasm build, component, dist/*.zip + .sha256
+cargo xtask build       # tests, clippy -D warnings, wasm build, component, dist/*.zip + .sha256
 tests/cli-test.sh       # end to end in the installed SolidCraft (headless solidcraft-cli)
 tests/ui-test.py        # the buttons pressed in the real SolidCraft app, on a hidden display
 ```
@@ -774,7 +774,7 @@ out of fuel, which is why a build direction counts double.
 - eso3d's SolidCraft script (`bars-solidcraft.json`) keeps sweep fit points at least 4 bar radii
   apart (since 0.11): closer points made SolidCraft's sweep fail ("control net doubles back", run
   13c). Run 13c's 13 bars now build into one closed body of 69.9 cm³.
-- The component imports only `craft:plugin` interfaces (no WASI); `build.sh` refuses anything else.
+- The component imports only `craft:plugin` interfaces (no WASI); `cargo xtask build` refuses anything else.
 
 ## SolidCraft 0.42 notes
 

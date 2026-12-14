@@ -1,3 +1,4 @@
 target/
 dist/
 test files/
+__pycache__/

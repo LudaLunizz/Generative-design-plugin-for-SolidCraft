@@ -75,7 +75,7 @@ rustup target list --installed 2>/dev/null | grep -q wasm32-unknown-unknown \
 generated_in_sync() {
   local before after
   before=$(sha256sum plugin.json src/schema.rs README.md)
-  python3 -I tools/gen_manifest.py || return 1
+  cargo xtask manifest >/dev/null || return 1
   after=$(sha256sum plugin.json src/schema.rs README.md)
   [ "$before" = "$after" ] || { echo "generated files were out of date and are rewritten now:"; diff <(echo "$before") <(echo "$after"); return 1; }
 }
@@ -101,9 +101,9 @@ else
   stage "GPU solver vs CPU (llvmpipe)" "${runner[@]}" bash -c "$(declare -f gpu_vs_cpu); gpu_vs_cpu"
 fi
 
-# 6. The package: wasm component, WIT imports only from craft:plugin, zip. build.sh would run the
+# 6. The package: wasm component, WIT imports only from craft:plugin, zip. `cargo xtask build` would run the
 #    tests again, so skip those; the zip goes to the scratch folder, never to dist/.
-stage "wasm component + package" env SKIP_CHECKS=1 DIST_DIR="$scratch/dist" "${runner[@]}" ./build.sh
+stage "wasm component + package" env SKIP_CHECKS=1 DIST_DIR="$scratch/dist" "${runner[@]}" cargo xtask build
 pkg=$root/target/package/gen-design-engine
 
 # 7. Headless SolidCraft: what Install would refuse, then the end-to-end run.

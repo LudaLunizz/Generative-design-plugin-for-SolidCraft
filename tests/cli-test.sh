@@ -2,12 +2,12 @@
 # End-to-end test against the installed SolidCraft (solidcraft-cli, headless, no window).
 # Runs every library material through the real card validator, applies materials, reads the
 # report, checks undo, and reopens the saved design with no plugin involved.
-# Usage: tests/cli-test.sh   (after ./build.sh)
+# Usage: tests/cli-test.sh   (after cargo xtask build)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd)
 pkg=$root/target/package/gen-design-engine
-[ -f "$pkg/plugin.wasm" ] || { echo "run ./build.sh first" >&2; exit 1; }
+[ -f "$pkg/plugin.wasm" ] || { echo "run cargo xtask build first" >&2; exit 1; }
 work=$(mktemp -d /tmp/gde-cli-test.XXXXXX)
 trap '[ "${KEEP:-}" ] || rm -rf "$work"' EXIT
 cp -r "$pkg" "$work/gen-design-engine"

@@ -11,7 +11,7 @@ plugin does and how to install it; this file is the setup and the exact commands
 | `materials/library.json` | the material library; `plugin.json` is generated from it |
 | `tests/` | `manifest.rs` (the manifest and its dialog fields) and `cli-test.sh` (end to end in an installed SolidCraft) |
 | `plugin-tests/` | the shipped test cases (`solidcraft-cli plugin test` in the app); `cargo test` also runs each one on a fake host (replies, refusals, same geometry twice; body counts and volumes only in the app). A new entry needs a case here |
-| `tools/gen_manifest.py` | writes `plugin.json` from the library, `src/schema.rs` (the same field ranges and choices, which the engine checks against; never edit it by hand) and the version + material count in the README header |
+| `xtask/src/manifest.rs` (`cargo xtask manifest`) | writes `plugin.json` from the library, `src/schema.rs` (the same field ranges and choices, which the engine checks against; never edit it by hand) and the version + material count in the README header |
 
 You need Rust (stable, 1.85 or newer), the `wasm32-unknown-unknown` target and
 `wasm-tools`:
@@ -26,7 +26,7 @@ cargo install wasm-tools --locked
 These are what CI runs (`.github/workflows/ci.yml`):
 
 ```sh
-./build.sh                         # tests, clippy -D warnings, wasm build, component, dist/*.zip
+cargo xtask ci                     # cargo fmt --check, tests, clippy -D warnings, wasm build, package, generated files committed
 cargo check --all-targets --features gpu    # the optional GPU solver still builds
 GDE_GPU=llvmpipe cargo test --features gpu --lib gpu::   # GPU solvers against the CPU, on Mesa's CPU Vulkan (mesa-vulkan-drivers)
 ```
@@ -47,7 +47,7 @@ with which SolidCraft version.
   so an unknown key or a bad value is an error.
 - **`cargo deslopfy` reports 0.** Tests may unwrap, expect, panic and index (`clippy.toml`); anything else
   silenced needs a `// lint-allow(rule): reason` that says why.
-- **The version is only in `Cargo.toml`.** `tools/gen_manifest.py` (run by `build.sh`) copies it into `plugin.json` and the README header; CI fails if either was not regenerated.
+- **The version is only in `Cargo.toml`.** `cargo xtask manifest` (run by `cargo xtask build`) copies it into `plugin.json` and the README header; CI fails if either was not regenerated.
 - **A material value names its source** in `materials/library.json`. Do not add
   values from memory; cite the standard or datasheet.
 - **GitHub Actions are pinned to a full commit SHA** with the version in a
@@ -65,7 +65,7 @@ Not part of the plugin; for measuring and checking the solvers by hand.
 | `examples/beam_look.rs`, `examples/beam_prof.rs` | Look at and time one `beam` optimisation |
 | `examples/gpu_probe.rs`, `examples/gpu_check.rs` | GPU adapter and GPU-vs-CPU solve check (`--features gpu`) |
 | `tests/bench-wasm.sh` | Time and fuel of the benchmark inside the installed SolidCraft; it warms up with one `plugin test` session first, because SolidCraft runs a new build on a slower baseline compiler until an optimised build is cached (compare builds only on the same tier) |
-| `tools/beam_to_script.py` | `beam_opt`'s `design.json` as a SolidCraft command script (`solidcraft-cli run`) |
+| `cargo xtask beam-script` | `beam_opt`'s `design.json` as a SolidCraft command script (`solidcraft-cli run`) |
 
 ## Issues and pull requests
 

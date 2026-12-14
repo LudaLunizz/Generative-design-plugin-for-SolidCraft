@@ -18,7 +18,7 @@ dialog fields, dropdown options and Run / Cancel, and typed text. It checks that
 Your own SolidCraft, its settings, plugins and designs are never touched, and no window appears
 on your desktop. Screenshots of every dialog and result go to the log folder.
 
-  tests/ui-test.py              (after ./build.sh or run-all's package stage; about 1 to 2 minutes)
+  tests/ui-test.py              (after cargo xtask build or run-all's package stage; about 1 to 2 minutes)
   tests/ui-test.py --keep       keep the scratch folder (settings, logs of the hidden shell and app)
   tests/ui-test.py --only quick-design,materials
 Exit status 0 only when every check passed.
@@ -350,7 +350,7 @@ def main():
     ap.add_argument("--logs", help="folder for screenshots (default: a new /tmp/gde-ui-test-logs.* folder)")
     args = ap.parse_args()
     if not (args.package / "plugin.wasm").exists():
-        sys.exit(f"no package at {args.package}: run ./build.sh first")
+        sys.exit(f"no package at {args.package}: run cargo xtask build first")
     for tool in ("gnome-shell", "dbus-run-session", "dconf", "solidcraft"):
         if not shutil.which(tool):
             sys.exit(f"missing: {tool}")

@@ -1,0 +1,23 @@
+[package]
+name = "xtask"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "cargo xtask: build, package and check the plugin (SolidCraft's workflow)"
+
+# A workspace of its own: preserve_order (plugin.json keeps its field order) must not reach the
+# plugin's serde_json, its Cargo.lock or THIRD-PARTY-NOTICES.txt.
+[workspace]
+
+[dependencies]
+serde_json = { version = "1.0", features = ["preserve_order"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "warn"
+todo = "warn"
