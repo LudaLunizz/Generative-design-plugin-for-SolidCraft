@@ -135,7 +135,7 @@ beam on two supports. The plugin lands on the published `top88` results and give
 
 | Grid | Plugin compliance | `top88` result | Difference |
 |---|---|---|---|
-| 60 x 20 (the paper's case, 200 iterations, native build) | 218.557 | 218.587 | 0.014 % (4 of 1200 cells differ) |
+| 60 x 20 (the paper's case, 200 iterations, native build) | 218.558 | 218.587 | 0.013 % |
 | 240 x 80 (the picture, 100 iterations, inside SolidCraft) | 209.7133 | 209.7226 | 0.004 % |
 
 <p align="center">
@@ -161,6 +161,12 @@ results agree within 0.004 %.
 AI coding assistant that had seen the published 88-line code, so it could not be called clean-room. It was
 never meant to copy anyone's code and was in use for under 24 hours. It was removed and replaced by
 numericaltop 0.2.0, written from scratch in a separate sandbox from the published method only.
+
+*The plugin's own 2D optimiser is clean-room too:* `src/topo2d.rs` was rewritten the same way (#243), in
+a separate sandbox from its public interface, the method papers and our own research notes, without
+opening the old file or the 88/99-line codes. Twelve fixed cases (`examples/refcases.rs`) land within
+0.4 % of the earlier version, the largest gap 0.15 %. It is also published on its own, MIT, as
+[numericaltopo2d](https://github.com/LudaLunizz/numericaltopo2d).
 
 ### The full beam
 
