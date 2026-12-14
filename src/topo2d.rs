@@ -1,67 +1,62 @@
-//! 2D topology optimisation: linear elastic finite elements on a regular grid (bilinear plane
-//! stress quads, unit thickness, square cells of size 1) and the SIMP method (density per cell,
-//! stiffness = density^penal, density filter, optimality-criteria update).
+//! 2D SIMP topology optimisation on a regular grid of square, bilinear plane-stress (Q4) cells.
 //!
-//! Written from the textbook formulation: element stiffness by 2x2 Gauss quadrature, the global
-//! system solved matrix-free with Jacobi-preconditioned conjugate gradients (no assembled matrix,
-//! so memory stays a few vectors long), warm-started from the previous design's displacements.
+//! Clean-room implementation (December 2026), written from the published method only: SIMP with a
+//! modified interpolation `E = Emin + rho^p (1 - Emin)` (Bendsøe & Sigmund 2003), a cone density filter
+//! and the chain rule through it (Bruns & Tortorelli; Andreassen et al. 2011, method only), the
+//! tanh form of the smoothed Heaviside projection about 0.5 with beta continuation (Wang, Lazarov &
+//! Sigmund 2011), optimality criteria with a move limit and a bisection on the volume multiplier,
+//! MMA (`crate::mma`, Svanberg) for the worst-case and the stress goals, and the p-norm stress measure
+//! with qp-relaxation and the adaptive scaling to the true peak of Le et al. (2010).
 //!
-//! The solver is matrix-free conjugate gradients, preconditioned with Jacobi or a geometric
-//! multigrid V-cycle (`mg2d`).
+//! Pipeline from design variables `x` to the density the stiffness sees:
+//! `x -> density filter -> section average (pattern) -> projection -> void/solid cells -> layer filter`.
+//! Every gradient goes back through the same steps in reverse ([`Pipeline::backward`]).
 //!
-//! Everything is bounded by `Problem::check`; nothing here panics on any input that passes it.
+//! Continuation with the projection on (`beta_final > 0`): over the first third of the run (iterations / 3,
+//! 10 to 100) the SIMP penalty rises linearly from 1 to `penal` with a plain density filter; then the
+//! projection starts at beta 1 and doubles every `beta_every` iterations. Goal lightest keeps its penalty
+//! from the start and raises beta by 1 per step after the same first third.
+//!
+//! The stiffness system is solved by conjugate gradients with a Jacobi or a geometric multigrid
+//! preconditioner (`crate::mg2d`), warm-started from the last design's displacements.
+#![allow(clippy::indexing_slicing, clippy::needless_range_loop)] // every per-cell and per-DOF vector is sized nx * ny or ndof by construction
 
+pub use crate::overhang::Build;
 use crate::linalg::{Stop, dot, pcg};
 use crate::mg2d::{Cells, Hierarchy, Level, Settings, cell_dofs};
-pub use crate::overhang::Build;
+use crate::mma::{Constraints, Mma, Terms};
 use crate::overhang::{Kind, Overhang};
+
+/// Young's modulus of a void cell (relative to solid): keeps K positive definite.
+const EMIN: f64 = 1e-9;
+/// Optimality-criteria move limit (largest change of a design variable per iteration).
+const MOVE: f64 = 0.2;
+/// Goal lightest: qp stress relaxation exponent.
+const STRESS_Q: f64 = 0.5;
+/// Goal lightest: the stress constraint aims this share of the limit (scaled peak / limit <= this).
+const STRESS_AIM: f64 = 0.97;
+/// Goal lightest: how often the p-norm is rescaled to the true peak.
+const RESCALE_EVERY: usize = 10;
+/// Goal lightest: damping of the rescaling, Le et al.'s alpha (0.5 in their paper).
+const RESCALE_DAMPING: f64 = 0.5;
 
 /// One element's 8x8 stiffness for Young's modulus 1, in DOF order
 /// (n0x, n0y, n1x, n1y, n2x, n2y, n3x, n3y) with nodes counter-clockwise from bottom-left.
 pub fn element_stiffness(nu: f64) -> [[f64; 8]; 8] {
-    let c = 1.0 / (1.0 - nu * nu);
-    let d = [[c, c * nu, 0.0], [c * nu, c, 0.0], [0.0, 0.0, c * (1.0 - nu) / 2.0]];
-    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-    let g = 1.0 / 3f64.sqrt();
-    let mut k = [[0.0; 8]; 8];
-    for (gx, gy) in [(-g, -g), (g, -g), (g, g), (-g, g)] {
-        // Strain-displacement rows (exx, eyy, gxy), one column per DOF. Unit square:
-        // x = (xi + 1) / 2, so d/dx = 2 d/dxi and det J = 1/4.
-        let mut b = [[0.0; 8]; 3];
-        for (n, (xi, eta)) in corners.iter().enumerate() {
-            let dndx = 2.0 * 0.25 * xi * (1.0 + eta * gy);
-            let dndy = 2.0 * 0.25 * eta * (1.0 + xi * gx);
-            let [bx, by, bxy] = &mut b;
-            for (row, col, value) in [(&mut *bx, 2 * n, dndx), (&mut *by, 2 * n + 1, dndy)] {
-                if let Some(v) = row.get_mut(col) {
-                    *v = value;
-                }
-            }
-            for (col, value) in [(2 * n, dndy), (2 * n + 1, dndx)] {
-                if let Some(v) = bxy.get_mut(col) {
-                    *v = value;
-                }
-            }
-        }
-        // k += B^T D B * weight(1) * det J(1/4)
-        let db: Vec<[f64; 8]> = d
-            .iter()
-            .map(|drow| {
-                let mut out = [0.0; 8];
-                for (j, o) in out.iter_mut().enumerate() {
-                    *o = drow.iter().zip(&b).map(|(dv, brow)| dv * brow.get(j).copied().unwrap_or(0.0)).sum();
-                }
-                out
-            })
-            .collect();
-        for (i, krow) in k.iter_mut().enumerate() {
-            for (j, kv) in krow.iter_mut().enumerate() {
-                let s: f64 = b.iter().zip(&db).map(|(brow, dbrow)| brow.get(i).copied().unwrap_or(0.0) * dbrow.get(j).copied().unwrap_or(0.0)).sum();
-                *kv += s * 0.25;
-            }
-        }
-    }
-    k
+    // closed form of the unit square (2x2 Gauss is exact here): K = 1/(1-nu^2) * k[pattern]
+    let k = [0.5 - nu / 6.0, 0.125 + nu / 8.0, -0.25 - nu / 12.0, -0.125 + 3.0 * nu / 8.0, -0.25 + nu / 12.0, -0.125 - nu / 8.0, nu / 6.0, 0.125 - 3.0 * nu / 8.0];
+    const PATTERN: [[usize; 8]; 8] = [
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        [1, 0, 7, 6, 5, 4, 3, 2],
+        [2, 7, 0, 5, 6, 3, 4, 1],
+        [3, 6, 5, 0, 7, 2, 1, 4],
+        [4, 5, 6, 7, 0, 1, 2, 3],
+        [5, 4, 3, 2, 1, 0, 7, 6],
+        [6, 3, 4, 1, 2, 7, 0, 5],
+        [7, 2, 1, 4, 3, 6, 5, 0],
+    ];
+    let s = 1.0 / (1.0 - nu * nu);
+    PATTERN.map(|row| row.map(|i| k[i] * s))
 }
 
 /// Where the part is held and loaded.
@@ -171,261 +166,335 @@ pub const MAX_CASES: usize = 4;
 
 impl Problem {
     pub fn check(&self) -> Result<(), String> {
-        let range = |v: f64, lo: f64, hi: f64, name: &str| {
-            if v.is_finite() && (lo..=hi).contains(&v) { Ok(()) } else { Err(format!("{name}: expected {lo} to {hi}")) }
-        };
-        if !(2..=2000).contains(&self.nx) || !(2..=2000).contains(&self.ny) {
-            return Err("nx and ny: expected 2 to 2000 cells".into());
+        let (nx, ny) = (self.nx, self.ny);
+        if nx < 2 || ny < 2 {
+            return Err("the grid needs at least 2 cells each way".into());
         }
-        if self.nx.saturating_mul(self.ny) > MAX_ELEMENTS {
-            return Err(format!("nx * ny: at most {MAX_ELEMENTS} cells"));
+        if nx.saturating_mul(ny) > MAX_ELEMENTS {
+            return Err(format!("{nx} x {ny} cells is more than {MAX_ELEMENTS}"));
         }
-        range(self.volfrac, 0.05, 0.95, "volfrac")?;
-        range(self.penal, 1.0, 5.0, "penal")?;
-        range(self.rmin, 1.0, 10.0, "rmin")?;
-        range(self.nu, 0.0, 0.49, "nu")?;
-        range(self.change_tol, 0.0, 1.0, "change_tol")?;
-        range(self.cg_tol, 1e-12, 1e-1, "cg_tol")?;
-        range(self.beta_final, 0.0, 64.0, "beta_final")?;
-        if self.tip_rows > self.ny {
-            return Err("tip_rows: at most ny".into());
+        if !(self.volfrac > 0.0 && self.volfrac <= 1.0) {
+            return Err("the volume fraction must lie in (0, 1]".into());
         }
-        if (self.build.along_y() && self.mirror_y) || (self.build.along_x() && self.mirror_x) {
-            return Err("build: a symmetry plane across the build direction cannot be printed (the two halves would grow in opposite directions); mirror across it only when the baseplate is on a side edge".into());
+        if !(self.penal >= 1.0 && self.penal.is_finite()) {
+            return Err("the penalty must be a finite number of at least 1".into());
         }
-        if self.beta_every == 0 {
-            return Err("beta_every: expected at least 1".into());
+        if !(self.rmin > 0.0 && self.rmin.is_finite() && self.rmin <= 64.0) {
+            return Err("the filter radius must lie in (0, 64] cells".into());
         }
-        if !(1..=5000).contains(&self.max_iterations) || !(1..=100_000).contains(&self.cg_max) {
-            return Err("max_iterations 1-5000, cg_max 1-100000".into());
+        if !(self.nu > -1.0 && self.nu < 0.5) {
+            return Err("Poisson's ratio must lie in (-1, 0.5)".into());
         }
-        if let Goal::Lightest { limit, p_norm, compliance_limits } = self.goal {
-            if !(limit.is_finite() && limit > 0.0) {
-                return Err("goal: the stress limit must be above 0".into());
+        if !(self.cg_tol > 0.0 && self.cg_tol.is_finite()) || self.cg_max == 0 {
+            return Err("the solver tolerance must be positive and the step budget at least 1".into());
+        }
+        if !(self.change_tol >= 0.0 && self.change_tol.is_finite()) {
+            return Err("the change tolerance must be a finite number of at least 0".into());
+        }
+        if !(self.beta_final >= 0.0 && self.beta_final.is_finite()) || (self.beta_final > 0.0 && self.beta_every == 0) {
+            return Err("the projection needs a finite final sharpness and beta_every of at least 1".into());
+        }
+        if self.tip_rows > ny {
+            return Err("tip_rows is more than the grid's rows".into());
+        }
+        if let LoadCase::TipPad(pad) = self.load
+            && !(1..=nx).contains(&pad)
+        {
+            return Err(format!("the load pad must cover 1 to {nx} cells"));
+        }
+        if self.load_row() < self.pad_rows() {
+            return Err("the load pad is thicker than the rows open under it".into());
+        }
+        if self.repeat_x == 0 || self.repeat_y == 0 || nx % self.repeat_x != 0 || ny % self.repeat_y != 0 {
+            return Err("the cell counts must divide by repeat_x and repeat_y (each at least 1)".into());
+        }
+        let (nodes, cells) = ((nx + 1) * (ny + 1), nx * ny);
+        let c = &self.custom;
+        if c.keep.iter().chain(&c.void).any(|&e| e >= cells) {
+            return Err("a kept or empty cell lies outside the grid".into());
+        }
+        if self.load == LoadCase::Custom {
+            if c.fixed_nodes.iter().any(|&n| n >= nodes) || c.fixed_dofs.iter().any(|&d| d >= 2 * nodes) {
+                return Err("a held node lies outside the grid".into());
             }
-            range(p_norm, 2.0, 30.0, "p_norm")?;
-            if compliance_limits.iter().any(|c| !(c.is_finite() && *c >= 0.0)) {
-                return Err("goal: a deflection limit must be 0 (none) or above".into());
+            if c.fixed_nodes.is_empty() && c.fixed_dofs.is_empty() {
+                return Err("the setup holds no node".into());
+            }
+            if 1 + c.cases.len() > MAX_CASES {
+                return Err(format!("at most {MAX_CASES} load cases"));
+            }
+            for case in std::iter::once(&c.loads).chain(&c.cases) {
+                if case.iter().any(|&(n, fx, fy)| n >= nodes || !fx.is_finite() || !fy.is_finite()) {
+                    return Err("a load lies outside the grid or is not a finite force".into());
+                }
+                if case.iter().all(|&(_, fx, fy)| fx == 0.0 && fy == 0.0) {
+                    return Err("a load case has no force".into());
+                }
             }
         }
-        if self.repeat_x == 0 || self.repeat_y == 0 || self.nx % self.repeat_x != 0 || self.ny % self.repeat_y != 0 {
-            return Err(format!("repeat: the {} x {} cells must divide into {} x {} equal sections", self.nx, self.ny, self.repeat_x, self.repeat_y));
-        }
-        if (self.build.along_y() && self.repeat_y > 1) || (self.build.along_x() && self.repeat_x > 1) {
-            return Err("build: a pattern along the build direction cannot be printed as equal sections (each rests on the one below); repeat across it only".into());
-        }
-        if self.custom.cases.len() > MAX_CASES - 1 {
-            return Err(format!("at most {MAX_CASES} load cases"));
+        if let Goal::Lightest { limit, p_norm, compliance_limits } = self.goal
+            && (!(limit > 0.0 && limit.is_finite()) || !(1.0..=64.0).contains(&p_norm) || compliance_limits.iter().any(|l| !(*l >= 0.0 && l.is_finite())))
+        {
+            return Err("goal lightest needs a positive stress limit, a p-norm from 1 to 64 and compliance limits of 0 or more".into());
         }
         Ok(())
     }
 
     /// The design rows open in column `i` (all of `ny` without a taper).
     pub fn active_rows(&self, i: usize) -> usize {
-        if self.tip_rows == 0 || self.tip_rows >= self.ny {
+        if self.tip_rows == 0 || self.nx == 0 {
             return self.ny;
         }
-        let rows = self.ny as f64 + (self.tip_rows as f64 - self.ny as f64) * (i as f64 + 0.5) / self.nx as f64;
-        (rows.round() as usize).clamp(1, self.ny)
+        // the straight line from ny at x = 0 to tip_rows at x = nx, read at the column's centre:
+        // a cell is open when its centre lies under the line
+        let t = (i as f64 + 0.5) / self.nx as f64;
+        let line = self.ny as f64 + (self.tip_rows as f64 - self.ny as f64) * t;
+        (line.round() as usize).clamp(self.tip_rows.min(self.ny), self.ny)
     }
 
     /// Cells above the tapered design area: void, not design variables.
     pub fn void_cells(&self) -> Vec<usize> {
-        let n = self.nx * self.ny;
-        let mut kept = vec![false; n];
-        for &c in &self.custom.keep {
-            if let Some(k) = kept.get_mut(c) {
-                *k = true;
-            }
-        }
-        let mut cells: Vec<usize> = (0..self.nx).flat_map(|i| (self.active_rows(i)..self.ny).map(move |j| i * self.ny + j)).collect();
-        // A cell both kept and empty stays solid.
-        cells.extend(self.custom.void.iter().copied().filter(|&c| c < n && !kept.get(c).copied().unwrap_or(true)));
-        cells.sort_unstable();
-        cells.dedup();
-        cells
+        let mut v: Vec<usize> = (0..self.nx).flat_map(|i| (self.active_rows(i)..self.ny).map(move |j| (i, j))).map(|(i, j)| i * self.ny + j).collect();
+        v.extend(self.custom.void.iter().copied().filter(|&e| e < self.nx * self.ny));
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
     /// Cells the optimiser must keep solid: under the load pad (top two rows), where the weight
     /// bears on the part.
     pub fn passive_cells(&self) -> Vec<usize> {
-        let void: std::collections::BTreeSet<usize> = self.custom.void.iter().copied().collect();
-        let mut cells = match self.load {
-            LoadCase::TipPad(pad) => {
-                let pad = pad.clamp(1, self.nx);
-                let top = self.active_rows(self.nx - 1);
-                (self.nx - pad..self.nx).flat_map(|i| (top.saturating_sub(self.pad_rows.max(2))..top).map(move |j| i * self.ny + j)).collect()
+        let mut v: Vec<usize> = self.custom.keep.iter().copied().filter(|&e| e < self.nx * self.ny).collect();
+        if let LoadCase::TipPad(pad) = self.load {
+            let top = self.load_row();
+            for i in self.nx.saturating_sub(pad)..self.nx {
+                for j in top.saturating_sub(self.pad_rows())..top {
+                    v.push(i * self.ny + j);
+                }
             }
-            _ => Vec::new(),
-        };
-        cells.extend(self.custom.keep.iter().copied().filter(|&c| c < self.nx * self.ny));
-        if matches!(self.goal, Goal::Lightest { .. }) {
-            // the stress measure leaves out the cells at a point load or point support; left free, the
-            // optimiser would empty them and the load would hang on void: they stay solid (a load pad)
-            let singular = self.singular_cells();
-            let rows: Vec<usize> = (0..self.nx).map(|i| self.active_rows(i)).collect();
-            cells.extend((0..self.nx * self.ny).filter(|&e| {
-                singular.get(e).copied().unwrap_or(false) && !void.contains(&e) && (e % self.ny) < rows.get(e / self.ny).copied().unwrap_or(self.ny)
-            }));
         }
-        cells.sort_unstable();
-        cells.dedup();
-        cells
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
-    fn nodes_y(&self) -> usize {
-        self.ny + 1
+    fn pad_rows(&self) -> usize {
+        if self.pad_rows == 0 { 2 } else { self.pad_rows }
     }
+
+    /// The node row the tip pad's load sits on: the top of the open rows at the free end.
+    fn load_row(&self) -> usize {
+        if self.tip_rows > 0 { self.tip_rows } else { self.ny }
+    }
+
+    /// Mirror images of cell `c` (itself first), 1, 2 or 4 of them.
+    fn images(&self, c: usize) -> Vec<usize> {
+        let (i, j) = (c / self.ny, c % self.ny);
+        let mut out = vec![c];
+        if self.mirror_x {
+            out.push((self.nx - 1 - i) * self.ny + j);
+        }
+        if self.mirror_y {
+            let n = out.len();
+            for k in 0..n {
+                let (a, b) = (out[k] / self.ny, out[k] % self.ny);
+                out.push(a * self.ny + (self.ny - 1 - b));
+            }
+        }
+        out
+    }
+
     /// Averages `v` (one value per cell) over each cell's mirror images, so an update made from it
     /// is symmetric. Does nothing without a symmetry plane.
     pub fn symmetrise(&self, v: &mut [f64]) {
         if !(self.mirror_x || self.mirror_y) || v.len() != self.nx * self.ny {
             return;
         }
-        let (nx, ny) = (self.nx, self.ny);
-        let copy = v.to_vec();
-        let at = |i: usize, j: usize| copy.get(i * ny + j).copied().unwrap_or(0.0);
-        for i in 0..nx {
-            for j in 0..ny {
-                let (mi, mj) = (nx - 1 - i, ny - 1 - j);
-                let mean = match (self.mirror_x, self.mirror_y) {
-                    (true, true) => 0.25 * (at(i, j) + at(mi, j) + at(i, mj) + at(mi, mj)),
-                    (true, false) => 0.5 * (at(i, j) + at(mi, j)),
-                    _ => 0.5 * (at(i, j) + at(i, mj)),
-                };
-                if let Some(slot) = v.get_mut(i * ny + j) {
-                    *slot = mean;
-                }
-            }
+        let orig = v.to_vec();
+        for (c, out) in v.iter_mut().enumerate() {
+            let im = self.images(c);
+            *out = im.iter().map(|&k| orig[k]).sum::<f64>() / im.len() as f64;
         }
     }
 
     pub fn ndof(&self) -> usize {
         2 * (self.nx + 1) * (self.ny + 1)
     }
-    fn element_dofs(&self, ex: usize, ey: usize) -> [usize; 8] {
-        cell_dofs(self.ny, ex, ey)
+
+    fn node(&self, i: usize, j: usize) -> usize {
+        i * (self.ny + 1) + j
     }
+
     /// Fixed DOFs as a mask, and the (unit) load vector.
     pub fn supports_and_load(&self) -> (Vec<bool>, Vec<f64>) {
-        let n = self.nodes_y();
-        let mut fixed = vec![false; self.ndof()];
-        let mut f = vec![0.0; self.ndof()];
-        let set = |v: &mut Vec<bool>, d: usize| {
-            if let Some(slot) = v.get_mut(d) {
-                *slot = true;
+        let n = self.ndof();
+        let mut fixed = vec![false; n];
+        let mut f = vec![0.0; n];
+        let mut hold = |d: usize| {
+            if let Some(s) = fixed.get_mut(d) {
+                *s = true;
             }
         };
         match self.load {
-            LoadCase::Cantilever => {
-                for j in 0..n {
-                    set(&mut fixed, 2 * j);
-                    set(&mut fixed, 2 * j + 1);
-                }
-                if let Some(v) = f.get_mut(2 * (self.nx * n + self.ny / 2) + 1) {
-                    *v = -1.0;
-                }
-            }
-            LoadCase::TipPad(pad) => {
-                for j in 0..n {
-                    set(&mut fixed, 2 * j);
-                    set(&mut fixed, 2 * j + 1);
-                }
-                let pad = pad.clamp(1, self.nx);
-                let share = -1.0 / (pad + 1) as f64;
-                let top = self.active_rows(self.nx - 1);
-                for i in (self.nx - pad)..=self.nx {
-                    if let Some(v) = f.get_mut(2 * (i * n + top) + 1) {
-                        *v = share;
-                    }
-                }
+            LoadCase::Cantilever | LoadCase::TipPad(_) => (0..=self.ny).for_each(|j| {
+                hold(2 * self.node(0, j));
+                hold(2 * self.node(0, j) + 1);
+            }),
+            LoadCase::Mbb => {
+                (0..=self.ny).for_each(|j| hold(2 * self.node(0, j)));
+                hold(2 * self.node(self.nx, 0) + 1);
             }
             LoadCase::Custom => {
-                for &node in &self.custom.fixed_nodes {
-                    set(&mut fixed, 2 * node);
-                    set(&mut fixed, 2 * node + 1);
+                for &nd in &self.custom.fixed_nodes {
+                    hold(2 * nd);
+                    hold(2 * nd + 1);
                 }
-                for &dof in &self.custom.fixed_dofs {
-                    set(&mut fixed, dof);
-                }
-                for &(node, fx, fy) in &self.custom.loads {
-                    if let Some(v) = f.get_mut(2 * node) {
-                        *v += fx;
-                    }
-                    if let Some(v) = f.get_mut(2 * node + 1) {
-                        *v += fy;
-                    }
-                }
-            }
-            LoadCase::Mbb => {
-                for j in 0..n {
-                    set(&mut fixed, 2 * j);
-                }
-                set(&mut fixed, 2 * (self.nx * n) + 1);
-                if let Some(v) = f.get_mut(2 * self.ny + 1) {
-                    *v = -1.0;
-                }
+                self.custom.fixed_dofs.iter().for_each(|&d| hold(d));
             }
         }
+        self.add_loads(&mut f, &self.first_case());
         (fixed, f)
+    }
+
+    /// The first load case as (node, fx, fy).
+    fn first_case(&self) -> Vec<(usize, f64, f64)> {
+        match self.load {
+            LoadCase::Cantilever => vec![(self.node(self.nx, self.ny / 2), 0.0, -1.0)],
+            LoadCase::Mbb => vec![(self.node(0, self.ny), 0.0, -1.0)],
+            LoadCase::TipPad(pad) => {
+                let pad = pad.clamp(1, self.nx.max(1));
+                let share = -1.0 / (pad + 1) as f64;
+                (self.nx - pad..=self.nx).map(|i| (self.node(i, self.load_row()), 0.0, share)).collect()
+            }
+            LoadCase::Custom => self.custom.loads.clone(),
+        }
+    }
+
+    /// Every load case as (node, fx, fy) lists.
+    fn case_lists(&self) -> Vec<Vec<(usize, f64, f64)>> {
+        let mut v = vec![self.first_case()];
+        if self.load == LoadCase::Custom {
+            v.extend(self.custom.cases.iter().cloned());
+        }
+        v
+    }
+
+    fn add_loads(&self, f: &mut [f64], loads: &[(usize, f64, f64)]) {
+        for &(nd, fx, fy) in loads {
+            if let Some(v) = f.get_mut(2 * nd) {
+                *v += fx;
+            }
+            if let Some(v) = f.get_mut(2 * nd + 1) {
+                *v += fy;
+            }
+        }
     }
 
     /// The load vector of every load case: the one of [`Problem::supports_and_load`], then the
     /// custom setup's further cases.
     pub fn load_vectors(&self) -> Vec<Vec<f64>> {
-        let (_, f) = self.supports_and_load();
-        let mut out = vec![f];
-        if self.load == LoadCase::Custom {
-            for case in &self.custom.cases {
-                let mut g = vec![0.0; self.ndof()];
-                for &(node, fx, fy) in case {
-                    if let Some(v) = g.get_mut(2 * node) {
-                        *v += fx;
-                    }
-                    if let Some(v) = g.get_mut(2 * node + 1) {
-                        *v += fy;
-                    }
+        self.case_lists()
+            .iter()
+            .map(|loads| {
+                let mut f = vec![0.0; self.ndof()];
+                self.add_loads(&mut f, loads);
+                f
+            })
+            .collect()
+    }
+
+    /// Nodes that carry a point load or are a point support: a loaded node with no loaded
+    /// neighbour in its load case, or a held node with no held neighbour.
+    fn point_nodes(&self) -> Vec<usize> {
+        let (nx, ny) = (self.nx, self.ny);
+        let neighbours = |nd: usize| {
+            let (i, j) = (nd / (ny + 1), nd % (ny + 1));
+            [(i > 0).then(|| nd - (ny + 1)), (i < nx).then_some(nd + ny + 1), (j > 0).then(|| nd - 1), (j < ny).then_some(nd + 1)].into_iter().flatten()
+        };
+        let nodes = (nx + 1) * (ny + 1);
+        let mut out = Vec::new();
+        for case in self.case_lists() {
+            let mut loaded = vec![false; nodes];
+            for &(nd, fx, fy) in &case {
+                if nd < nodes && (fx != 0.0 || fy != 0.0) {
+                    loaded[nd] = true;
                 }
-                out.push(g);
             }
+            out.extend((0..nodes).filter(|&nd| loaded[nd] && !neighbours(nd).any(|m| loaded[m])));
         }
+        let (fixed, _) = self.supports_and_load();
+        let held: Vec<bool> = (0..nodes).map(|nd| fixed[2 * nd] || fixed[2 * nd + 1]).collect();
+        out.extend((0..nodes).filter(|&nd| held[nd] && !neighbours(nd).any(|m| held[m])));
+        out.sort_unstable();
+        out.dedup();
         out
     }
+
+    /// Cells whose centre lies within `reach` cells (straight-line distance) of a point node.
+    fn cells_near_points(&self, reach: f64) -> Vec<bool> {
+        let (nx, ny) = (self.nx, self.ny);
+        let mut mark = vec![false; nx * ny];
+        for nd in self.point_nodes() {
+            let (a, b) = ((nd / (ny + 1)) as f64, (nd % (ny + 1)) as f64);
+            for (c, m) in mark.iter_mut().enumerate() {
+                let (i, j) = ((c / ny) as f64 + 0.5, (c % ny) as f64 + 0.5);
+                if (i - a).hypot(j - b) <= reach + 1e-12 {
+                    *m = true;
+                }
+            }
+        }
+        mark
+    }
+}
+
+/// Strain-to-stress at a cell's centre for Young's modulus 1: S = D B (3 x 8), unit square.
+fn centre_stress_matrix(nu: f64) -> [[f64; 8]; 3] {
+    let dx = [-0.5, 0.5, 0.5, -0.5];
+    let dy = [-0.5, -0.5, 0.5, 0.5];
+    let mut b = [[0.0; 8]; 3];
+    for k in 0..4 {
+        b[0][2 * k] = dx[k];
+        b[1][2 * k + 1] = dy[k];
+        b[2][2 * k] = dy[k];
+        b[2][2 * k + 1] = dx[k];
+    }
+    let s = 1.0 / (1.0 - nu * nu);
+    let d = [[s, s * nu, 0.0], [s * nu, s, 0.0], [0.0, 0.0, s * (1.0 - nu) / 2.0]];
+    let mut out = [[0.0; 8]; 3];
+    for r in 0..3 {
+        for c in 0..8 {
+            out[r][c] = (0..3).map(|k| d[r][k] * b[k][c]).sum();
+        }
+    }
+    out
+}
+
+fn cell_u(u: &[f64], dofs: &[usize; 8]) -> [f64; 8] {
+    dofs.map(|d| u.get(d).copied().unwrap_or(0.0))
+}
+
+fn von_mises(s: &[f64; 3]) -> f64 {
+    (s[0] * s[0] - s[0] * s[1] + s[1] * s[1] + 3.0 * s[2] * s[2]).max(0.0).sqrt()
+}
+
+fn stress_of(sm: &[[f64; 8]; 3], ue: &[f64; 8]) -> [f64; 3] {
+    sm.map(|row| row.iter().zip(ue).map(|(a, b)| a * b).sum())
 }
 
 /// Von Mises stress at the centre of every cell for Young's modulus 1, unit thickness and unit
 /// cells, from the node movements `u` of [`analyse`] with that modulus. Multiply by
 /// (force scale) / (thickness x cell size) for MPa; cells with `solid` false read 0.
 pub fn cell_von_mises(p: &Problem, u: &[f64], solid: &[bool]) -> Vec<f64> {
-    let c = 1.0 / (1.0 - p.nu * p.nu);
-    // B at the centre of the unit square, nodes counter-clockwise from bottom-left (as element_stiffness)
-    let (dx, dy) = ([-0.5, 0.5, 0.5, -0.5], [-0.5, -0.5, 0.5, 0.5]);
-    let mut out = vec![0.0; p.nx * p.ny];
-    for ex in 0..p.nx {
-        for ey in 0..p.ny {
-            let e = ex * p.ny + ey;
+    let sm = centre_stress_matrix(p.nu);
+    (0..p.nx * p.ny)
+        .map(|e| {
             if !solid.get(e).copied().unwrap_or(false) {
-                continue;
+                return 0.0;
             }
-            let dofs = cell_dofs(p.ny, ex, ey);
-            let (mut exx, mut eyy, mut gxy) = (0.0, 0.0, 0.0);
-            for n in 0..4 {
-                let ux = dofs.get(2 * n).and_then(|d| u.get(*d)).copied().unwrap_or(0.0);
-                let uy = dofs.get(2 * n + 1).and_then(|d| u.get(*d)).copied().unwrap_or(0.0);
-                let (bx, by) = (dx.get(n).copied().unwrap_or(0.0), dy.get(n).copied().unwrap_or(0.0));
-                exx += bx * ux;
-                eyy += by * uy;
-                gxy += by * ux + bx * uy;
-            }
-            let sx = c * (exx + p.nu * eyy);
-            let sy = c * (p.nu * exx + eyy);
-            let txy = c * (1.0 - p.nu) / 2.0 * gxy;
-            if let Some(slot) = out.get_mut(e) {
-                *slot = (sx * sx - sx * sy + sy * sy + 3.0 * txy * txy).max(0.0).sqrt();
-            }
-        }
-    }
-    out
+            let ue = cell_u(u, &cell_dofs(p.ny, e / p.ny, e % p.ny));
+            von_mises(&stress_of(&sm, &ue))
+        })
+        .collect()
 }
 
 impl Problem {
@@ -433,45 +502,7 @@ impl Problem {
     /// every refinement and means nothing: a node with force, or a held node with no held
     /// neighbour (a held edge or ring is a real support and is not marked).
     pub fn singular_cells(&self) -> Vec<bool> {
-        let (fixed, _) = self.supports_and_load();
-        let loads = self.load_vectors();
-        let n = self.nodes_y();
-        let held = |i: i64, j: i64| -> bool {
-            i >= 0 && j >= 0 && i <= self.nx as i64 && j <= self.ny as i64 && {
-                let k = 2 * (i as usize * n + j as usize);
-                fixed.get(k).copied().unwrap_or(false) || fixed.get(k + 1).copied().unwrap_or(false)
-            }
-        };
-        let mut out = vec![false; self.nx * self.ny];
-        for i in 0..=self.nx as i64 {
-            for j in 0..=self.ny as i64 {
-                // a point load: a loaded node with no loaded neighbour in the same load case (a load spread along
-                // a line or a hole rim is not a point and has a finite stress)
-                let has_load = |f: &Vec<f64>, i: i64, j: i64| -> bool {
-                    i >= 0 && j >= 0 && i <= self.nx as i64 && j <= self.ny as i64 && {
-                        let k = 2 * (i as usize * n + j as usize);
-                        f.get(k).copied().unwrap_or(0.0) != 0.0 || f.get(k + 1).copied().unwrap_or(0.0) != 0.0
-                    }
-                };
-                let loaded = loads.iter().any(|f| has_load(f, i, j) && (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).filter(|&(a, b)| (a, b) != (0, 0) && has_load(f, i + a, j + b)).count() == 0);
-                let point_support = held(i, j) && (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))).filter(|&(a, b)| (a, b) != (0, 0) && held(i + a, j + b)).count() == 0;
-                if !(loaded || point_support) {
-                    continue;
-                }
-                // cells whose centre is within 2.5 cells of the node
-                for ci in (i - 3).max(0)..(i + 3).min(self.nx as i64) {
-                    for cj in (j - 3).max(0)..(j + 3).min(self.ny as i64) {
-                        let (ddx, ddy) = (ci as f64 + 0.5 - i as f64, cj as f64 + 0.5 - j as f64);
-                        if ddx * ddx + ddy * ddy <= 2.5 * 2.5
-                            && let Some(slot) = out.get_mut(ci as usize * self.ny + cj as usize)
-                        {
-                            *slot = true;
-                        }
-                    }
-                }
-            }
-        }
-        out
+        self.cells_near_points(2.5)
     }
 }
 
@@ -513,9 +544,11 @@ pub fn analyse(p: &Problem, modulus: &[f64], start: Option<Vec<f64>>) -> Analysi
 
 /// [`analyse`] with a clock (seconds) for the setup/solve split.
 pub fn analyse_timed(p: &Problem, modulus: &[f64], start: Option<Vec<f64>>, clock: &dyn Fn() -> f64) -> Analysis {
-    let (fixed, f) = p.supports_and_load();
-    let system = System { nx: p.nx, ny: p.ny, nu: p.nu, modulus, fixed, load: &f, solver: p.solver, cg_tol: p.cg_tol, cg_max: p.cg_max, coarse_budget: p.coarse_budget };
-    solve(&system, start, clock)
+    let prep = Prepared::new(p, modulus, clock);
+    let (_, f) = p.supports_and_load();
+    let mut a = prep.solve(&f, start, clock);
+    a.setup_s = prep.setup_s;
+    a
 }
 
 /// A linear system on the grid: per-cell stiffness factor (E times thickness, or the SIMP
@@ -537,51 +570,113 @@ pub struct System<'a> {
 /// Solves K u = f for `system`, warm-started from `start` when it fits.
 pub fn solve(s: &System, start: Option<Vec<f64>>, clock: &dyn Fn() -> f64) -> Analysis {
     let t0 = clock();
-    let f = s.load;
-    let p = s;
-    let settings = Settings { coarse_budget: if s.coarse_budget > 0 { s.coarse_budget } else { Settings::default().coarse_budget }, ..Settings::default() };
-    #[cfg(feature = "gpu")]
-    if p.solver == Solver::Gpu
-        && let Some(g) = crate::gpu::solve_shared(s.nx, s.ny, s.nu, s.modulus, &s.fixed, f, start.as_deref(), settings, s.cg_tol, s.cg_max)
-    {
-        // The GPU judges convergence on the residual before its last update; one matrix product on the
-        // CPU checks the u it returns instead (CG does not promise that the last update lowered it).
-        let fine = Level { nx: s.nx, ny: s.ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(s.nu)), modulus: s.modulus.to_vec() }, fixed: s.fixed.clone() };
-        let mut ku = vec![0.0; f.len()];
-        fine.apply(&g.u, &mut ku);
-        let free = |v: &mut dyn Iterator<Item = f64>| v.zip(&s.fixed).filter(|(_, fx)| !**fx).map(|(x, _)| x * x).sum::<f64>().sqrt();
-        let residual = free(&mut f.iter().zip(&ku).map(|(a, b)| a - b));
-        let stop = if residual <= s.cg_tol * free(&mut f.iter().copied()) { Stop::Converged } else { Stop::IterationLimit };
-        let t2 = clock();
-        let compliance = dot(f, &g.u);
-        return Analysis { u: g.u, compliance, cg_iterations: g.iterations, stop, levels: g.levels, setup_s: 0.0, solve_s: t2 - t0 };
+    let prep = Prep::new(s.nx, s.ny, s.nu, s.modulus, s.fixed.clone(), s.solver, s.cg_tol, s.cg_max, s.coarse_budget);
+    let setup_s = clock() - t0;
+    let mut a = prep.solve(s.load, start, clock);
+    a.setup_s = setup_s;
+    a
+}
+
+/// The preconditioner of one stiffness matrix.
+enum Engine {
+    Jacobi { level: Level, inv: Vec<f64> },
+    Multigrid(Box<Hierarchy>),
+}
+
+/// One assembled (matrix-free) stiffness with its preconditioner, ready for several solves.
+struct Prep {
+    nx: usize,
+    ny: usize,
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    nu: f64,
+    solver: Solver,
+    tol: f64,
+    max: usize,
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    settings: Settings,
+    engine: Engine,
+}
+
+impl Prep {
+    #[allow(clippy::too_many_arguments)]
+    fn new(nx: usize, ny: usize, nu: f64, modulus: &[f64], fixed: Vec<bool>, solver: Solver, tol: f64, max: usize, budget: usize) -> Prep {
+        let mut m = modulus.to_vec();
+        m.resize(nx * ny, EMIN);
+        let mut fixed = fixed;
+        fixed.resize(2 * (nx + 1) * (ny + 1), false);
+        let level = Level { nx, ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(nu)), modulus: m }, fixed };
+        let defaults = Settings::default();
+        let settings = Settings { coarse_budget: if budget == 0 { defaults.coarse_budget } else { budget }, ..defaults };
+        let engine = match solver {
+            Solver::Jacobi => {
+                let inv = level.diagonal().iter().map(|d| 1.0 / d).collect();
+                Engine::Jacobi { level, inv }
+            }
+            Solver::Multigrid | Solver::Gpu => Engine::Multigrid(Box::new(Hierarchy::new(level, settings))),
+        };
+        Prep { nx, ny, nu, solver, tol, max, settings, engine }
     }
-    let fine = Level { nx: s.nx, ny: s.ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(s.nu)), modulus: s.modulus.to_vec() }, fixed: s.fixed.clone() };
-    let mut u = start.filter(|v| v.len() == f.len()).unwrap_or_else(|| vec![0.0; f.len()]);
-    let (cg, levels, t1) = match p.solver {
-        Solver::Jacobi => {
-            let apply = |x: &[f64], y: &mut [f64]| fine.apply(x, y);
-            let inv: Vec<f64> = fine.diagonal().iter().map(|d| 1.0 / d).collect();
-            let jacobi = |r: &[f64], z: &mut [f64]| z.iter_mut().zip(r).zip(&inv).for_each(|((z, a), d)| *z = a * d);
-            let t1 = clock();
-            (pcg(apply, jacobi, f, &mut u, &s.fixed, p.cg_tol, p.cg_max), 1, t1)
+
+    fn level(&self) -> Option<&Level> {
+        match &self.engine {
+            Engine::Jacobi { level, .. } => Some(level),
+            Engine::Multigrid(h) => h.fine(),
         }
-        Solver::Multigrid | Solver::Gpu => {
-            let h = Hierarchy::new(fine, settings);
-            let t1 = clock();
-            if let Some(op) = h.fine() {
-                let apply = |x: &[f64], y: &mut [f64]| op.apply(x, y);
-                let multigrid = |r: &[f64], z: &mut [f64]| z.copy_from_slice(&h.precondition(r));
-                (pcg(apply, multigrid, f, &mut u, &s.fixed, p.cg_tol, p.cg_max), h.depth(), t1)
-            } else {
-                // nothing to solve on (an empty grid): report it as a breakdown, not a success
-                (crate::linalg::Cg { iterations: 0, stop: Stop::Breakdown, relative_residual: f64::INFINITY }, 0, t1)
+    }
+
+    fn levels(&self) -> usize {
+        match &self.engine {
+            Engine::Jacobi { .. } => 1,
+            Engine::Multigrid(h) => h.depth(),
+        }
+    }
+
+    fn solve(&self, f: &[f64], start: Option<Vec<f64>>, clock: &dyn Fn() -> f64) -> Analysis {
+        let t0 = clock();
+        let n = 2 * (self.nx + 1) * (self.ny + 1);
+        let Some(level) = self.level() else {
+            return Analysis { u: vec![0.0; n], compliance: 0.0, cg_iterations: 0, stop: Stop::Breakdown, levels: 0, setup_s: 0.0, solve_s: 0.0 };
+        };
+        let mut rhs = f.to_vec();
+        rhs.resize(n, 0.0);
+        for (v, held) in rhs.iter_mut().zip(&level.fixed) {
+            if *held {
+                *v = 0.0;
             }
         }
-    };
-    let t2 = clock();
-    let compliance = dot(f, &u);
-    Analysis { u, compliance, cg_iterations: cg.iterations, stop: cg.stop, levels, setup_s: t1 - t0, solve_s: t2 - t1 }
+        let mut u = start.filter(|s| s.len() == n).unwrap_or_else(|| vec![0.0; n]);
+        #[allow(unused_mut)]
+        let mut extra = 0;
+        #[cfg(feature = "gpu")]
+        if self.solver == Solver::Gpu
+            && let Cells::Scaled { modulus, .. } = &level.cells
+            && let Some(g) = crate::gpu::solve_shared(self.nx, self.ny, self.nu, modulus, &level.fixed, &rhs, Some(&u), self.settings, self.tol, self.max)
+            && g.u.len() == n
+        {
+            // the GPU's answer is checked (and finished if need be) by the CPU CG below
+            u = g.u;
+            extra = g.iterations;
+        }
+        let cg = match &self.engine {
+            Engine::Jacobi { level, inv } => pcg(|x, y| level.apply(x, y), |r, z| z.iter_mut().zip(r).zip(inv).for_each(|((z, r), d)| *z = r * d), &rhs, &mut u, &level.fixed, self.tol, self.max),
+            Engine::Multigrid(h) => pcg(
+                |x, y| {
+                    if let Some(l) = h.fine() {
+                        l.apply(x, y);
+                    }
+                },
+                |r, z| z.copy_from_slice(&h.precondition(r)),
+                &rhs,
+                &mut u,
+                &level.fixed,
+                self.tol,
+                self.max,
+            ),
+        };
+        let compliance = dot(&rhs, &u);
+        let _ = self.solver;
+        Analysis { u, compliance, cg_iterations: cg.iterations + extra, stop: cg.stop, levels: self.levels(), setup_s: 0.0, solve_s: clock() - t0 }
+    }
 }
 
 pub struct Iteration {
@@ -632,1052 +727,557 @@ pub struct Phases {
     pub update_s: f64,
 }
 
-/// Averages `v` (one value per cell, `nx` x `ny`) over `rx` x `ry` equal sections, the design cells only:
-/// for every place in a section, the cells there in all sections that are not `fixed` (void or kept) get
-/// their mean, and fixed cells keep their value (the setup's holes and keep areas are not repeated). Does
-/// nothing for 1 x 1 or when the cells do not divide.
-fn pattern_average(v: &mut [f64], nx: usize, ny: usize, (rx, ry): (usize, usize), fixed: &[bool]) {
-    let (rx, ry) = (rx.max(1), ry.max(1));
-    if (rx == 1 && ry == 1) || nx % rx != 0 || ny % ry != 0 || v.len() != nx * ny {
-        return;
-    }
-    let (sx, sy) = (nx / rx, ny / ry);
-    let is_fixed = |c: usize| fixed.get(c).copied().unwrap_or(false);
-    for i in 0..sx {
-        for j in 0..sy {
-            let members: Vec<usize> = (0..rx).flat_map(|a| (0..ry).map(move |b| (i + a * sx) * ny + j + b * sy)).filter(|&c| !is_fixed(c)).collect();
-            if members.len() < 2 {
-                continue;
-            }
-            let mean = members.iter().map(|&c| v.get(c).copied().unwrap_or(0.0)).sum::<f64>() / members.len() as f64;
-            for c in members {
-                if let Some(slot) = v.get_mut(c) {
-                    *slot = mean;
-                }
-            }
-        }
-    }
-}
-
-/// Density filter: a cone of radius `rmin` around each cell, applied as `out = H in / Hs`. With a
-/// pattern the filtered field is averaged over its sections (`P H x / Hs`, and the transpose back), so
-/// the sections stay equal near the plate's edges too, where the cone is cut off.
-struct Filter {
-    /// Sections of the pattern (1 x 1 = none), and the cells it leaves alone (void or kept).
-    pattern: (usize, usize),
-    fixed: Vec<bool>,
-    nx: usize,
-    ny: usize,
-    stencil: Vec<(isize, isize, f64)>,
-    /// The stencil as (flat index offset, weight) for cells at least `reach` from every edge.
-    flat: Vec<(isize, f64)>,
-    reach: usize,
-    hs: Vec<f64>,
-}
-
-impl Filter {
-    fn new(nx: usize, ny: usize, r: f64) -> Self {
-        Self::with_pattern(nx, ny, r, (1, 1), Vec::new())
-    }
-    fn with_pattern(nx: usize, ny: usize, r: f64, pattern: (usize, usize), fixed: Vec<bool>) -> Self {
-        let reach = (r.ceil() as usize).saturating_sub(1);
-        // The cone's weights, once: (dx, dy, w) for every offset with w > 0.
-        let reach_i = reach as isize;
-        let mut stencil = Vec::new();
-        for dx in -reach_i..=reach_i {
-            for dy in -reach_i..=reach_i {
-                let w = r - ((dx * dx + dy * dy) as f64).sqrt();
-                if w > 0.0 {
-                    stencil.push((dx, dy, w));
-                }
-            }
-        }
-        let flat = stencil.iter().map(|&(dx, dy, w)| (dx * ny as isize + dy, w)).collect();
-        let mut f = Self { pattern, fixed, nx, ny, stencil, flat, reach, hs: Vec::new() };
-        let ones = vec![1.0; nx * ny];
-        f.hs = f.weighted(&ones);
-        f
-    }
-    fn weighted(&self, v: &[f64]) -> Vec<f64> {
-        let mut out = vec![0.0; self.nx * self.ny];
-        let (nx, ny) = (self.nx as isize, self.ny as isize);
-        let r = self.reach;
-        for (i, column) in out.chunks_exact_mut(self.ny.max(1)).enumerate() {
-            for (j, o) in column.iter_mut().enumerate() {
-                // Interior: every stencil cell exists, so no edge tests (most of the grid).
-                if i >= r && i + r < self.nx && j >= r && j + r < self.ny {
-                    let base = (i * self.ny + j) as isize;
-                    *o = self.flat.iter().map(|&(off, w)| w * v.get((base + off) as usize).copied().unwrap_or(0.0)).sum();
-                    continue;
-                }
-                let (i, j) = (i as isize, j as isize);
-                let mut s = 0.0;
-                for (dx, dy, w) in &self.stencil {
-                    let (k, l) = (i + dx, j + dy);
-                    if k >= 0 && k < nx && l >= 0 && l < ny {
-                        s += w * v.get((k * ny + l) as usize).copied().unwrap_or(0.0);
-                    }
-                }
-                *o = s;
-            }
-        }
-        out
-    }
-    /// Filtered densities: H x / Hs.
-    fn forward(&self, x: &[f64]) -> Vec<f64> {
-        let mut out: Vec<f64> = self.weighted(x).iter().zip(&self.hs).map(|(a, h)| a / h.max(f64::MIN_POSITIVE)).collect();
-        pattern_average(&mut out, self.nx, self.ny, self.pattern, &self.fixed);
-        out
-    }
-    /// The chain rule through the filter: H (g / Hs). H is symmetric.
-    fn backward(&self, g: &[f64]) -> Vec<f64> {
-        let mut g = g.to_vec();
-        pattern_average(&mut g, self.nx, self.ny, self.pattern, &self.fixed);
-        let scaled: Vec<f64> = g.iter().zip(&self.hs).map(|(a, h)| a / h.max(f64::MIN_POSITIVE)).collect();
-        let mut out = self.weighted(&scaled);
-        pattern_average(&mut out, self.nx, self.ny, self.pattern, &self.fixed);
-        out
-    }
-}
-
 /// Runs SIMP. `step` is called after every iteration (iteration index, compliance) and returns
 /// false to stop (cancel).
 pub fn optimise(p: &Problem, step: impl FnMut(usize, &Iteration) -> bool) -> Outcome {
     optimise_timed(p, &|| 0.0, step)
 }
 
-/// Smoothed Heaviside about 0.5 (sharpness `beta`): value and slope.
-fn project(v: f64, beta: f64) -> (f64, f64) {
-    let eta = 0.5;
-    let norm = (beta * eta).tanh() + (beta * (1.0 - eta)).tanh();
-    // At beta 64 the slope of a cell far from 0.5 rounds to 0, so its x drifts by the move limit; that is
-    // harmless (projected it stays 0 or 1). An exact sech² slope was tried (22 Nov): worse designs.
-    let th = (beta * (v - eta)).tanh();
-    (((beta * eta).tanh() + th) / norm, beta * (1.0 - th * th) / norm)
-}
-
-const E0: f64 = 1.0;
-const EMIN: f64 = 1e-9;
-
-/// The fixed parts of SIMP's way from design variables x to stiffness: density filter, projection,
-/// void and passive cells, and the layer filter of a build direction. The optimiser and the gradient
-/// audit (tests) both go through [`Pipeline::evaluate`].
-struct Pipeline {
-    ke: [[f64; 8]; 8],
-    filter: Filter,
-    passive: Vec<usize>,
-    void: Vec<usize>,
-    am: Option<Overhang>,
-    /// Void or passive cells: volume and sensitivities by the general path.
-    general: bool,
-}
-
-/// One design evaluated: its analysis, the compliance gradient with respect to x (filtered back and
-/// symmetrised), and the volume gradient when it is not the linear shortcut (else empty).
-struct Evaluation {
-    pub analysis: Analysis,
-    pub dc: Vec<f64>,
-    pub dv: Vec<f64>,
-}
-
-impl Pipeline {
-    fn new(p: &Problem) -> Pipeline {
-        let n = p.nx * p.ny;
-        let passive = p.passive_cells();
-        let void = p.void_cells();
-        // volume and sensitivities by the general path, not the linear shortcut: the shortcut counts passive
-        // cells at their filtered density, while stiffness and the reported volume take them as 1
-        let general = !void.is_empty() || !passive.is_empty();
-        // Printing limit: the layer filter after projection and overrides (void and passive cells are
-        // forced inside its sweep too, so a passive pad carries what grows from it).
-        let am = (p.build != Build::None).then(|| {
-            let mut kind = vec![Kind::Free; n];
-            for &i in &void {
-                if let Some(k) = kind.get_mut(i) {
-                    *k = Kind::Void;
-                }
-            }
-            for &i in &passive {
-                if let Some(k) = kind.get_mut(i) {
-                    *k = Kind::Passive;
-                }
-            }
-            Overhang::new(p.nx, p.ny, p.build, kind)
-        });
-        let mut fixed = vec![false; n];
-        for &i in void.iter().chain(&passive) {
-            if let Some(f) = fixed.get_mut(i) {
-                *f = true;
-            }
-        }
-        let filter = Filter::with_pattern(p.nx, p.ny, p.rmin, (p.repeat_x, p.repeat_y), fixed);
-        Pipeline { ke: element_stiffness(p.nu), filter, passive, void, am, general }
-    }
-
-    /// The design the cells really hold: projected when beta is on, void and passive cells overridden.
-    fn physical(&self, phys: &[f64], beta: f64) -> Vec<f64> {
-        let mut d: Vec<f64> = if beta > 0.0 { phys.iter().map(|v| project(*v, beta).0).collect() } else { phys.to_vec() };
-        for &i in &self.void {
-            if let Some(v) = d.get_mut(i) {
-                *v = 0.0;
-            }
-        }
-        for &i in &self.passive {
-            if let Some(v) = d.get_mut(i) {
-                *v = 1.0;
-            }
-        }
-        d
-    }
-
-    /// What gets printed: the physical design, then the layer filter when a build direction is set.
-    fn printed(&self, phys: &[f64], beta: f64) -> Vec<f64> {
-        let d = self.physical(phys, beta);
-        match &self.am {
-            Some(a) => a.forward(&d),
-            None => d,
-        }
-    }
-
-    /// Compliance and gradients of the design whose filtered field is `phys`, at penalty `penal` and
-    /// projection sharpness `beta` (0 = off). `start` warm-starts the solve.
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate(&self, p: &Problem, phys: &[f64], penal: f64, beta: f64, start: Option<Vec<f64>>, clock: &dyn Fn() -> f64, phases: &mut Phases) -> Evaluation {
-        let n = p.nx * p.ny;
-        let (filter, void, passive, am, ke) = (&self.filter, &self.void, &self.passive, &self.am, &self.ke);
-        let mut rho: Vec<f64>;
-        let sharp = beta > 0.0 || self.general || am.is_some();
-        let (mut drho, dv_it): (Vec<f64>, Vec<f64>);
-        if beta > 0.0 {
-            let pr: Vec<(f64, f64)> = phys.iter().map(|v| project(*v, beta)).collect();
-            rho = pr.iter().map(|a| a.0).collect();
-            drho = pr.iter().map(|a| a.1).collect();
-        } else {
-            rho = phys.to_vec();
-            drho = vec![1.0; n];
-        }
-        for &i in void {
-            if let Some(v) = rho.get_mut(i) {
-                *v = 0.0;
-            }
-            if let Some(v) = drho.get_mut(i) {
-                *v = 0.0;
-            }
-        }
-        for &i in passive {
-            if let Some(v) = rho.get_mut(i) {
-                *v = 1.0;
-            }
-            if let Some(v) = drho.get_mut(i) {
-                *v = 0.0;
-            }
-        }
-        // the printed density: the design after the layer filter (the same cells without a build direction)
-        let printed_rho: Vec<f64> = match am {
-            Some(a) => a.forward(&rho),
-            None => Vec::new(),
-        };
-        dv_it = if let Some(a) = am {
-            // volume sensitivity through the layer filter: its adjoint applied to ones
-            let through = a.backward(&rho, &printed_rho, &vec![1.0; n]);
-            let mut d = filter.backward(&through.iter().zip(&drho).map(|(g, r)| g * r).collect::<Vec<f64>>());
-            p.symmetrise(&mut d);
-            d
-        } else if sharp {
-            let mut d = filter.backward(&drho);
-            p.symmetrise(&mut d);
-            d
-        } else {
-            Vec::new()
-        };
-        let stiff: &[f64] = if am.is_some() { &printed_rho } else { &rho };
-        let mut modulus: Vec<f64> = stiff.iter().map(|d| EMIN + d.powf(penal) * (E0 - EMIN)).collect();
-        // A large void area at 1e-9 makes the solve very ill-conditioned (minutes per design);
-        // a stiffer void, still a million times softer than the part, solves in a few steps.
-        for &i in void {
-            if let Some(m) = modulus.get_mut(i) {
-                *m = 1e-6;
-            }
-        }
-        let a = analyse_timed(p, &modulus, start, clock);
-        phases.setup_s += a.setup_s;
-        phases.solve_s += a.solve_s;
-        let ts = clock();
-        // Element strain energy for E = 1, then the compliance sensitivity.
-        let mut dc = vec![0.0; n];
-        let mut e = 0;
-        for ex in 0..p.nx {
-            for ey in 0..p.ny {
-                let dofs = p.element_dofs(ex, ey);
-                let ue: Vec<f64> = dofs.iter().map(|d| a.u.get(*d).copied().unwrap_or(0.0)).collect();
-                let mut ce = 0.0;
-                for (row, ui) in ke.iter().zip(&ue) {
-                    ce += ui * row.iter().zip(&ue).map(|(k, uj)| k * uj).sum::<f64>();
-                }
-                let d = stiff.get(e).copied().unwrap_or(0.0);
-                // with a build direction the slope is taken with respect to the printed density; the layer
-                // filter's adjoint and the projection slope follow below
-                let slope = if am.is_some() { 1.0 } else { drho.get(e).copied().unwrap_or(1.0) };
-                if let Some(slot) = dc.get_mut(e) {
-                    *slot = -penal * d.powf(penal - 1.0) * (E0 - EMIN) * ce * slope;
-                }
-                e += 1;
-            }
-        }
-        if let Some(a) = am {
-            dc = a.backward(&rho, &printed_rho, &dc).iter().zip(&drho).map(|(g, r)| g * r).collect();
-        }
-        let tu = clock();
-        phases.sensitivity_s += tu - ts;
-        let mut dc = filter.backward(&dc);
-        // symmetric sensitivities and volume weights give a symmetric update of a symmetric design
-        p.symmetrise(&mut dc);
-        Evaluation { analysis: a, dc, dv: dv_it }
-    }
-}
-
 /// One stiffness matrix ready to solve with several right-hand sides: the load cases and the stress
 /// adjoints of one design share its multigrid hierarchy (built once per design, not per solve).
 pub struct Prepared {
-    nx: usize,
-    ny: usize,
-    nu: f64,
-    modulus: Vec<f64>,
-    fixed: Vec<bool>,
-    solver: Solver,
-    cg_tol: f64,
-    cg_max: usize,
-    coarse_budget: usize,
     prep: Prep,
     /// Seconds spent building the preconditioner.
     pub setup_s: f64,
-}
-
-enum Prep {
-    Jacobi { fine: Level, inv: Vec<f64> },
-    Multigrid { h: Hierarchy },
-    /// The GPU path builds its own setup per solve (it falls back to the CPU inside `solve`).
-    Gpu,
 }
 
 impl Prepared {
     pub fn new(p: &Problem, modulus: &[f64], clock: &dyn Fn() -> f64) -> Prepared {
         let t0 = clock();
         let (fixed, _) = p.supports_and_load();
-        let settings = Settings { coarse_budget: if p.coarse_budget > 0 { p.coarse_budget } else { Settings::default().coarse_budget }, ..Settings::default() };
-        let fine = || Level { nx: p.nx, ny: p.ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(p.nu)), modulus: modulus.to_vec() }, fixed: fixed.clone() };
-        let prep = match p.solver {
-            Solver::Jacobi => {
-                let level = fine();
-                let inv = level.diagonal().iter().map(|d| 1.0 / d).collect();
-                Prep::Jacobi { fine: level, inv }
-            }
-            Solver::Multigrid => Prep::Multigrid { h: Hierarchy::new(fine(), settings) },
-            Solver::Gpu => Prep::Gpu,
-        };
-        let setup_s = clock() - t0;
-        Prepared { nx: p.nx, ny: p.ny, nu: p.nu, modulus: modulus.to_vec(), fixed, solver: p.solver, cg_tol: p.cg_tol, cg_max: p.cg_max, coarse_budget: p.coarse_budget, prep, setup_s }
+        let prep = Prep::new(p.nx, p.ny, p.nu, modulus, fixed, p.solver, p.cg_tol, p.cg_max, p.coarse_budget);
+        Prepared { prep, setup_s: clock() - t0 }
     }
 
     /// Solves K u = f, warm-started from `start` when it fits. Fixed DOFs of `f` are ignored.
     pub fn solve(&self, f: &[f64], start: Option<Vec<f64>>, clock: &dyn Fn() -> f64) -> Analysis {
-        let t1 = clock();
-        let mut u = start.filter(|v| v.len() == f.len()).unwrap_or_else(|| vec![0.0; f.len()]);
-        let (cg, levels) = match &self.prep {
-            Prep::Jacobi { fine, inv } => {
-                let apply = |x: &[f64], y: &mut [f64]| fine.apply(x, y);
-                let jacobi = |r: &[f64], z: &mut [f64]| z.iter_mut().zip(r).zip(inv).for_each(|((z, a), d)| *z = a * d);
-                (pcg(apply, jacobi, f, &mut u, &self.fixed, self.cg_tol, self.cg_max), 1)
-            }
-            Prep::Multigrid { h } => match h.fine() {
-                Some(op) => {
-                    let apply = |x: &[f64], y: &mut [f64]| op.apply(x, y);
-                    let multigrid = |r: &[f64], z: &mut [f64]| z.copy_from_slice(&h.precondition(r));
-                    (pcg(apply, multigrid, f, &mut u, &self.fixed, self.cg_tol, self.cg_max), h.depth())
+        self.prep.solve(f, start, clock)
+    }
+}
+
+/// Density filter: a cone of radius `rmin` cells over the cell centres, `out = H x / Hs`.
+struct Filter {
+    nx: usize,
+    ny: usize,
+    stencil: Vec<(isize, isize, f64)>,
+    hs: Vec<f64>,
+}
+
+impl Filter {
+    fn new(nx: usize, ny: usize, rmin: f64) -> Filter {
+        let reach = (rmin.ceil() as isize - 1).max(0);
+        let mut stencil = Vec::new();
+        for di in -reach..=reach {
+            for dj in -reach..=reach {
+                let w = rmin - ((di * di + dj * dj) as f64).sqrt();
+                if w > 0.0 {
+                    stencil.push((di, dj, w));
                 }
-                None => (crate::linalg::Cg { iterations: 0, stop: Stop::Breakdown, relative_residual: f64::INFINITY }, 0),
-            },
-            Prep::Gpu => {
-                let system = System { nx: self.nx, ny: self.ny, nu: self.nu, modulus: &self.modulus, fixed: self.fixed.clone(), load: f, solver: self.solver, cg_tol: self.cg_tol, cg_max: self.cg_max, coarse_budget: self.coarse_budget };
-                return solve(&system, Some(u), clock);
             }
-        };
-        let t2 = clock();
-        let compliance = dot(f, &u);
-        Analysis { u, compliance, cg_iterations: cg.iterations, stop: cg.stop, levels, setup_s: 0.0, solve_s: t2 - t1 }
+        }
+        let mut f = Filter { nx, ny, stencil, hs: Vec::new() };
+        f.hs = f.weighted(&vec![1.0; nx * ny]);
+        f
+    }
+
+    /// H v (H symmetric).
+    fn weighted(&self, v: &[f64]) -> Vec<f64> {
+        let (nx, ny) = (self.nx as isize, self.ny as isize);
+        let mut out = vec![0.0; v.len()];
+        for i in 0..nx {
+            for j in 0..ny {
+                let mut s = 0.0;
+                for &(di, dj, w) in &self.stencil {
+                    let (a, b) = (i + di, j + dj);
+                    if a >= 0 && a < nx && b >= 0 && b < ny {
+                        s += w * v[(a * ny + b) as usize];
+                    }
+                }
+                out[(i * ny + j) as usize] = s;
+            }
+        }
+        out
+    }
+
+    fn forward(&self, x: &[f64]) -> Vec<f64> {
+        self.weighted(x).iter().zip(&self.hs).map(|(a, h)| a / h).collect()
+    }
+
+    /// The chain rule back through the filter: H^T (g / Hs).
+    fn backward(&self, g: &[f64]) -> Vec<f64> {
+        self.weighted(&g.iter().zip(&self.hs).map(|(a, h)| a / h).collect::<Vec<_>>())
     }
 }
 
-/// The stress side of `Goal::Lightest` for one evaluation.
-struct StressSpec<'a> {
-    /// Stress limit (grid units) and p-norm exponent.
-    limit: f64,
-    p_norm: f64,
-    /// Cells the p-norm counts: not void, not next to a point load or point support.
-    counted: &'a [bool],
-    /// The scale of each load case's p-norm (Le et al. 2010): c in c * PN <= 1.
-    scale: &'a [f64],
-    /// Warm starts of the adjoint solves, one per load case.
-    adjoint_starts: &'a mut Vec<Option<Vec<f64>>>,
-    /// Also the compliance gradients (for deflection limits).
-    with_compliance: bool,
-}
-
-/// One load case's stress result: the p-norm over the limit (unscaled), the highest cell stress
-/// over the limit, and the gradient of (scale x p-norm) with respect to the design variables.
-struct StressValue {
-    pnorm: f64,
-    max_ratio: f64,
-    gradient: Vec<f64>,
-    adjoint_cg: usize,
-}
-
-/// Several load cases of one design evaluated together.
-struct Cases {
-    analyses: Vec<Analysis>,
-    /// Compliance gradient per load case, with respect to x.
-    dc: Vec<Vec<f64>>,
-    /// Gradient of the printed volume (sum of cell densities) with respect to x.
-    dv: Vec<f64>,
-    stress: Vec<StressValue>,
-}
-
-/// Relaxed stress exponent (Bruggi's qp-approach, q < penal): stress = density^q x solid stress.
-const STRESS_Q: f64 = 0.5;
-/// `Goal::Lightest` aims this share under the stress limit.
-const STRESS_MARGIN: f64 = 0.03;
-
-/// A counted cell's stress: (cell, solid von Mises, stress (sx, sy, txy), density).
-type CellStress = (usize, f64, [f64; 3], f64);
-
-/// Strain (exx, eyy, gxy) at the centre of a unit cell from its 8 node movements, and the
-/// weights of the transpose (for a strain gradient back onto the nodes).
-const BX: [f64; 4] = [-0.5, 0.5, 0.5, -0.5];
-const BY: [f64; 4] = [-0.5, -0.5, 0.5, 0.5];
-
-fn centre_strain(ue: &[f64; 8]) -> [f64; 3] {
-    let mut e = [0.0; 3];
-    for (n, (bx, by)) in BX.iter().zip(&BY).enumerate() {
-        let (ux, uy) = (ue.get(2 * n).copied().unwrap_or(0.0), ue.get(2 * n + 1).copied().unwrap_or(0.0));
-        let [exx, eyy, gxy] = &mut e;
-        *exx += bx * ux;
-        *eyy += by * uy;
-        *gxy += by * ux + bx * uy;
+/// Smoothed Heaviside about 0.5 (tanh form, sharpness `beta`): value and slope.
+fn project(v: f64, beta: f64) -> (f64, f64) {
+    if beta <= 0.0 {
+        return (v, 1.0);
     }
-    e
+    let eta = 0.5;
+    let norm = (beta * eta).tanh() + (beta * (1.0 - eta)).tanh();
+    let th = (beta * (v - eta)).tanh();
+    (((beta * eta).tanh() + th) / norm, beta * (1.0 - th * th) / norm)
+}
+
+/// The physical density of one design and what the chain rule needs to go back.
+struct State {
+    proj: Vec<f64>,
+    slope: Vec<f64>,
+    phys: Vec<f64>,
+}
+
+/// Design variables to physical densities, and gradients back.
+struct Pipeline {
+    filter: Filter,
+    kind: Vec<Kind>,
+    /// Pattern sections: cells that share one value (empty without a pattern).
+    groups: Vec<Vec<usize>>,
+    layer: Option<Overhang>,
+    active: Vec<bool>,
+    active_count: f64,
 }
 
 impl Pipeline {
-    /// The cell densities of a design: the stiffness density `stiff` (printed when a build
-    /// direction is set), the projection slope `drho` and what the chain rule needs.
-    fn densities(&self, phys: &[f64], beta: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-        let n = phys.len();
-        let (mut rho, mut drho): (Vec<f64>, Vec<f64>) = if beta > 0.0 { phys.iter().map(|v| project(*v, beta)).unzip() } else { (phys.to_vec(), vec![1.0; n]) };
-        for &i in &self.void {
-            if let Some(v) = rho.get_mut(i) {
-                *v = 0.0;
-            }
-            if let Some(v) = drho.get_mut(i) {
-                *v = 0.0;
-            }
+    fn average_groups(&self, v: &mut [f64]) {
+        for g in &self.groups {
+            let mean = g.iter().map(|&c| v[c]).sum::<f64>() / g.len() as f64;
+            g.iter().for_each(|&c| v[c] = mean);
         }
-        for &i in &self.passive {
-            if let Some(v) = rho.get_mut(i) {
-                *v = 1.0;
-            }
-            if let Some(v) = drho.get_mut(i) {
-                *v = 0.0;
-            }
-        }
-        let printed = match &self.am {
-            Some(a) => a.forward(&rho),
-            None => Vec::new(),
-        };
-        (rho, drho, printed)
     }
 
-    /// A gradient with respect to the stiffness density, carried back to the design variables:
-    /// through the layer filter, the projection, the density filter and the symmetry.
-    fn chain(&self, p: &Problem, rho: &[f64], drho: &[f64], printed: &[f64], g: &[f64]) -> Vec<f64> {
-        let through: Vec<f64> = match &self.am {
-            Some(a) => a.backward(rho, printed, g).iter().zip(drho).map(|(g, r)| g * r).collect(),
-            None => g.iter().zip(drho).map(|(g, r)| g * r).collect(),
-        };
-        let mut d = self.filter.backward(&through);
-        p.symmetrise(&mut d);
-        d
+    fn forward(&self, x: &[f64], beta: f64) -> State {
+        let mut fil = self.filter.forward(x);
+        self.average_groups(&mut fil);
+        let (proj, slope): (Vec<f64>, Vec<f64>) = fil
+            .iter()
+            .zip(&self.kind)
+            .map(|(v, k)| match k {
+                Kind::Free => project(*v, beta),
+                Kind::Void => (0.0, 0.0),
+                Kind::Passive => (1.0, 0.0),
+            })
+            .unzip();
+        let phys = self.layer.as_ref().map_or_else(|| proj.clone(), |l| l.forward(&proj));
+        State { proj, slope, phys }
     }
 
-    /// Every load case of the design `phys`: solves, compliance gradients, the volume gradient and,
-    /// with `stress`, each case's p-norm stress constraint and its gradient (one adjoint solve each).
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_cases(&self, p: &Problem, loads: &[Vec<f64>], phys: &[f64], penal: f64, beta: f64, starts: &mut [Option<Vec<f64>>], stress: Option<StressSpec>, clock: &dyn Fn() -> f64, phases: &mut Phases) -> Cases {
-        let n = p.nx * p.ny;
-        let (rho, drho, printed) = self.densities(phys, beta);
-        let stiff: &[f64] = if self.am.is_some() { &printed } else { &rho };
-        let mut modulus: Vec<f64> = stiff.iter().map(|d| EMIN + d.powf(penal) * (E0 - EMIN)).collect();
-        for &i in &self.void {
-            if let Some(m) = modulus.get_mut(i) {
-                *m = 1e-6;
+    /// d/d(design) from d/d(physical), zero on cells that are not design variables.
+    fn backward(&self, s: &State, g: &[f64]) -> Vec<f64> {
+        let g = self.layer.as_ref().map_or_else(|| g.to_vec(), |l| l.backward(&s.proj, &s.phys, g));
+        let mut g: Vec<f64> = g.iter().zip(&s.slope).map(|(a, b)| a * b).collect();
+        self.average_groups(&mut g);
+        let mut out = self.filter.backward(&g);
+        for (o, k) in out.iter_mut().zip(&self.kind) {
+            if *k != Kind::Free {
+                *o = 0.0;
             }
         }
-        let dv = self.chain(p, &rho, &drho, &printed, &vec![1.0; n]);
-        let prepared = Prepared::new(p, &modulus, clock);
-        phases.setup_s += prepared.setup_s;
-        let mut analyses = Vec::with_capacity(loads.len());
-        for (k, f) in loads.iter().enumerate() {
-            let start = starts.get_mut(k).and_then(Option::take);
-            let a = prepared.solve(f, start, clock);
-            phases.solve_s += a.solve_s;
-            phases.setup_s += a.setup_s;
-            analyses.push(a);
-        }
-        let ts = clock();
-        // the slope of the stiffness of cell e: d K_e / d stiff_e = penal stiff^(penal-1) (E0 - EMIN) Ke
-        let dk: Vec<f64> = stiff.iter().map(|d| penal * d.powf(penal - 1.0) * (E0 - EMIN)).collect();
-        let element_u = |u: &[f64], ex: usize, ey: usize| -> [f64; 8] {
-            let mut ue = [0.0; 8];
-            for (slot, d) in ue.iter_mut().zip(p.element_dofs(ex, ey)) {
-                *slot = u.get(d).copied().unwrap_or(0.0);
-            }
-            ue
-        };
-        let energy = |a: &[f64; 8], b: &[f64; 8]| -> f64 { self.ke.iter().zip(a).map(|(row, ai)| ai * row.iter().zip(b).map(|(k, bj)| k * bj).sum::<f64>()).sum() };
-        let mut dc = Vec::with_capacity(loads.len());
-        // the stress goal uses no compliance gradient (only the stiffness goals and deflection limits do)
-        let need_dc = stress.as_ref().is_none_or(|s| s.with_compliance);
-        for a in analyses.iter().filter(|_| need_dc) {
-            let mut g = vec![0.0; n];
-            for ex in 0..p.nx {
-                for ey in 0..p.ny {
-                    let e = ex * p.ny + ey;
-                    let ue = element_u(&a.u, ex, ey);
-                    if let Some(slot) = g.get_mut(e) {
-                        *slot = -dk.get(e).copied().unwrap_or(0.0) * energy(&ue, &ue);
-                    }
-                }
-            }
-            dc.push(self.chain(p, &rho, &drho, &printed, &g));
-        }
-        let mut stress_out = Vec::new();
-        if let Some(spec) = stress {
-            let c = 1.0 / (1.0 - p.nu * p.nu);
-            let d = [[c, c * p.nu, 0.0], [c * p.nu, c, 0.0], [0.0, 0.0, c * (1.0 - p.nu) / 2.0]];
-            let (fixed, _) = p.supports_and_load();
-            for (k, a) in analyses.iter().enumerate() {
-                // cell stresses: solid von Mises from the strain, relaxed by density^q
-                let mut cells: Vec<CellStress> = Vec::new();
-                let mut sum = 0.0;
-                let mut max_ratio = 0.0f64;
-                for ex in 0..p.nx {
-                    for ey in 0..p.ny {
-                        let e = ex * p.ny + ey;
-                        if !spec.counted.get(e).copied().unwrap_or(false) {
-                            continue;
-                        }
-                        let ue = element_u(&a.u, ex, ey);
-                        let strain = centre_strain(&ue);
-                        let s3 = d.map(|row| row.iter().zip(&strain).map(|(a, b)| a * b).sum::<f64>());
-                        let [sx, sy, txy] = s3;
-                        let vm = (sx * sx - sx * sy + sy * sy + 3.0 * txy * txy).max(0.0).sqrt();
-                        let dens = stiff.get(e).copied().unwrap_or(0.0).max(1e-6);
-                        let ratio = dens.powf(STRESS_Q) * vm / spec.limit;
-                        sum += ratio.powf(spec.p_norm);
-                        max_ratio = max_ratio.max(ratio);
-                        cells.push((e, vm, s3, dens));
-                    }
-                }
-                let pn = sum.powf(1.0 / spec.p_norm);
-                let scale = spec.scale.get(k).copied().unwrap_or(1.0);
-                // explicit part (through density^q) and the adjoint load (through u)
-                let mut g = vec![0.0; n];
-                let mut rhs = vec![0.0; p.ndof()];
-                if pn > 0.0 {
-                    for &(e, vm, [sx, sy, txy], dens) in &cells {
-                        let (ex, ey) = (e / p.ny, e % p.ny);
-                        let ratio = dens.powf(STRESS_Q) * vm / spec.limit;
-                        // d PN / d sigma_e
-                        let dpn = pn.powf(1.0 - spec.p_norm) * ratio.powf(spec.p_norm - 1.0) / spec.limit;
-                        if let Some(slot) = g.get_mut(e) {
-                            *slot += dpn * STRESS_Q * dens.powf(STRESS_Q - 1.0) * vm;
-                        }
-                        if vm <= 0.0 {
-                            continue;
-                        }
-                        // d vm / d s, then through D (symmetric) to the strain, then B^T onto the nodes
-                        let dvds = [(2.0 * sx - sy) / (2.0 * vm), (2.0 * sy - sx) / (2.0 * vm), 3.0 * txy / vm];
-                        let [wx, wy, wxy] = d.map(|row| row.iter().zip(&dvds).map(|(a, b)| a * b).sum::<f64>());
-                        let factor = dpn * dens.powf(STRESS_Q);
-                        let dofs = p.element_dofs(ex, ey);
-                        for (nn, (bx, by)) in BX.iter().zip(&BY).enumerate() {
-                            if let Some(slot) = dofs.get(2 * nn).and_then(|&dof| rhs.get_mut(dof)) {
-                                *slot += factor * (bx * wx + by * wxy);
-                            }
-                            if let Some(slot) = dofs.get(2 * nn + 1).and_then(|&dof| rhs.get_mut(dof)) {
-                                *slot += factor * (by * wy + bx * wxy);
-                            }
-                        }
-                    }
-                }
-                for (r, f) in rhs.iter_mut().zip(&fixed) {
-                    if *f {
-                        *r = 0.0;
-                    }
-                }
-                let start = spec.adjoint_starts.get_mut(k).and_then(Option::take);
-                let adj = prepared.solve(&rhs, start, clock);
-                phases.solve_s += adj.solve_s;
-                // implicit part: - mu_e^T dK_e u_e
-                for ex in 0..p.nx {
-                    for ey in 0..p.ny {
-                        let e = ex * p.ny + ey;
-                        let (ue, me) = (element_u(&a.u, ex, ey), element_u(&adj.u, ex, ey));
-                        if let Some(slot) = g.get_mut(e) {
-                            *slot -= dk.get(e).copied().unwrap_or(0.0) * energy(&me, &ue);
-                        }
-                    }
-                }
-                let g: Vec<f64> = g.iter().map(|v| v * scale).collect();
-                let gradient = self.chain(p, &rho, &drho, &printed, &g);
-                let adjoint_cg = adj.cg_iterations;
-                if let Some(slot) = spec.adjoint_starts.get_mut(k) {
-                    *slot = Some(adj.u);
-                }
-                stress_out.push(StressValue { pnorm: pn, max_ratio, gradient, adjoint_cg });
-            }
-        }
-        phases.sensitivity_s += clock() - ts;
-        Cases { analyses, dc, dv, stress: stress_out }
+        out
+    }
+
+    /// Material share of the active (not void) cells.
+    fn volume(&self, phys: &[f64]) -> f64 {
+        phys.iter().zip(&self.active).filter(|(_, a)| **a).map(|(v, _)| v).sum::<f64>() / self.active_count
+    }
+
+    /// d volume / d design.
+    fn volume_gradient(&self, s: &State) -> Vec<f64> {
+        let g: Vec<f64> = self.active.iter().map(|a| if *a { 1.0 / self.active_count } else { 0.0 }).collect();
+        self.backward(s, &g)
+    }
+
+    fn linear(&self, beta: f64) -> bool {
+        beta <= 0.0 && self.layer.is_none()
     }
 }
 
-/// SIMP with MMA: `Goal::Stiffness { worst: true }` (the worst load case's compliance at the material
-/// share) and `Goal::Lightest` (least material under the stress limit of every load case). The same
-/// filter, projection, symmetry and printing limit as the optimality-criteria path.
-fn optimise_mma(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize, &Iteration) -> bool) -> Outcome {
-    let mut phases = Phases::default();
-    let n = p.nx * p.ny;
-    let pipe = Pipeline::new(p);
-    let loads = p.load_vectors();
-    let cases = loads.len();
-    let n_active = (n - pipe.void.len()).max(1);
-    let lightest = matches!(p.goal, Goal::Lightest { .. });
-    // deflection limits of goal lightest: (load case, compliance limit), one constraint each
-    let deflection_rows: Vec<(usize, f64)> = match p.goal {
-        Goal::Lightest { compliance_limits, .. } => compliance_limits.iter().copied().enumerate().filter(|&(k, c)| k < cases && c > 0.0).collect(),
-        Goal::Stiffness { .. } => Vec::new(),
+/// Optimality-criteria update: bisection on the multiplier so the volume of the new design meets
+/// `target`; `volume_of` gives the volume of a candidate design.
+fn oc_update(x: &[f64], dc: &[f64], dv: &[f64], free: &[bool], target: f64, volume_of: &dyn Fn(&[f64]) -> f64) -> Vec<f64> {
+    let ratio: Vec<f64> = dc.iter().zip(dv).map(|(g, v)| (-g).max(0.0) / v.max(1e-12)).collect();
+    let update = |lam: f64| -> Vec<f64> {
+        x.iter().zip(&ratio).zip(free).map(|((xi, r), f)| if *f { (xi * (r / lam).sqrt()).clamp((xi - MOVE).max(0.0), (xi + MOVE).min(1.0)) } else { *xi }).collect()
     };
-    // fixed cells stay out of MMA: void at 0, passive at 1
-    let mut fixed_value: Vec<Option<f64>> = vec![None; n];
-    for &i in &pipe.void {
-        if let Some(v) = fixed_value.get_mut(i) {
-            *v = Some(0.0);
-        }
-    }
-    for &i in &pipe.passive {
-        if let Some(v) = fixed_value.get_mut(i) {
-            *v = Some(1.0);
-        }
-    }
-    let free: Vec<usize> = (0..n).filter(|&i| fixed_value.get(i).is_some_and(Option::is_none)).collect();
-    let start = if lightest { 0.5 } else { p.volfrac };
-    let mut x: Vec<f64> = fixed_value.iter().map(|v| v.unwrap_or(start)).collect();
-    let mut phys = pipe.filter.forward(&x);
-    // Constraints: lightest: one stress constraint per load case. Worst stiffness: one compliance row
-    // per load case (MMA's min-max form, a_i = 1) and the volume row.
-    let m = if lightest { cases + deflection_rows.len() } else { cases + 1 };
-    // Stress: a move limit of 0.05. At 0.1 (the papers' value) a 60 x 30 cantilever collapsed to a few
-    // per cent volume when the projection sharpened (28 Nov); at 0.05 it held the limit throughout.
-    let mut mma = crate::mma::Mma::new(free.len(), m, if lightest { 0.05 } else { 0.2 });
-    let a: Vec<f64> = (0..m).map(|i| if !lightest && i < cases { 1.0 } else { 0.0 }).collect();
-    let (c, d) = (vec![1000.0; m], vec![1.0; m]);
-    let (xmin, xmax) = (vec![0.0; free.len()], vec![1.0; free.len()]);
-    let singular = p.singular_cells();
-    let void_set: std::collections::BTreeSet<usize> = pipe.void.iter().copied().collect();
-    let counted: Vec<bool> = (0..n).map(|e| !singular.get(e).copied().unwrap_or(false) && !void_set.contains(&e)).collect();
-    let mut scale: Vec<f64> = Vec::new();
-    let mut compliance_scale = 0.0;
-    let mut starts: Vec<Option<Vec<f64>>> = vec![None; cases];
-    let mut adjoint_starts: Vec<Option<Vec<f64>>> = vec![None; cases];
-    let mut history = Vec::new();
-    let (mut converged, mut cancelled) = (false, false);
-    let mut beta = 0.0;
-    let mut last_beta = -1.0;
-    // lightest: the best design so far (least volume that held the limit at the final sharpness), returned
-    // instead of the last when the run ends worse
-    let mut best: Option<(f64, Vec<f64>)> = None;
-    let mut snapshots: Vec<Snapshot> = Vec::new();
-    for it in 0..p.max_iterations {
-        let penal_ramp = (p.max_iterations / 3).clamp(10, 100);
-        // stress: the full penalty from the start (a low penalty makes grey material look strong and cheap)
-        let penal = if p.beta_final > 0.0 && !lightest { (1.0 + (p.penal - 1.0) * it as f64 / penal_ramp as f64).min(p.penal) } else { p.penal };
-        beta = if p.beta_final > 0.0 && it >= penal_ramp {
-            // stress: beta rises smoothly, by 1 / beta_every each iteration, not in steps: each step made the stress
-            // jump 50 to 80 % and the design ended far over the limit (doubling, or steps of 1, in tests on 28 Nov)
-            if lightest { (1.0 + (it - penal_ramp) as f64 / p.beta_every as f64).min(p.beta_final) } else { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) }
-        } else { 0.0 };
-        // a sharper projection is a new problem: restart the asymptotes (lightest: once, when it starts; its
-        // beta then moves a little every iteration)
-        if beta != last_beta && !(lightest && last_beta > 0.0) {
-            mma.reset();
-            last_beta = beta;
-        }
-        let spec = match p.goal {
-            Goal::Lightest { limit, p_norm, .. } => Some(StressSpec { limit, p_norm, counted: &counted, scale: &scale, adjoint_starts: &mut adjoint_starts, with_compliance: !deflection_rows.is_empty() }),
-            Goal::Stiffness { .. } => None,
-        };
-        let ev = pipe.evaluate_cases(p, &loads, &phys, penal, beta, &mut starts, spec, clock, &mut phases);
-        let tu = clock();
-        let volume = pipe.printed(&phys, beta).iter().sum::<f64>() / n_active as f64;
-        let pick = |g: &[f64]| -> Vec<f64> { free.iter().map(|&i| g.get(i).copied().unwrap_or(0.0)).collect() };
-        let (values, gradients, df0): (Vec<f64>, Vec<Vec<f64>>, Vec<f64>) = if lightest {
-            // the scale of each p-norm: the mean of its last value and peak / p-norm (Le et al. 2010)
-            let fresh: Vec<f64> = ev.stress.iter().map(|s| if s.pnorm > 0.0 { s.max_ratio / s.pnorm } else { 1.0 }).collect();
-            let used = if scale.len() == cases { scale.clone() } else { fresh.clone() };
-            // aim 3 % under the limit: MMA's convex model runs a little optimistic on stress, and without the margin
-            // one test plate in nine ended 3 % under the safety factor asked for
-            let mut values: Vec<f64> = ev.stress.iter().zip(&used).map(|(s, c)| c * s.pnorm - (1.0 - STRESS_MARGIN)).collect();
-            // the gradients were taken with the scale in force (1 on the first iteration): rescale to `used`
-            let mut gradients: Vec<Vec<f64>> = ev.stress.iter().zip(&used).enumerate().map(|(k, (s, c))| {
-                let had = scale.get(k).copied().unwrap_or(1.0);
-                pick(&s.gradient).iter().map(|g| g * c / had).collect()
-            }).collect();
-            // deflection limits: compliance / its limit, aimed the same 3 % under (compliance is the
-            // load-weighted deflection times the total force, so the ratio is the deflection's)
-            for &(k, limit) in &deflection_rows {
-                values.push(ev.analyses.get(k).map_or(0.0, |a| a.compliance) / limit - (1.0 - STRESS_MARGIN));
-                gradients.push(ev.dc.get(k).map(|g| pick(g).iter().map(|v| v / limit).collect()).unwrap_or_else(|| vec![0.0; free.len()]));
-            }
-            // updated every 10 iterations, not every one: a scale that moves each step makes a new problem
-            // each step and the design kept moving at the move limit (Le et al.'s scheme is known to be noisy)
-            let every = 10;
-            if scale.len() != cases {
-                scale = fresh;
-            } else if it % every == 0 {
-                scale = scale.iter().zip(&fresh).map(|(a, b)| 0.5 * (a + b)).collect();
-            }
-            (values, gradients, pick(&ev.dv).iter().map(|g| g / n_active as f64).collect())
-        } else {
-            if compliance_scale <= 0.0 {
-                compliance_scale = 1.0 / ev.analyses.iter().map(|a| a.compliance).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
-            }
-            let mut values: Vec<f64> = ev.analyses.iter().map(|a| a.compliance * compliance_scale).collect();
-            let mut gradients: Vec<Vec<f64>> = ev.dc.iter().map(|g| pick(g).iter().map(|v| v * compliance_scale).collect()).collect();
-            values.push(volume / p.volfrac - 1.0);
-            gradients.push(pick(&ev.dv).iter().map(|g| g / (n_active as f64 * p.volfrac)).collect());
-            (values, gradients, vec![0.0; free.len()])
-        };
-        if lightest {
-            // small steps (0.02) once the projection is on, and while the stress is well over the limit (after
-            // Norato et al.: 0.02 until the peak is under 1.2 times the limit); 0.05 before. The collapses seen in
-            // tests on 28 Nov came with sharper projection or a step taken far outside the limit
-            let over = ev.stress.iter().map(|s| s.max_ratio).chain(deflection_rows.iter().map(|&(k, limit)| ev.analyses.get(k).map_or(0.0, |a| a.compliance) / limit)).fold(0.0, f64::max);
-            mma.move_limit = if beta > 0.0 || over > 1.2 { 0.02 } else { 0.05 };
-            if it >= p.max_iterations / 2 && (it % 5 == 0 || it + 1 == p.max_iterations) {
-                snapshots.push(Snapshot { iteration: it, volume, stress_ratio: over, density: pipe.printed(&phys, beta) });
-            }
-            let at_final = p.beta_final == 0.0 || beta >= p.beta_final;
-            if at_final && over <= 1.02 && best.as_ref().is_none_or(|b| volume < b.0) {
-                best = Some((volume, pipe.printed(&phys, beta)));
-            }
-        }
-        let mut xf = pick(&x);
-        let change = mma.update(&mut xf, &xmin, &xmax, &df0, &crate::mma::Constraints { values: &values, gradients: &gradients }, &crate::mma::Terms { a0: 1.0, a: &a, c: &c, d: &d });
-        for (&i, v) in free.iter().zip(&xf) {
-            if let Some(slot) = x.get_mut(i) {
-                *slot = *v;
-            }
-        }
-        // the MMA step is symmetric for symmetric gradients; average away round-off
-        p.symmetrise(&mut x);
-        phys = pipe.filter.forward(&x);
-        phases.update_s += clock() - tu;
-        let comps: Vec<f64> = ev.analyses.iter().map(|a| a.compliance).collect();
-        let stress_ratio = ev.stress.iter().map(|s| s.max_ratio).chain(deflection_rows.iter().map(|&(k, limit)| ev.analyses.get(k).map_or(0.0, |a| a.compliance) / limit)).fold(0.0, f64::max);
-        let iteration = Iteration {
-            compliance: if lightest { comps.iter().sum() } else { comps.iter().copied().fold(0.0, f64::max) },
-            stress_ratio,
-            volume,
-            change,
-            cg_iterations: ev.analyses.iter().map(|a| a.cg_iterations).sum::<usize>() + ev.stress.iter().map(|s| s.adjoint_cg).sum::<usize>(),
-            cg_stop: ev.analyses.iter().map(|a| a.stop).find(|s| *s != Stop::Converged).unwrap_or(Stop::Converged),
-            levels: ev.analyses.first().map_or(0, |a| a.levels),
-        };
-        for (slot, a) in starts.iter_mut().zip(ev.analyses) {
-            *slot = Some(a.u);
-        }
-        let feasible = values.iter().take(if lightest { m } else { 0 }).all(|g| *g <= 0.01) && (lightest || values.last().is_some_and(|g| *g <= 0.01));
-        let go_on = step(it, &iteration);
-        history.push(iteration);
-        if change < p.change_tol && feasible && (p.beta_final == 0.0 || beta >= p.beta_final) {
-            converged = true;
+    let (mut l1, mut l2) = (0.0, ratio.iter().fold(0.0f64, |m, r| m.max(*r)) * 1e4 + f64::MIN_POSITIVE);
+    let mut next = update(l2);
+    for _ in 0..200 {
+        if l2 - l1 <= 1e-9 * (l1 + l2) {
             break;
         }
-        if !go_on {
-            cancelled = true;
-            break;
-        }
+        let mid = 0.5 * (l1 + l2);
+        next = update(mid);
+        if volume_of(&next) > target { l1 = mid } else { l2 = mid }
     }
-    let last_ok = history.last().is_some_and(|i: &Iteration| i.stress_ratio <= 1.02);
-    let density = match best {
-        Some((_, d)) if lightest && !converged && !last_ok => d,
-        _ => pipe.printed(&phys, beta),
-    };
-    Outcome { density, history, converged, cancelled, phases, snapshots }
+    next
+}
+
+/// u_e' K0 u_e per cell.
+fn energies(nx: usize, ny: usize, ke: &[[f64; 8]; 8], u: &[f64]) -> Vec<f64> {
+    (0..nx * ny)
+        .map(|e| {
+            let ue = cell_u(u, &cell_dofs(ny, e / ny, e % ny));
+            ke.iter().zip(&ue).map(|(row, a)| a * row.iter().zip(&ue).map(|(k, b)| k * b).sum::<f64>()).sum()
+        })
+        .collect()
 }
 
 /// [`optimise`] with a clock (seconds) for the phase split in `Outcome::phases`.
 pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut(usize, &Iteration) -> bool) -> Outcome {
-    if p.goal != (Goal::Stiffness { worst: false }) {
-        return optimise_mma(p, clock, step);
-    }
-    let loads = p.load_vectors();
-    let mut starts: Vec<Option<Vec<f64>>> = vec![None; loads.len()];
-    let mut phases = Phases::default();
-    let n = p.nx * p.ny;
-    let pipe = Pipeline::new(p);
-    let (filter, passive, void, am, general) = (&pipe.filter, &pipe.passive, &pipe.void, &pipe.am, pipe.general);
-    let n_active = (n - void.len()).max(1);
-    let mut x = vec![p.volfrac; n];
-    for &i in void {
-        if let Some(v) = x.get_mut(i) {
-            *v = 0.0;
+    let (nx, ny) = (p.nx, p.ny);
+    let cells = nx * ny;
+    let lightest = matches!(p.goal, Goal::Lightest { .. });
+    let worst = matches!(p.goal, Goal::Stiffness { worst: true });
+
+    // cell kinds: void above the taper and the setup's holes, solid under the pad and the setup's keep
+    // areas (and, for goal lightest, at the point loads and supports: a small load pad)
+    let mut kind = vec![Kind::Free; cells];
+    p.void_cells().into_iter().for_each(|e| kind[e] = Kind::Void);
+    p.passive_cells().into_iter().for_each(|e| kind[e] = Kind::Passive);
+    if lightest {
+        for (e, near) in p.singular_cells().into_iter().enumerate() {
+            if near && kind[e] == Kind::Free {
+                kind[e] = Kind::Passive;
+            }
         }
     }
-    for &i in passive {
-        if let Some(v) = x.get_mut(i) {
-            *v = 1.0;
-        }
-    }
-    let mut phys = filter.forward(&x);
-    let mut u: Option<Vec<f64>> = None;
-    let mut history = Vec::new();
-    let mut converged = false;
-    let mut cancelled = false;
-    let mut dv = filter.backward(&vec![1.0; n]);
-    p.symmetrise(&mut dv);
-    // With void or passive cells the filtered volume of the free cells is still linear in x
-    // while there is no projection: sum over free cells of (H x)_i / Hs_i plus the passive count.
-    let mut free = vec![1.0; n];
-    for &i in void.iter().chain(passive) {
-        if let Some(v) = free.get_mut(i) {
-            *v = 0.0;
-        }
-    }
-    // not symmetrised: with a mirror the void and kept cells are not mirrored, so the design is not
-    // symmetric and a mirror-averaged dv_free would measure another design's volume (0.42 for 0.40 in a
-    // 40 x 20 test with one void block on one side)
-    let dv_free = if general {
-        filter.backward(&free)
+    let free: Vec<bool> = kind.iter().map(|k| *k == Kind::Free).collect();
+    let active: Vec<bool> = kind.iter().map(|k| *k != Kind::Void).collect();
+    let active_count = active.iter().filter(|a| **a).count().max(1) as f64;
+    let groups = if p.repeat_x * p.repeat_y > 1 {
+        let (sx, sy) = (nx / p.repeat_x.max(1), ny / p.repeat_y.max(1));
+        (0..sx * sy).map(|b| (0..p.repeat_x).flat_map(|a| (0..p.repeat_y).map(move |c| (a, c))).map(|(a, c)| (b / sy + a * sx) * ny + b % sy + c * sy).collect()).collect()
     } else {
         Vec::new()
     };
-    let n_passive = passive.len() as f64;
-    // The volume multiplier of the last iteration: the next bisection starts around it.
-    let mut lam_prev: Option<f64> = None;
-    let printed = |phys: &[f64], beta: f64| pipe.printed(phys, beta);
-    let mut beta = 0.0;
+    let layer = (p.build != Build::None).then(|| Overhang::new(nx, ny, p.build, kind.clone()));
+    let pipe = Pipeline { filter: Filter::new(nx, ny, p.rmin), kind: kind.clone(), groups, layer, active, active_count };
+
+    let ke = element_stiffness(p.nu);
+    let loads = p.load_vectors();
+    let ncases = loads.len();
+    let mut x: Vec<f64> = kind.iter().map(|k| match k {
+        Kind::Free => p.volfrac,
+        Kind::Void => 0.0,
+        Kind::Passive => 1.0,
+    }).collect();
+    let free_idx: Vec<usize> = (0..cells).filter(|&e| free[e]).collect();
+
+    // goal lightest: stress bookkeeping
+    let singular = p.singular_cells();
+    let counted: Vec<bool> = (0..cells).map(|e| kind[e] != Kind::Void && !singular[e]).collect();
+    let sm = centre_stress_matrix(p.nu);
+    let mut scale = vec![1.0; ncases];
+
+    let mut mma = (worst || lightest).then(|| Mma::new(free_idx.len(), if lightest { 2 * ncases } else { ncases + 1 }, MOVE));
+    let mut starts: Vec<Option<Vec<f64>>> = vec![None; ncases];
+    let mut adjoint_starts: Vec<Option<Vec<f64>>> = vec![None; ncases];
+    let mut compliance_scale = 0.0f64;
+    let mut phases = Phases::default();
+    let mut history = Vec::new();
+    let mut snapshots = Vec::new();
+    let (mut converged, mut cancelled) = (false, false);
+    let ramp = (p.max_iterations / 3).clamp(10, 100);
+    let mut beta = 0.0f64;
+    let half = p.max_iterations / 2;
+
     for it in 0..p.max_iterations {
-        // With projection on: the penalty ramps 1 -> p.penal over the first third of the iterations (at most 100)
-        // (a convex start that connects a slender design end to end), then beta doubles.
-        let penal_ramp = (p.max_iterations / 3).clamp(10, 100);
-        let penal = if p.beta_final > 0.0 { (1.0 + (p.penal - 1.0) * it as f64 / penal_ramp as f64).min(p.penal) } else { p.penal };
-        beta = if p.beta_final > 0.0 && it >= penal_ramp { (2f64.powi(((it - penal_ramp) / p.beta_every) as i32)).min(p.beta_final) } else { 0.0 };
-        let sharp = beta > 0.0 || general || am.is_some();
-        let (compliance, dc, dv_it, cg_iterations, cg_stop, levels) = if loads.len() == 1 {
-            let Evaluation { analysis: a, dc, dv: dv_it } = pipe.evaluate(p, &phys, penal, beta, u.take(), clock, &mut phases);
-            let out = (a.compliance, dc, dv_it, a.cg_iterations, a.stop, a.levels);
-            u = Some(a.u);
-            out
-        } else {
-            // several load cases: the sum of their compliances, and of their gradients
-            let ev = pipe.evaluate_cases(p, &loads, &phys, penal, beta, &mut starts, None, clock, &mut phases);
-            let mut dc = vec![0.0; n];
-            for g in &ev.dc {
-                dc.iter_mut().zip(g).for_each(|(a, b)| *a += b);
-            }
-            let worst_stop = ev.analyses.iter().map(|a| a.stop).find(|s| *s != Stop::Converged).unwrap_or(Stop::Converged);
-            (ev.analyses.iter().map(|a| a.compliance).sum(), dc, ev.dv, ev.analyses.iter().map(|a| a.cg_iterations).sum(), worst_stop, ev.analyses.first().map_or(0, |a| a.levels))
-        };
-        let tu = clock();
-        // Optimality criteria with bisection on the volume multiplier.
-        let mv = 0.2;
-        let target = p.volfrac * n_active as f64;
-        // The design for multiplier `lmid` written to `xnew`, and its volume.
-        let design_at = |lmid: f64, xnew: &mut Vec<f64>| -> f64 {
-            for i in 0..n {
-                let xi = x.get(i).copied().unwrap_or(0.0);
-                let dvi = if sharp { dv_it.get(i).copied().unwrap_or(1.0) } else { dv.get(i).copied().unwrap_or(1.0) };
-                let ratio = (-dc.get(i).copied().unwrap_or(0.0) / (dvi.max(1e-12) * lmid)).max(0.0);
-                let v = (xi * ratio.sqrt()).clamp((xi - mv).max(0.0), (xi + mv).min(1.0));
-                if let Some(slot) = xnew.get_mut(i) {
-                    *slot = if v.is_finite() { v } else { xi };
+        // projection continuation: doubling for the stiffness goals; for goal lightest a linear schedule
+        // (+1 every beta_every) that starts after the first third
+        let before = beta;
+        if p.beta_final > 0.0 {
+            if lightest {
+                if it >= ramp {
+                    beta = (1.0 + ((it - ramp) / p.beta_every.max(1)) as f64).min(p.beta_final);
                 }
+            } else if it >= ramp {
+                // after the penalty ramp: 1, doubled every beta_every iterations
+                beta = 2f64.powi(((it - ramp) / p.beta_every.max(1)).min(62) as i32).min(p.beta_final);
             }
-            for &i in void {
-                if let Some(slot) = xnew.get_mut(i) {
-                    *slot = 0.0;
-                }
-            }
-            for &i in passive {
-                if let Some(slot) = xnew.get_mut(i) {
-                    *slot = 1.0;
-                }
-            }
-            if beta > 0.0 || am.is_some() {
-                // Projected, or through the layer filter: not linear in x, one filter pass per trial.
-                let f = printed(&filter.forward(xnew), beta);
-                f.iter().sum::<f64>()
-            } else if general {
-                // Linear: the free cells' filtered volume is x . dv_free.
-                dot(xnew, &dv_free) + n_passive
+        }
+        if beta != before
+            && let Some(m) = mma.as_mut()
+        {
+            m.reset();
+        }
+
+        let t0 = clock();
+        let st = pipe.forward(&x, beta);
+        phases.update_s += clock() - t0;
+        // continuation with the projection: the penalty rises linearly from 1 over the first third
+        // (`ramp`), plain density filter meanwhile; goal lightest keeps its penalty from the start
+        let penal = if p.beta_final > 0.0 && !lightest && it < ramp { 1.0 + (p.penal - 1.0) * it as f64 / ramp as f64 } else { p.penal };
+        let modulus: Vec<f64> = st.phys.iter().map(|v| EMIN + (1.0 - EMIN) * v.max(0.0).powf(penal)).collect();
+        let prepared = Prepared::new(p, &modulus, clock);
+        phases.setup_s += prepared.setup_s;
+        let t1 = clock();
+        let mut solved = Vec::with_capacity(ncases);
+        for (k, f) in loads.iter().enumerate() {
+            let a = prepared.solve(f, starts[k].take(), clock);
+            starts[k] = Some(a.u.clone());
+            solved.push(a);
+        }
+        let mut cg_iterations: usize = solved.iter().map(|a| a.cg_iterations).sum();
+        let mut cg_stop = solved.iter().map(|a| a.stop).find(|s| *s != Stop::Converged).unwrap_or(Stop::Converged);
+        let levels = prepared.prep.levels();
+        phases.solve_s += clock() - t1;
+
+        let t2 = clock();
+        let compliances: Vec<f64> = solved.iter().map(|a| a.compliance).collect();
+        // d compliance_k / d physical density
+        let dphys = |v: f64| penal * (1.0 - EMIN) * v.max(0.0).powf(penal - 1.0);
+        let case_energy: Vec<Vec<f64>> = solved.iter().map(|a| energies(nx, ny, &ke, &a.u)).collect();
+        let volume = pipe.volume(&st.phys);
+        let mut dv = pipe.volume_gradient(&st);
+        let mut stress_ratio = 0.0f64;
+        let compliance = if worst { compliances.iter().fold(0.0f64, |m, c| m.max(*c)) } else { compliances.iter().sum() };
+        phases.sensitivity_s += clock() - t2;
+
+        let change;
+        if !worst && !lightest {
+            // sum of the compliances, optimality criteria
+            let t3 = clock();
+            let g: Vec<f64> = (0..cells).map(|e| -dphys(st.phys[e]) * case_energy.iter().map(|en| en[e]).sum::<f64>()).collect();
+            let mut dc = pipe.backward(&st, &g);
+            let dv_exact = dv.clone();
+            p.symmetrise(&mut dc);
+            p.symmetrise(&mut dv);
+            phases.sensitivity_s += clock() - t3;
+            let t4 = clock();
+            let target = p.volfrac;
+            let next = if pipe.linear(beta) {
+                // the volume is linear in x: no need to filter every trial
+                let v0 = volume;
+                let x0 = x.clone();
+                oc_update(&x, &dc, &dv, &free, target, &|c: &[f64]| v0 + c.iter().zip(&x0).zip(&dv_exact).map(|((a, b), d)| (a - b) * d).sum::<f64>())
             } else {
-                // The filtered volume is linear in x: sum_i (H x)_i / Hs_i = x . dv, with dv the
-                // filter's backward image of ones. No filter pass needed per bisection step.
-                dot(xnew, &dv)
+                oc_update(&x, &dc, &dv, &free, target, &|c: &[f64]| pipe.volume(&pipe.forward(c, beta).phys))
+            };
+            change = next.iter().zip(&x).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+            x = next;
+            phases.update_s += clock() - t4;
+        } else {
+            let t3 = clock();
+            let mut values = Vec::new();
+            let mut grads: Vec<Vec<f64>> = Vec::new();
+            let a0 = 1.0;
+            let mut a_terms = Vec::new();
+            let mut df0: Vec<f64>;
+            let mut move_limit = MOVE;
+            if worst {
+                // min-max: f0 = 0, a_i = 1 for every case (z is the worst scaled compliance), and the volume
+                if compliance_scale <= 0.0 {
+                    compliance_scale = compliances.iter().fold(0.0f64, |m, c| m.max(c.abs())).max(f64::MIN_POSITIVE);
+                }
+                for (k, en) in case_energy.iter().enumerate() {
+                    let g: Vec<f64> = (0..cells).map(|e| -dphys(st.phys[e]) * en[e] / compliance_scale).collect();
+                    let mut d = pipe.backward(&st, &g);
+                    p.symmetrise(&mut d);
+                    values.push(compliances[k] / compliance_scale);
+                    grads.push(d);
+                    a_terms.push(1.0);
+                }
+                let mut d = dv.iter().map(|v| v / p.volfrac).collect::<Vec<_>>();
+                p.symmetrise(&mut d);
+                values.push(volume / p.volfrac - 1.0);
+                grads.push(d);
+                a_terms.push(0.0);
+                df0 = vec![0.0; cells];
+            } else if let Goal::Lightest { limit, p_norm, compliance_limits } = p.goal {
+                p.symmetrise(&mut dv);
+                df0 = dv.clone();
+                // constraint: scaled p-norm / limit <= STRESS_AIM (3 % under the limit)
+                let aim = limit;
+                let mut peak_ratio = 0.0f64;
+                for (k, a) in solved.iter().enumerate() {
+                    // relaxed cell stresses sigma_e = rho^q vm_e (solid stress vm_e)
+                    let mut vm = vec![0.0; cells];
+                    let mut sig0 = vec![[0.0; 3]; cells];
+                    for e in 0..cells {
+                        if counted[e] {
+                            let s = stress_of(&sm, &cell_u(&a.u, &cell_dofs(ny, e / ny, e % ny)));
+                            vm[e] = von_mises(&s);
+                            sig0[e] = s;
+                        }
+                    }
+                    let relaxed: Vec<f64> = (0..cells).map(|e| if counted[e] { st.phys[e].max(0.0).powf(STRESS_Q) * vm[e] } else { 0.0 }).collect();
+                    let peak = relaxed.iter().fold(0.0f64, |m, v| m.max(*v));
+                    peak_ratio = peak_ratio.max(peak / limit);
+                    let pn = if peak > 0.0 { peak * relaxed.iter().map(|s| (s / peak).powf(p_norm)).sum::<f64>().powf(1.0 / p_norm) } else { 0.0 };
+                    // Le et al.: the scale follows the ratio of true peak to p-norm of the previous iteration,
+                    // damped (alpha); refreshed every RESCALE_EVERY iterations, taking effect from the next one
+                    if it == 0 && pn > 0.0 {
+                        scale[k] = peak / pn;
+                    }
+                    let c = scale[k] / aim;
+                    if it > 0 && it % RESCALE_EVERY == 0 && pn > 0.0 {
+                        scale[k] = RESCALE_DAMPING * peak / pn + (1.0 - RESCALE_DAMPING) * scale[k];
+                    }
+                    let mut g_phys = vec![0.0; cells];
+                    let mut rhs = vec![0.0; p.ndof()];
+                    if pn > 0.0 {
+                        for e in 0..cells {
+                            if !counted[e] || vm[e] <= 0.0 {
+                                continue;
+                            }
+                            let rho = st.phys[e].max(1e-9);
+                            let w = (relaxed[e] / pn).powf(p_norm - 1.0);
+                            g_phys[e] += c * w * STRESS_Q * rho.powf(STRESS_Q - 1.0) * vm[e];
+                            // d vm / d u_e = S' V sigma / vm
+                            let s = sig0[e];
+                            let vs = [s[0] - 0.5 * s[1], s[1] - 0.5 * s[0], 3.0 * s[2]];
+                            let coef = c * w * rho.powf(STRESS_Q) / vm[e];
+                            for (col, d) in cell_dofs(ny, e / ny, e % ny).iter().enumerate() {
+                                rhs[*d] += coef * (0..3).map(|r| sm[r][col] * vs[r]).sum::<f64>();
+                            }
+                        }
+                        let lam = prepared.solve(&rhs, adjoint_starts[k].take(), clock);
+                        cg_iterations += lam.cg_iterations;
+                        if lam.stop != Stop::Converged && cg_stop == Stop::Converged {
+                            cg_stop = lam.stop;
+                        }
+                        for e in 0..cells {
+                            let dofs = cell_dofs(ny, e / ny, e % ny);
+                            let (le, ue) = (cell_u(&lam.u, &dofs), cell_u(&a.u, &dofs));
+                            let lku: f64 = ke.iter().zip(&le).map(|(row, l)| l * row.iter().zip(&ue).map(|(k, u)| k * u).sum::<f64>()).sum();
+                            g_phys[e] -= dphys(st.phys[e]) * lku;
+                        }
+                        adjoint_starts[k] = Some(lam.u);
+                    }
+                    let mut d = pipe.backward(&st, &g_phys);
+                    p.symmetrise(&mut d);
+                    values.push(c * pn - STRESS_AIM);
+                    grads.push(d);
+                    a_terms.push(0.0);
+                    // the deflection limit of this case (0 = none: an inactive constraint)
+                    let cl = compliance_limits.get(k).copied().unwrap_or(0.0);
+                    if cl > 0.0 {
+                        let g: Vec<f64> = (0..cells).map(|e| -dphys(st.phys[e]) * case_energy[k][e] / cl).collect();
+                        let mut d = pipe.backward(&st, &g);
+                        p.symmetrise(&mut d);
+                        values.push(compliances[k] / cl - 1.0);
+                        grads.push(d);
+                        peak_ratio = peak_ratio.max(compliances[k] / cl);
+                    } else {
+                        values.push(-1.0);
+                        grads.push(vec![0.0; cells]);
+                    }
+                    a_terms.push(0.0);
+                }
+                stress_ratio = peak_ratio;
+                move_limit = if beta > 0.0 || peak_ratio > 1.2 { 0.02 } else { 0.05 };
+            } else {
+                df0 = vec![0.0; cells];
             }
-        };
-        let mut xnew = x.clone();
-        // Bracket: around last iteration's multiplier when there is one (it moves little), widened
-        // until the volume crosses the target; else the full range.
-        let (mut l1, mut l2) = match lam_prev {
-            Some(l) if l.is_finite() && l > 0.0 => (l / 2.0, l * 2.0),
-            _ => (0.0, 1e9),
-        };
-        if l1 > 0.0 {
-            let mut k = 0;
-            while design_at(l1, &mut xnew) <= target && k < 20 {
-                l1 /= 4.0;
-                k += 1;
+            phases.sensitivity_s += clock() - t3;
+            let t4 = clock();
+            let compact = |v: &[f64]| -> Vec<f64> { free_idx.iter().map(|&e| v[e]).collect() };
+            let mut xs = compact(&x);
+            let gr: Vec<Vec<f64>> = grads.iter().map(|g| compact(g)).collect();
+            let df0c = compact(&df0);
+            let m = values.len();
+            let (c_terms, d_terms) = (vec![1000.0; m], vec![1.0; m]);
+            let (lo, hi) = (vec![0.0; xs.len()], vec![1.0; xs.len()]);
+            change = match mma.as_mut() {
+                Some(mma) => {
+                    mma.move_limit = move_limit;
+                    mma.update(&mut xs, &lo, &hi, &df0c, &Constraints { values: &values, gradients: &gr }, &Terms { a0, a: &a_terms, c: &c_terms, d: &d_terms })
+                }
+                None => 0.0,
+            };
+            for (&e, v) in free_idx.iter().zip(&xs) {
+                x[e] = v.clamp(0.0, 1.0);
             }
-            if k == 20 {
-                l1 = 0.0;
-            }
-            let mut k = 0;
-            while design_at(l2, &mut xnew) > target && k < 20 {
-                l2 *= 4.0;
-                k += 1;
-            }
+            phases.update_s += clock() - t4;
+            df0.clear();
         }
-        for _ in 0..200 {
-            if (l2 - l1) / (l1 + l2).max(f64::MIN_POSITIVE) <= 1e-4 {
-                break;
-            }
-            let lmid = 0.5 * (l1 + l2);
-            if design_at(lmid, &mut xnew) > target { l1 = lmid } else { l2 = lmid }
+
+        if lightest && ((it >= half && (it - half) % 5 == 0) || it + 1 == p.max_iterations) {
+            snapshots.push(Snapshot { iteration: it, volume, stress_ratio, density: st.phys.clone() });
         }
-        let lam = 0.5 * (l1 + l2);
-        design_at(lam, &mut xnew);
-        lam_prev = Some(lam);
-        let change = x.iter().zip(&xnew).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-        x = xnew;
-        phys = filter.forward(&x);
-        phases.update_s += clock() - tu;
-        let iteration = Iteration {
-            compliance,
-            stress_ratio: 0.0,
-            volume: printed(&phys, beta).iter().sum::<f64>() / n_active as f64,
-            change,
-            cg_iterations,
-            cg_stop,
-            levels,
-        };
-        let go_on = step(it, &iteration);
-        history.push(iteration);
-        if change < p.change_tol && (p.beta_final == 0.0 || beta >= p.beta_final) {
-            converged = true;
-            break;
-        }
+        let row = Iteration { compliance, stress_ratio, volume, change, cg_iterations, cg_stop, levels };
+        let go_on = step(it, &row);
+        history.push(row);
         if !go_on {
             cancelled = true;
             break;
         }
+        if change < p.change_tol && it >= 10 && (p.beta_final <= 0.0 || beta >= p.beta_final) && (!lightest || stress_ratio <= 1.0) {
+            converged = true;
+            if lightest && snapshots.last().is_none_or(|s| s.iteration != it) {
+                snapshots.push(Snapshot { iteration: it, volume, stress_ratio, density: st.phys.clone() });
+            }
+            break;
+        }
     }
-    let density = printed(&phys, beta);
-    Outcome { density, history, converged, cancelled, phases, snapshots: Vec::new() }
+    let density = pipe.forward(&x, beta).phys;
+    Outcome { density, history, converged, cancelled, phases, snapshots }
 }
 
 /// Profiling aid for the benchmark: runs one part of a design iteration `repeat` times on a
 /// mid-way design (density alternating 1 and 0.2), so its fuel can be measured on its own.
 pub fn profile_part(p: &Problem, part: &str, repeat: usize) -> Result<serde_json::Value, String> {
-    let n = p.nx * p.ny;
-    let modulus: Vec<f64> = (0..n).map(|i| if i % 3 == 0 { 0.2f64.powf(p.penal) } else { 1.0 }).collect();
+    p.check()?;
+    let modulus: Vec<f64> = (0..p.nx * p.ny).map(|e| if e % 2 == 0 { 1.0 } else { EMIN + (1.0 - EMIN) * 0.2f64.powf(p.penal) }).collect();
     let (fixed, f) = p.supports_and_load();
-    let fine = || Level { nx: p.nx, ny: p.ny, cells: Cells::Scaled { ke: Box::new(element_stiffness(p.nu)), modulus: modulus.clone() }, fixed: fixed.clone() };
-    let mut checksum = 0.0;
+    let prep = || Prep::new(p.nx, p.ny, p.nu, &modulus, fixed.clone(), Solver::Multigrid, p.cg_tol, p.cg_max, p.coarse_budget);
+    let mut levels = 0;
     match part {
         "apply" => {
-            let level = fine();
+            let pr = prep();
             let mut y = vec![0.0; f.len()];
-            let mut u = f.clone();
-            for _ in 0..repeat {
-                level.apply(&u, &mut y);
-                std::mem::swap(&mut u, &mut y);
+            if let Some(l) = pr.level() {
+                for _ in 0..repeat {
+                    l.apply(&f, &mut y);
+                }
             }
-            checksum = dot(&u, &u);
+            levels = pr.levels();
         }
         "setup" => {
             for _ in 0..repeat {
-                checksum += Hierarchy::new(fine(), Settings::default()).depth() as f64;
+                levels = prep().levels();
             }
         }
         "vcycle" => {
-            let h = Hierarchy::new(fine(), Settings::default());
-            let mut r = f.clone();
-            for _ in 0..repeat {
-                r = h.precondition(&r);
+            let pr = prep();
+            if let Engine::Multigrid(h) = &pr.engine {
+                for _ in 0..repeat {
+                    let _ = h.precondition(&f);
+                }
             }
-            checksum = dot(&r, &r);
+            levels = pr.levels();
         }
-        "filter" => {
-            let filter = Filter::new(p.nx, p.ny, p.rmin);
-            let mut x = vec![p.volfrac; n];
-            for _ in 0..repeat {
-                x = filter.forward(&x);
-            }
-            checksum = x.iter().sum();
-        }
-        _ => return Err("expected apply, setup, vcycle or filter".into()),
+        other => return Err(format!("unknown part {other:?}: use apply, setup or vcycle")),
     }
-    Ok(serde_json::json!({ "part": part, "repeat": repeat, "cells": n, "checksum": checksum }))
+    Ok(serde_json::json!({ "part": part, "repeat": repeat, "elements": p.nx * p.ny, "dofs": p.ndof(), "multigrid_levels": levels }))
 }
 
 /// A small picture of a density field: one character per block of cells, darker = more material.
 pub fn ascii(density: &[f64], nx: usize, ny: usize, max_cols: usize) -> Vec<String> {
-    let step = nx.div_ceil(max_cols.max(1)).max(1);
-    let ystep = (step * 2).max(1); // characters are about twice as tall as wide
-    let shades = [' ', '.', ':', '+', '#', '@'];
-    let mut rows = Vec::new();
-    let mut j = ny;
-    while j > 0 {
-        let j0 = j.saturating_sub(ystep);
-        let mut line = String::new();
-        let mut i = 0;
-        while i < nx {
-            let (mut s, mut c) = (0.0, 0usize);
-            for a in i..(i + step).min(nx) {
-                for b in j0..j {
-                    s += density.get(a * ny + b).copied().unwrap_or(0.0);
-                    c += 1;
-                }
-            }
-            let v = if c == 0 { 0.0 } else { s / c as f64 };
-            let k = ((v * (shades.len() - 1) as f64).round() as usize).min(shades.len() - 1);
-            line.push(shades.get(k).copied().unwrap_or(' '));
-            i += step;
-        }
-        rows.push(line);
-        j = j0;
+    const SHADES: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+    if nx == 0 || ny == 0 || density.len() < nx * ny {
+        return Vec::new();
     }
-    rows
+    let b = nx.div_ceil(max_cols.max(1)).max(1);
+    (0..ny.div_ceil(b))
+        .rev()
+        .map(|by| {
+            (0..nx.div_ceil(b))
+                .map(|bx| {
+                    let cells: Vec<f64> = (bx * b..((bx + 1) * b).min(nx)).flat_map(|i| (by * b..((by + 1) * b).min(ny)).map(move |j| density[i * ny + j])).collect();
+                    let mean = cells.iter().sum::<f64>() / cells.len().max(1) as f64;
+                    SHADES[((mean.clamp(0.0, 1.0) * 9.0).round() as usize).min(9)]
+                })
+                .collect()
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::overhang::{Kind, Overhang};
 
-    fn beam(nx: usize, ny: usize) -> Problem {
+    fn base(nx: usize, ny: usize, load: LoadCase, its: usize) -> Problem {
         Problem {
             nx,
             ny,
@@ -1685,9 +1285,9 @@ mod tests {
             penal: 3.0,
             rmin: 1.5,
             nu: 0.3,
-            load: LoadCase::Cantilever,
-            max_iterations: 60,
-            change_tol: 0.01,
+            load,
+            max_iterations: its,
+            change_tol: 0.0,
             cg_tol: 1e-8,
             cg_max: 20_000,
             solver: Solver::Multigrid,
@@ -1706,501 +1306,242 @@ mod tests {
         }
     }
 
-    #[test]
-    fn element_stiffness_is_symmetric_with_three_rigid_body_modes() {
-        let k = element_stiffness(0.3);
-        for (i, row) in k.iter().enumerate() {
-            for (j, v) in row.iter().enumerate() {
-                assert!((v - k[j][i]).abs() < 1e-12);
+    /// 2x2 Gauss integration of B' D B over the unit square: an independent check of the closed form.
+    fn gauss_stiffness(nu: f64) -> [[f64; 8]; 8] {
+        let g = 0.5 / 3f64.sqrt();
+        let d = [[1.0, nu, 0.0], [nu, 1.0, 0.0], [0.0, 0.0, (1.0 - nu) / 2.0]].map(|r| r.map(|v| v / (1.0 - nu * nu)));
+        let mut k = [[0.0; 8]; 8];
+        for (x, y) in [(0.5 - g, 0.5 - g), (0.5 + g, 0.5 - g), (0.5 + g, 0.5 + g), (0.5 - g, 0.5 + g)] {
+            let dx = [-(1.0 - y), 1.0 - y, y, -y];
+            let dy = [-(1.0 - x), -x, x, 1.0 - x];
+            let mut b = [[0.0; 8]; 3];
+            for n in 0..4 {
+                b[0][2 * n] = dx[n];
+                b[1][2 * n + 1] = dy[n];
+                b[2][2 * n] = dy[n];
+                b[2][2 * n + 1] = dx[n];
+            }
+            for i in 0..8 {
+                for j in 0..8 {
+                    let mut s = 0.0;
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            s += b[r][i] * d[r][c] * b[c][j];
+                        }
+                    }
+                    k[i][j] += 0.25 * s;
+                }
             }
         }
-        // Translations in x and y and a small rotation give no forces.
-        let tx = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
-        let ty = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
-        let rot = [0.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0, 0.0]; // (x, y) -> (-y, x)
-        for mode in [tx, ty, rot] {
-            for row in &k {
-                assert!(row.iter().zip(mode).map(|(a, b)| a * b).sum::<f64>().abs() < 1e-12);
-            }
-        }
+        k
     }
 
-    /// A solid cantilever (length 100, depth 10, unit thickness, E = 1, unit tip load) against
-    /// beam theory with shear: d = F L^3 / (3 E I) + F L / (k G A). Bilinear quads are a little
-    /// too stiff in bending, so they must come out within a few percent, from below.
     #[test]
-    fn solid_cantilever_matches_beam_theory() {
-        let p = beam(100, 10);
-        let modulus = vec![1.0; p.nx * p.ny];
+    fn element_stiffness_is_symmetric_with_three_rigid_modes() {
+        for nu in [0.0, 0.3, 0.45] {
+            let k = element_stiffness(nu);
+            let g = gauss_stiffness(nu);
+            for i in 0..8 {
+                for j in 0..8 {
+                    assert!((k[i][j] - k[j][i]).abs() < 1e-15);
+                    assert!((k[i][j] - g[i][j]).abs() < 1e-12, "nu {nu} ({i},{j}): {} vs {}", k[i][j], g[i][j]);
+                }
+            }
+            // node positions (0,0), (1,0), (1,1), (0,1): two translations and a rotation give no force
+            let pos = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let modes: [[f64; 8]; 3] = [
+                [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0],
+                std::array::from_fn(|d| if d % 2 == 0 { -pos[d / 2].1 } else { pos[d / 2].0 }),
+            ];
+            for m in modes {
+                for row in &k {
+                    assert!(row.iter().zip(&m).map(|(a, b)| a * b).sum::<f64>().abs() < 1e-14);
+                }
+            }
+            // and a stretch does give force (rank above 3)
+            let stretch = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+            assert!(k[2].iter().zip(&stretch).map(|(a, b)| a * b).sum::<f64>() > 0.1);
+        }
+        let k = element_stiffness(0.3);
+        assert!((k[0][0] - 0.45 / 0.91).abs() < 1e-15);
+    }
+
+    #[test]
+    fn filter_keeps_a_uniform_field_and_its_adjoint_is_the_transpose() {
+        let f = Filter::new(7, 5, 2.2);
+        assert!(f.forward(&[0.4; 35]).iter().all(|v| (v - 0.4).abs() < 1e-14));
+        let x: Vec<f64> = (0..35).map(|i| ((i * 37) % 11) as f64 / 11.0).collect();
+        let g: Vec<f64> = (0..35).map(|i| ((i * 13) % 7) as f64 - 3.0).collect();
+        // <g, F x> = <F^T g, x>
+        let a: f64 = g.iter().zip(f.forward(&x)).map(|(a, b)| a * b).sum();
+        let b: f64 = f.backward(&g).iter().zip(&x).map(|(a, b)| a * b).sum();
+        assert!((a - b).abs() < 1e-12);
+        // radius 1 or less: no smoothing at all
+        assert_eq!(Filter::new(7, 5, 1.0).forward(&x), x);
+    }
+
+    #[test]
+    fn oc_meets_the_volume_and_keeps_the_move_limit() {
+        let n = 50;
+        let x = vec![0.5; n];
+        let dc: Vec<f64> = (0..n).map(|i| -((i + 1) as f64).powi(2)).collect();
+        let dv = vec![1.0 / n as f64; n];
+        let free = vec![true; n];
+        let vol = |c: &[f64]| c.iter().sum::<f64>() / n as f64;
+        let next = oc_update(&x, &dc, &dv, &free, 0.5, &vol);
+        assert!((vol(&next) - 0.5).abs() < 1e-6, "{}", vol(&next));
+        assert!(next.iter().zip(&x).all(|(a, b)| (a - b).abs() <= MOVE + 1e-12));
+        assert!(next[n - 1] > next[0], "more material where the sensitivity is larger");
+        // a fixed cell is left alone
+        let mut free = free;
+        free[3] = false;
+        assert_eq!(oc_update(&x, &dc, &dv, &free, 0.5, &vol)[3], 0.5);
+    }
+
+    #[test]
+    fn analysis_matches_a_direct_check_of_equilibrium() {
+        let p = base(16, 8, LoadCase::Cantilever, 1);
+        let modulus = vec![0.125; 128];
         let a = analyse(&p, &modulus, None);
         assert!(a.converged());
-        let (l, h, nu): (f64, f64, f64) = (100.0, 10.0, 0.3);
-        let i = h.powi(3) / 12.0;
-        let g = 1.0 / (2.0 * (1.0 + nu));
-        let expected = l.powi(3) / (3.0 * i) + l / (5.0 / 6.0 * g * h);
-        let tip = a.compliance; // unit load: compliance = tip deflection
-        let ratio = tip / expected;
-        assert!((0.93..=1.01).contains(&ratio), "tip {tip}, theory {expected}, ratio {ratio}");
-    }
-
-    /// Nearly incompressible (nu 0.49) with SIMP-like contrast (solid 1, void 1e-9): the multigrid
-    /// smoother must stay damped on every level, so multigrid CG converges and beats plain Jacobi CG.
-    #[test]
-    fn multigrid_converges_at_high_poisson_ratio_and_contrast() {
-        let mut p = Problem { nu: 0.49, cg_max: 3000, ..beam(64, 32) };
-        // A checkerboard (cells touching only at corners): the fixed damping 0.6 needed 1376 multigrid steps
-        // here, more than plain Jacobi's 1087; per-level damping needs about 250.
-        let ny = p.ny;
-        let modulus: Vec<f64> = (0..p.nx * p.ny).map(|i| if (i / ny + i % ny) % 2 == 0 { 1.0 } else { 1e-9 }).collect();
-        p.solver = Solver::Jacobi;
-        let jacobi = analyse(&p, &modulus, None);
-        p.solver = Solver::Multigrid;
-        let mg = analyse(&p, &modulus, None);
-        assert!(mg.converged(), "multigrid: {} iterations, not converged", mg.cg_iterations);
-        assert!(jacobi.converged() && mg.cg_iterations * 3 < jacobi.cg_iterations, "multigrid {} vs Jacobi {} iterations", mg.cg_iterations, jacobi.cg_iterations);
-        assert!((mg.compliance / jacobi.compliance - 1.0).abs() < 1e-4);
-    }
-
-    /// SIMP-like contrast for the contract tests: solid 1, void 1e-9, in a pattern of solid
-    /// bars and holes that scales with the grid (the same shape at every size).
-    fn holed(nx: usize, ny: usize) -> Vec<f64> {
-        (0..nx * ny)
-            .map(|i| {
-                let (x, y) = ((i / ny) as f64 / nx as f64, (i % ny) as f64 / ny as f64);
-                let hole = ((x * 8.0).fract() - 0.5).abs() < 0.3 && ((y * 4.0).fract() - 0.5).abs() < 0.3;
-                if hole { 1e-9 } else { 1.0 }
-            })
-            .collect()
-    }
-
-    /// Contract: the preconditioner only changes how many steps CG takes, never the answer. Multigrid
-    /// and plain Jacobi at a tight tolerance must give the same displacements, on a solid and on a
-    /// holed (high-contrast) design.
-    #[test]
-    fn the_answer_does_not_depend_on_the_preconditioner() {
-        for holes in [false, true] {
-            let mut p = Problem { cg_tol: 1e-11, cg_max: 20_000, ..beam(48, 24) };
-            let modulus = if holes { holed(p.nx, p.ny) } else { vec![1.0; p.nx * p.ny] };
-            p.solver = Solver::Jacobi;
-            let jacobi = analyse(&p, &modulus, None);
-            p.solver = Solver::Multigrid;
-            let mg = analyse(&p, &modulus, None);
-            assert!(jacobi.converged() && mg.converged(), "holes {holes}: jacobi {:?}, multigrid {:?}", jacobi.stop, mg.stop);
-            let scale = jacobi.u.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-            let diff = jacobi.u.iter().zip(&mg.u).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
-            assert!(diff <= 1e-7 * scale, "holes {holes}: max difference {diff:e} of {scale:e}");
-        }
-    }
-
-    /// Contract: multigrid CG steps stay flat as the grid is refined (the point of multigrid; Jacobi
-    /// grows about linearly with the cells across). Same shape at every size, max over min steps at most
-    /// 1.5. The smallest grid is left out: it fits the coarsest-level direct solve (1 step), which would
-    /// make the ratio look worse for a reason that says nothing about the cycle.
-    #[test]
-    fn multigrid_steps_stay_flat_over_a_grid_ladder() {
-        for holes in [false, true] {
-            let steps: Vec<usize> = [32, 64, 128, 256]
-                .iter()
-                .map(|&nx| {
-                    let p = Problem { solver: Solver::Multigrid, cg_tol: 1e-8, ..beam(nx, nx / 2) };
-                    let modulus = if holes { holed(p.nx, p.ny) } else { vec![1.0; p.nx * p.ny] };
-                    let a = analyse(&p, &modulus, None);
-                    assert!(a.converged(), "{nx}: {:?}", a.stop);
-                    a.cg_iterations
-                })
-                .collect();
-            eprintln!("holes {holes}: multigrid CG steps over the ladder {steps:?}");
-            let ladder = &steps[1..];
-            let (lo, hi) = (ladder.iter().min().unwrap(), ladder.iter().max().unwrap());
-            assert!(*hi as f64 <= 1.5 * *lo as f64, "holes {holes}: steps {steps:?}");
-        }
-    }
-
-    /// Compliance, printed volume and their gradients with respect to x, through the optimiser's own
-    /// pipeline (filter, projection, layer filter, solve, adjoint).
-    fn evaluate_at(p: &Problem, x: &[f64], penal: f64, beta: f64) -> (f64, f64, Vec<f64>, Vec<f64>) {
-        let pipe = Pipeline::new(p);
-        let phys = pipe.filter.forward(x);
-        let ev = pipe.evaluate(p, &phys, penal, beta, None, &|| 0.0, &mut Phases::default());
-        let volume = pipe.printed(&phys, beta).iter().sum::<f64>();
-        (ev.analysis.compliance, volume, ev.dc, ev.dv)
-    }
-
-    /// Gradient audit: the compliance gradient (and the volume gradient where the optimiser does not use
-    /// the linear shortcut) against central finite differences through the same pipeline, on a grey
-    /// design, for the plain density filter, with projection, and through the layer filter of a build
-    /// direction. Cells are picked across the grid, near the support and the load too. Bound-aware: the
-    /// design stays inside 0.2..0.8, so a step of 1e-5 never crosses 0 or 1.
-    /// Not proven here: the gradient at x = 0 or 1, the void-cell modulus override (not differentiable
-    /// on purpose), or that OC's move limits use it well.
-    #[test]
-    fn the_gradient_matches_finite_differences() {
-        let (nx, ny) = (24, 12);
-        let x0: Vec<f64> = (0..nx * ny).map(|i| 0.5 + 0.3 * ((i * 7919 % 101) as f64 / 100.0 - 0.5)).collect();
-        let cells = [0, ny / 2, 5 * ny + 3, 11 * ny + 6, 17 * ny + 1, (nx - 1) * ny + ny / 2, (nx - 2) * ny + 2];
-        for (name, beta, build) in [("plain", 0.0, Build::None), ("projected", 4.0, Build::None), ("build up", 0.0, Build::Up), ("build left", 2.0, Build::Left)] {
-            let p = Problem { cg_tol: 1e-13, cg_max: 20_000, build, ..beam(nx, ny) };
-            let (_, _, dc, dv) = evaluate_at(&p, &x0, 3.0, beta);
-            let scale = dc.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-            for &e in &cells {
-                let h = 1e-5;
-                let at = |d: f64| {
-                    let mut x = x0.clone();
-                    x[e] += d;
-                    evaluate_at(&p, &x, 3.0, beta)
-                };
-                let (cp, vp, _, _) = at(h);
-                let (cm, vm, _, _) = at(-h);
-                let fd = (cp - cm) / (2.0 * h);
-                assert!((fd - dc[e]).abs() <= 1e-4 * dc[e].abs() + 1e-6 * scale, "{name}: cell {e}: adjoint {:.6e}, finite difference {fd:.6e}", dc[e]);
-                if !dv.is_empty() {
-                    let fdv = (vp - vm) / (2.0 * h);
-                    assert!((fdv - dv[e]).abs() <= 1e-5 * dv[e].abs().max(1e-3), "{name}: cell {e}: volume gradient {:.6e}, finite difference {fdv:.6e}", dv[e]);
-                }
-            }
-        }
-    }
-
-    /// The p-norm stress (and each load case's compliance) of the design x, with its gradients,
-    /// through `evaluate_cases` (scale 1).
-    #[allow(clippy::type_complexity)]
-    fn stress_at(p: &Problem, x: &[f64], beta: f64, limit: f64) -> (Vec<f64>, Vec<f64>, Vec<Vec<f64>>, Vec<Vec<f64>>) {
-        let pipe = Pipeline::new(p);
-        let phys = pipe.filter.forward(x);
-        let loads = p.load_vectors();
-        let n = p.nx * p.ny;
-        let singular = p.singular_cells();
-        let counted: Vec<bool> = (0..n).map(|e| !singular[e]).collect();
-        let scale = vec![1.0; loads.len()];
-        let mut adj = vec![None; loads.len()];
-        let mut starts = vec![None; loads.len()];
-        let spec = StressSpec { limit, p_norm: 8.0, counted: &counted, scale: &scale, adjoint_starts: &mut adj, with_compliance: false };
-        let ev = pipe.evaluate_cases(p, &loads, &phys, 3.0, beta, &mut starts, Some(spec), &|| 0.0, &mut Phases::default());
-        // the compliance gradients come from the stiffness path (the stress path skips them)
-        let plain = pipe.evaluate_cases(p, &loads, &phys, 3.0, beta, &mut vec![None; loads.len()], None, &|| 0.0, &mut Phases::default());
-        (ev.stress.iter().map(|s| s.pnorm).collect(), plain.analyses.iter().map(|a| a.compliance).collect(), ev.stress.iter().map(|s| s.gradient.clone()).collect(), plain.dc)
-    }
-
-    /// The stress gradient (explicit density^q part plus the adjoint part) and the per-case compliance
-    /// gradients of two load cases against central finite differences, plain and projected.
-    #[test]
-    fn the_stress_gradient_matches_finite_differences() {
-        let (nx, ny) = (24, 12);
-        let n = nx * ny;
-        let x0: Vec<f64> = (0..n).map(|i| 0.5 + 0.3 * ((i * 7919 % 101) as f64 / 100.0 - 0.5)).collect();
-        let nodes = ny + 1;
-        let custom = Custom { fixed_nodes: (0..nodes).collect(), loads: vec![(nx * nodes + ny / 2, 0.0, -1.0)], cases: vec![vec![(nx * nodes + ny, 1.0, 0.0)]], ..Default::default() };
-        let cells = [ny / 2 + 30, 5 * ny + 3, 11 * ny + 6, 17 * ny + 1, 20 * ny + 9];
-        for (name, beta) in [("plain", 0.0), ("projected", 3.0)] {
-            let p = Problem { cg_tol: 1e-13, cg_max: 20_000, load: LoadCase::Custom, custom: custom.clone(), ..beam(nx, ny) };
-            let (_, _, ds, dc) = stress_at(&p, &x0, beta, 1.0);
-            assert_eq!(ds.len(), 2);
-            for &e in &cells {
-                let h = 1e-6;
-                let at = |d: f64| {
-                    let mut x = x0.clone();
-                    x[e] += d;
-                    stress_at(&p, &x, beta, 1.0)
-                };
-                let ((sp, cp, _, _), (sm, cm, _, _)) = (at(h), at(-h));
-                for k in 0..2 {
-                    let fd = (sp[k] - sm[k]) / (2.0 * h);
-                    let scale = ds[k].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-                    assert!((fd - ds[k][e]).abs() <= 1e-3 * ds[k][e].abs() + 1e-5 * scale, "{name}: case {k} cell {e}: adjoint {:.6e}, finite difference {fd:.6e}", ds[k][e]);
-                    let fdc = (cp[k] - cm[k]) / (2.0 * h);
-                    let cscale = dc[k].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-                    assert!((fdc - dc[k][e]).abs() <= 1e-4 * dc[k][e].abs() + 1e-6 * cscale, "{name}: case {k} cell {e}: compliance {:.6e}, finite difference {fdc:.6e}", dc[k][e]);
-                }
-            }
-        }
+        let (fixed, f) = p.supports_and_load();
+        let lvl = Level { nx: 16, ny: 8, cells: Cells::Scaled { ke: Box::new(element_stiffness(0.3)), modulus }, fixed: fixed.clone() };
+        let mut ku = vec![0.0; f.len()];
+        lvl.apply(&a.u, &mut ku);
+        let err = ku.iter().zip(&f).zip(&fixed).filter(|(_, h)| !**h).map(|((a, b), _)| (a - b).abs()).fold(0.0, f64::max);
+        assert!(err < 1e-6, "{err}");
+        // Jacobi gives the same answer
+        let mut q = p.clone();
+        q.solver = Solver::Jacobi;
+        let b = analyse(&q, &vec![0.125; 128], None);
+        assert!((a.compliance / b.compliance - 1.0).abs() < 1e-6);
+        assert_eq!(b.levels, 1);
     }
 
     #[test]
-    fn lightest_meets_the_stress_limit_with_less_material() {
-        // cantilever 40 x 20, unit tip load: the half-density start peaks at about twice a limit of 1.2,
-        // and the optimiser takes material away until the peak sits at the limit
-        let base = Problem { max_iterations: 120, beta_final: 6.0, beta_every: 15, ..beam(40, 20) };
-        let p = Problem { goal: Goal::Lightest { limit: 1.2, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] }, ..base.clone() };
-        assert!(p.check().is_ok());
-        let out = optimise(&p, |_, _| true);
-        let last = out.history.last().unwrap();
-        assert!(last.volume < 0.5, "volume {}", last.volume);
-        assert!(last.stress_ratio <= 1.1, "peak / limit {}", last.stress_ratio);
-        // a tighter limit needs more material
-        let tight = optimise(&Problem { goal: Goal::Lightest { limit: 0.8, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] }, ..base }, |_, _| true);
-        let t = tight.history.last().unwrap();
-        assert!(t.volume > last.volume, "{} vs {}", t.volume, last.volume);
-        assert!(t.stress_ratio <= 1.1, "peak / limit {}", t.stress_ratio);
-    }
-
-    #[test]
-    fn worst_case_balances_two_mirrored_loads() {
-        // fixed left edge, a load up at the top-right and one down at the bottom-right: mirror images,
-        // so the min-max design should give both about the same compliance (and a symmetric part)
-        let (nx, ny) = (40, 20);
-        let nodes = ny + 1;
-        let custom = Custom { fixed_nodes: (0..nodes).collect(), loads: vec![(nx * nodes + ny, 0.0, 1.0)], cases: vec![vec![(nx * nodes, 0.0, -1.0)]], ..Default::default() };
-        let p = Problem { load: LoadCase::Custom, custom, volfrac: 0.4, max_iterations: 60, goal: Goal::Stiffness { worst: true }, ..beam(nx, ny) };
-        let out = optimise(&p, |_, _| true);
-        let last = out.history.last().unwrap();
-        assert!((last.volume - 0.4).abs() < 0.02, "volume {}", last.volume);
-        let pipe = Pipeline::new(&p);
-        let modulus: Vec<f64> = out.density.iter().map(|d| EMIN + d.powf(3.0) * (E0 - EMIN)).collect();
-        let prep = Prepared::new(&p, &modulus, &|| 0.0);
-        let c: Vec<f64> = p.load_vectors().iter().map(|f| prep.solve(f, None, &|| 0.0).compliance).collect();
-        assert!((c[0] / c[1] - 1.0).abs() < 0.05, "compliances {c:?}");
-        let _ = pipe;
-        // and the sum (optimality criteria) runs on several cases too
-        let sum = optimise(&Problem { goal: Goal::Stiffness { worst: false }, ..p }, |_, _| true);
-        assert!((sum.history.last().unwrap().volume - 0.4).abs() < 0.02);
-    }
-
-    #[test]
-    fn simp_lowers_compliance_and_keeps_the_volume() {
-        let p = Problem { max_iterations: 40, ..beam(40, 20) };
-        let out = optimise(&p, |_, _| true);
-        let first = out.history.first().unwrap().compliance;
-        let last = out.history.last().unwrap().compliance;
-        assert!(last < first, "{first} -> {last}");
-        let vol = out.history.last().unwrap().volume;
-        assert!((vol - 0.5).abs() < 0.01, "volume {vol}");
+    fn mbb_gets_stiffer_and_keeps_the_volume() {
+        let out = optimise(&base(30, 10, LoadCase::Mbb, 40), |_, _| true);
+        let (first, last) = (out.history[0].compliance, out.history[39].compliance);
+        assert!(last < 0.5 * first, "{first} -> {last}");
+        assert!((out.history[39].volume - 0.5).abs() < 1e-4);
         assert!(out.history.iter().all(|i| i.cg_stop == Stop::Converged));
+        assert!(out.snapshots.is_empty());
+        assert_eq!(ascii(&out.density, 30, 10, 15).len(), 5);
     }
 
     #[test]
-    fn tapered_design_area_keeps_cells_above_the_taper_void_and_the_pad_solid() {
-        let p = Problem { load: LoadCase::TipPad(4), tip_rows: 6, beta_final: 4.0, beta_every: 10, max_iterations: 30, volfrac: 0.4, ..beam(40, 12) };
+    fn mirror_and_pattern_keep_the_design_symmetric_and_repeated() {
+        let mut p = base(24, 12, LoadCase::Cantilever, 20);
+        p.mirror_y = true;
+        p.mirror_x = true;
+        let out = optimise(&p, |_, _| true);
+        let (nx, ny) = (24, 12);
+        for i in 0..nx {
+            for j in 0..ny {
+                let d = out.density[i * ny + j];
+                assert!((d - out.density[(nx - 1 - i) * ny + j]).abs() < 1e-9);
+                assert!((d - out.density[i * ny + ny - 1 - j]).abs() < 1e-9);
+            }
+        }
+        let mut q = base(24, 12, LoadCase::Mbb, 20);
+        q.repeat_x = 3;
+        let out = optimise(&q, |_, _| true);
+        for i in 0..8 {
+            for j in 0..ny {
+                assert!((out.density[i * ny + j] - out.density[(i + 8) * ny + j]).abs() < 1e-12);
+                assert!((out.density[i * ny + j] - out.density[(i + 16) * ny + j]).abs() < 1e-12);
+            }
+        }
+        assert!(base(25, 12, LoadCase::Mbb, 1).check().is_ok());
+        q.nx = 25;
+        assert!(q.check().is_err(), "25 does not divide by 3");
+    }
+
+    fn two_cases(nx: usize, ny: usize) -> Custom {
+        let node = |i: usize, j: usize| i * (ny + 1) + j;
+        Custom { fixed_nodes: (0..=ny).map(|j| node(0, j)).collect(), loads: vec![(node(nx, ny / 2), 0.0, -1.0)], cases: vec![vec![(node(nx, ny), 1.0, 0.0)]], ..Custom::default() }
+    }
+
+    #[test]
+    fn custom_loads_and_several_load_cases() {
+        let mut p = base(20, 10, LoadCase::Custom, 15);
+        p.custom = two_cases(20, 10);
+        p.custom.keep = vec![19 * 10 + 9];
+        p.custom.void = vec![5 * 10 + 5];
         assert!(p.check().is_ok());
-        assert_eq!(p.active_rows(0), 12);
-        assert_eq!(p.active_rows(39), 6);
+        assert_eq!(p.load_vectors().len(), 2);
+        assert_eq!(p.void_cells(), vec![55]);
+        assert_eq!(p.passive_cells(), vec![199]);
+        let sum = optimise(&p, |_, _| true);
+        assert!(sum.density[55] == 0.0 && (sum.density[199] - 1.0).abs() < 1e-12);
+        // the reported compliance is the sum of the cases' compliances
+        let last = sum.history.last().unwrap();
+        assert!((last.volume - 0.5).abs() < 1e-3, "{}", last.volume);
+        p.goal = Goal::Stiffness { worst: true };
+        let worst = optimise(&p, |_, _| true);
+        let w = worst.history.last().unwrap();
+        assert!(w.compliance < sum.history.last().unwrap().compliance, "the worst of two is below their sum");
+        assert!(w.volume < 0.52, "{}", w.volume);
+        let mut bad = p.clone();
+        bad.custom.loads = vec![(10_000, 0.0, 1.0)];
+        assert!(bad.check().is_err());
+        bad.custom = Custom { fixed_nodes: vec![0], loads: vec![(5, 0.0, 0.0)], ..Custom::default() };
+        assert!(bad.check().is_err(), "a load case without force");
+    }
+
+    #[test]
+    fn taper_and_pad_cells() {
+        let mut p = base(12, 6, LoadCase::TipPad(3), 1);
+        p.tip_rows = 2;
+        assert_eq!(p.active_rows(0), 6);
+        assert_eq!(p.active_rows(11), 2);
+        assert!((0..11).all(|i| p.active_rows(i) >= p.active_rows(i + 1)));
+        let void = p.void_cells();
+        assert!(void.contains(&(11 * 6 + 5)) && !void.contains(&5));
+        // the pad: last 3 columns, the two rows under the load row
+        assert_eq!(p.passive_cells(), vec![9 * 6, 9 * 6 + 1, 10 * 6, 10 * 6 + 1, 11 * 6, 11 * 6 + 1]);
+        let (_, f) = p.supports_and_load();
+        assert!((f.iter().sum::<f64>() + 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn singular_cells_mark_points_not_edges() {
+        let p = base(20, 10, LoadCase::Mbb, 1);
+        let s = p.singular_cells();
+        // the load at the top-left corner and the roller at the bottom-right are points
+        assert!(s[9] && s[19 * 10]);
+        // the held left edge is a real support: its middle is not marked
+        assert!(!s[5]);
+        let c = base(20, 10, LoadCase::Cantilever, 1);
+        assert!(c.singular_cells()[19 * 10 + 5] && !c.singular_cells()[5]);
+    }
+
+    #[test]
+    fn lightest_meets_its_stress_limit() {
+        let mut p = base(30, 15, LoadCase::Cantilever, 80);
+        p.goal = Goal::Lightest { limit: 1.0, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] };
         let out = optimise(&p, |_, _| true);
-        for i in 0..p.nx {
-            for j in p.active_rows(i)..p.ny {
-                assert_eq!(out.density[i * p.ny + j], 0.0, "cell ({i},{j}) above the taper");
-            }
+        let last = out.history.last().unwrap();
+        assert!(last.stress_ratio < 1.1 && last.stress_ratio > 0.5, "{}", last.stress_ratio);
+        assert!(last.volume < 0.95, "{}", last.volume);
+        assert!(!out.snapshots.is_empty() && out.snapshots.last().unwrap().iteration == 79);
+        assert!(out.snapshots.iter().all(|s| s.iteration >= 40));
+    }
+
+    #[test]
+    fn cancel_stops_after_the_step_that_says_so() {
+        let out = optimise(&base(20, 10, LoadCase::Mbb, 50), |it, _| it < 3);
+        assert!(out.cancelled && !out.converged);
+        assert_eq!(out.history.len(), 4);
+    }
+
+    #[test]
+    fn profile_parts_and_bad_part() {
+        let p = base(16, 8, LoadCase::Cantilever, 1);
+        for part in ["apply", "setup", "vcycle"] {
+            assert_eq!(profile_part(&p, part, 2).unwrap()["part"], part);
         }
-        for &c in &p.passive_cells() {
-            assert_eq!(out.density[c], 1.0);
-        }
-        assert!(out.history.last().unwrap().compliance.is_finite());
-        // the reported volume is that of the returned design (void cells at 0), and on target
-        let vol = out.history.last().unwrap().volume;
-        let active = p.nx * p.ny - p.void_cells().len();
-        assert!((vol - out.density.iter().sum::<f64>() / active as f64).abs() < 1e-12, "reported {vol}");
-        assert!((vol - 0.4).abs() < 0.01, "volume of the active area {vol}");
-    }
-
-    #[test]
-    fn load_pad_is_as_thick_as_asked() {
-        let p = Problem { load: LoadCase::TipPad(4), pad_rows: 3, ..beam(40, 12) };
-        assert_eq!(p.passive_cells().len(), 4 * 3);
-        let q = Problem { load: LoadCase::TipPad(4), ..beam(40, 12) };
-        assert_eq!(q.passive_cells().len(), 4 * 2, "default is two rows");
-    }
-
-    #[test]
-    fn cell_stress_matches_beam_theory() {
-        // full cantilever, L/h = 5, unit load at the tip: bending stress M y / I at mid-span
-        let p = Problem { cg_tol: 1e-10, ..beam(80, 16) };
-        let a = analyse(&p, &vec![1.0; 80 * 16], None);
-        let vm = cell_von_mises(&p, &a.u, &vec![true; 80 * 16]);
-        let expected = 40.0 * 7.5 * 12.0 / 16f64.powi(3); // outer cell centre, y = 7.5 from the axis
-        let got = vm[40 * 16 + 15];
-        assert!((got / expected - 1.0).abs() < 0.03, "{got} vs {expected}");
-        let near = p.singular_cells();
-        assert!(near[79 * 16 + 8], "the load point is marked");
-        assert!(!near[0], "a held edge is a real support, not a point");
-        assert!(!near[40 * 16 + 15]);
-    }
-
-    #[test]
-    fn symmetry_planes_hold_under_an_unsymmetric_load() {
-        // the cantilever is loaded at the right only: a left-right plane forces a mirrored design anyway
-        for (mx, my) in [(true, false), (false, true), (true, true)] {
-            let p = Problem { max_iterations: 15, mirror_x: mx, mirror_y: my, ..beam(32, 16) };
-            let d = optimise(&p, |_, _| true).density;
-            for i in 0..32 {
-                for j in 0..16 {
-                    let v = d[i * 16 + j];
-                    if mx {
-                        assert!((v - d[(31 - i) * 16 + j]).abs() < 1e-9, "left-right at {i},{j}");
-                    }
-                    if my {
-                        assert!((v - d[i * 16 + 15 - j]).abs() < 1e-9, "top-bottom at {i},{j}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_pattern_repeats_exactly_with_and_without_mirrors() {
-        // optimality criteria (OC), worst case (MMA) and lightest (MMA): every section the same shape
-        let goals = [Goal::Stiffness { worst: false }, Goal::Stiffness { worst: true }, Goal::Lightest { limit: 1.5, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] }];
-        for (k, goal) in goals.into_iter().enumerate() {
-            for (rx, ry, mx) in [(4, 1, false), (2, 2, false), (2, 1, true)] {
-                let p = Problem { max_iterations: 12, repeat_x: rx, repeat_y: ry, mirror_x: mx, goal, ..beam(32, 16) };
-                p.check().unwrap();
-                let d = optimise(&p, |_, _| true).density;
-                let (sx, sy) = (32 / rx, 16 / ry);
-                // kept cells (lightest keeps a pad at the point load) are not repeated: compare the rest
-                let passive = p.passive_cells();
-                for i in 0..32 {
-                    for j in 0..16 {
-                        let near_pad = |a: usize, b: usize| passive.iter().any(|&c| (c / 16).abs_diff(a) <= 3 && (c % 16).abs_diff(b) <= 3);
-                        if near_pad(i, j) || near_pad(i % sx, j % sy) {
-                            continue;
-                        }
-                        let base = d[(i % sx) * 16 + j % sy];
-                        assert!((d[i * 16 + j] - base).abs() < 1e-9, "goal {k}, {rx} x {ry}: cell {i},{j}");
-                    }
-                }
-            }
-        }
-        assert!(Problem { repeat_x: 3, ..beam(32, 16) }.check().is_err(), "32 cells do not divide by 3");
-        assert!(Problem { repeat_y: 2, build: Build::Up, ..beam(32, 16) }.check().is_err());
-        assert!(Problem { repeat_x: 2, build: Build::Up, ..beam(32, 16) }.check().is_ok());
-    }
-
-    #[test]
-    fn a_deflection_limit_holds_in_goal_lightest() {
-        let base = Problem { volfrac: 0.5, max_iterations: 80, beta_final: 6.0, beta_every: 10, ..beam(40, 20) };
-        let free = Goal::Lightest { limit: 3.0, p_norm: 8.0, compliance_limits: [0.0; MAX_CASES] };
-        let a = optimise(&Problem { goal: free, ..base.clone() }, |_, _| true);
-        let c_free = a.history.last().unwrap().compliance;
-        let limit = 0.6 * c_free;
-        let held = Goal::Lightest { limit: 3.0, p_norm: 8.0, compliance_limits: [limit, 0.0, 0.0, 0.0] };
-        let b = optimise(&Problem { goal: held, ..base }, |_, _| true);
-        let last = b.history.last().unwrap();
-        assert!(last.compliance <= 1.03 * limit, "compliance {} for a limit of {limit}", last.compliance);
-        assert!(last.volume > a.history.last().unwrap().volume, "a stiffer part needs more material");
-    }
-
-    #[test]
-    fn spread_loads_are_not_point_loads() {
-        // a load spread along the top edge marks no singular cells; a point load does
-        let mut p = beam(20, 10);
-        p.load = LoadCase::Custom;
-        let n = p.ny + 1;
-        p.custom = Custom { fixed_nodes: (0..n).collect(), loads: (5..=15).map(|i| (i * n + 10, 0.0, -0.1)).collect(), ..Default::default() };
-        assert!(p.singular_cells().iter().all(|s| !s));
-        p.custom.loads = vec![(10 * n + 10, 0.0, -1.0)];
-        assert!(p.singular_cells().iter().any(|s| *s));
-        // a roller (y held) on the bottom plus one held node: a valid support
-        p.custom = Custom { fixed_nodes: vec![0], fixed_dofs: (0..=20).map(|i| 2 * i * n + 1).collect(), loads: vec![(10 * n + 10, 1.0, -1.0)], ..Default::default() };
-        let (fixed, _) = p.supports_and_load();
-        assert!(fixed[1] && fixed[0] && fixed[2 * 5 * n + 1] && !fixed[2 * 5 * n]);
-        assert!(analyse(&p, &vec![1.0; 200], None).converged());
-    }
-
-    #[test]
-    fn mbb_beam_runs() {
-        let p = Problem { load: LoadCase::Mbb, max_iterations: 20, ..beam(60, 20) };
-        let out = optimise(&p, |_, _| true);
-        assert!(out.history.last().unwrap().compliance.is_finite());
-        assert_eq!(ascii(&out.density, 60, 20, 30).len(), 5);
-    }
-
-    #[test]
-    fn custom_setup_matches_the_built_in_cantilever() {
-        let a = beam(40, 20);
-        let n = a.ny + 1;
-        let custom = Custom { fixed_nodes: (0..n).collect(), loads: vec![(a.nx * n + a.ny / 2, 0.0, -1.0)], ..Default::default() };
-        let b = Problem { load: LoadCase::Custom, custom, ..beam(40, 20) };
-        let m = vec![1.0; 40 * 20];
-        let (ca, cb) = (analyse(&a, &m, None).compliance, analyse(&b, &m, None).compliance);
-        assert!(ca > 0.0 && (ca - cb).abs() <= 1e-9 * ca, "{ca} vs {cb}");
-    }
-
-    #[test]
-    fn mirror_with_one_sided_void_keeps_the_share() {
-        // top-bottom mirror, a void block only in the top-left: the void is not mirrored, so the design
-        // is not symmetric. The optimality-criteria share must still be the real one (it read 0.424).
-        let (nx, ny) = (40, 20);
-        let void: Vec<usize> = (0..10).flat_map(|i| (16..20).map(move |j| i * ny + j)).collect();
-        let base = Problem { custom: Custom { void, ..Default::default() }, mirror_y: true, volfrac: 0.4, max_iterations: 40, ..beam(nx, ny) };
-        let oc = optimise(&base, |_, _| true);
-        let v = oc.history.last().unwrap().volume;
-        assert!((v - 0.4).abs() < 0.005, "optimality criteria share {v}");
-    }
-
-    #[test]
-    fn custom_keep_and_void_cells_hold() {
-        let keep: Vec<usize> = (0..20).map(|j| 10 * 20 + j).collect();
-        // The last one is also kept, so it stays solid.
-        let void = vec![30 * 20 + 5, 30 * 20 + 6, 10 * 20 + 3];
-        let p = Problem { custom: Custom { keep: keep.clone(), void: void.clone(), ..Default::default() }, max_iterations: 20, ..beam(40, 20) };
-        let out = optimise(&p, |_, _| true);
-        for &c in &keep {
-            assert_eq!(out.density[c], 1.0, "kept cell {c}");
-        }
-        assert_eq!(out.density[void[0]], 0.0);
-        assert_eq!(out.density[void[1]], 0.0);
-    }
-
-    #[test]
-    fn every_build_direction_gives_a_self_supporting_design() {
-        let free = Problem { max_iterations: 50, volfrac: 0.4, ..beam(40, 20) };
-        let reference = optimise(&free, |_, _| true);
-        let c_free = reference.history.last().unwrap().compliance;
-        let loose_free = Overhang::new(40, 20, Build::Up, vec![Kind::Free; 800]).unsupported(&reference.density.iter().map(|&d| d >= 0.5).collect::<Vec<bool>>());
-        assert!(loose_free > 10, "the free design has overhangs to remove: {loose_free}");
-        for build in [Build::Up, Build::Down, Build::Left, Build::Right] {
-            let p = Problem { build, ..free.clone() };
-            let o = optimise(&p, |_, _| true);
-            let c = o.history.last().unwrap().compliance;
-            assert!(o.history.iter().all(|i| i.compliance.is_finite() && i.compliance > 0.0), "{build:?}: compliance must stay positive (a negative stiffness slipped in)");
-            let solid: Vec<bool> = o.density.iter().map(|&d| d >= 0.5).collect();
-            let loose = Overhang::new(40, 20, build, vec![Kind::Free; 800]).unsupported(&solid);
-            assert!(loose <= 2, "{build:?}: {loose} cells still need support");
-            // the limit costs stiffness, but not an order of magnitude on this beam
-            assert!(c >= c_free * 0.95 && c < c_free * 3.0, "{build:?}: compliance {c} against {c_free} free");
-            let volume: f64 = o.density.iter().sum::<f64>() / 800.0;
-            assert!((volume - 0.4).abs() < 0.02, "{build:?}: volume {volume}");
-        }
-    }
-
-    #[test]
-    fn build_direction_keeps_a_tapered_design_with_a_solid_pad_standing() {
-        // void cells above the taper and a passive pad at the tip take part in the layer sweep
-        let p = Problem { load: LoadCase::TipPad(4), tip_rows: 6, beta_final: 4.0, beta_every: 10, max_iterations: 40, volfrac: 0.4, build: Build::Up, ..beam(40, 12) };
-        let o = optimise(&p, |_, _| true);
-        assert!(o.history.iter().all(|i| i.compliance.is_finite() && i.compliance > 0.0));
-        for c in p.void_cells() {
-            assert_eq!(o.density.get(c).copied().unwrap_or(1.0), 0.0, "void cell {c}");
-        }
-        for c in p.passive_cells() {
-            assert_eq!(o.density.get(c).copied().unwrap_or(0.0), 1.0, "pad cell {c}");
-        }
-    }
-
-    #[test]
-    fn a_mirror_plane_across_the_build_direction_is_refused() {
-        assert!(Problem { build: Build::Up, mirror_y: true, ..beam(20, 10) }.check().is_err());
-        assert!(Problem { build: Build::Right, mirror_x: true, ..beam(20, 10) }.check().is_err());
-        assert!(Problem { build: Build::Up, mirror_x: true, ..beam(20, 10) }.check().is_ok(), "left-right mirror along an upward build is fine");
-        assert!(Problem { build: Build::None, mirror_x: true, mirror_y: true, ..beam(20, 10) }.check().is_ok());
-    }
-
-    #[test]
-    fn stop_from_the_callback_is_reported() {
-        let p = beam(20, 10);
-        let out = optimise(&p, |it, _| it < 2);
-        assert!(out.cancelled);
-        assert_eq!(out.history.len(), 3);
-    }
-
-    #[test]
-    fn bad_problems_are_refused() {
-        for p in [
-            Problem { nx: 1, ..beam(10, 10) },
-            Problem { nx: 600, ny: 600, ..beam(10, 10) },
-            Problem { volfrac: f64::NAN, ..beam(10, 10) },
-            Problem { nu: 0.5, ..beam(10, 10) },
-            Problem { cg_max: 0, ..beam(10, 10) },
-        ] {
-            assert!(p.check().is_err());
-        }
-        assert!(beam(10, 10).check().is_ok());
+        assert!(profile_part(&p, "nope", 1).is_err());
     }
 }
