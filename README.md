@@ -710,7 +710,9 @@ tests/ui-test.py        # the buttons pressed in the real SolidCraft app, on a h
 
 The code is a Cargo workspace, split as SolidCraft splits its own: the solver maths is in
 `crates/gde-core` (plain numbers in, plain numbers out), and the plugin crate (`src/`) keeps the entries,
-their parameters, defaults and refusals, and the SolidCraft commands they send.
+their parameters, defaults and refusals, and the SolidCraft commands they send. The command-line tools in
+`src/bin/` keep the same line: `eso3d`'s frustum, rounds, meshes, round bars and pictures are
+`crates/gde-core/src/eso3d/`, and the tool keeps its keys, checks, run order, reports and SolidCraft script.
 
 `tests/run-all.sh` runs every check in one command (9 stages, `--no-ui` skips the button stage).
 `tests/ui-test.py` starts a hidden headless GNOME Shell and a second SolidCraft in it with scratch

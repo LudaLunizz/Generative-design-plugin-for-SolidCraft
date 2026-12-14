@@ -7,7 +7,7 @@ plugin does and how to install it; this file is the setup and the exact commands
 
 | Path | What |
 |---|---|
-| `src/` | the plugin (WebAssembly component): its entries, their parameters and defaults, and the SolidCraft commands they send; also the command-line tools (`src/bin/`) |
+| `src/` | the plugin (WebAssembly component): its entries, their parameters and defaults, and the SolidCraft commands they send; also the command-line tools (`src/bin/`), which keep their keys, checks and reports and take their maths from gde-core |
 | `crates/gde-core/` | the solver maths on plain numbers (finite elements, multigrid, topology optimisation, outlines, trusses), as SolidCraft keeps its maths in solidcore and only choices in its feature crates. Maths goes here; nothing here reads plugin text or names a SolidCraft command |
 | `materials/library.json` | the material library; `plugin.json` is generated from it |
 | `tests/` | `manifest.rs` (the manifest and its dialog fields) and `cli-test.sh` (end to end in an installed SolidCraft) |
