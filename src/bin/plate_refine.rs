@@ -28,8 +28,26 @@ use serde_json::{Value, json};
 
 /// Records the edit commands instead of running them; answers the reads as an empty design.
 const KEYS: &[&str] = &[
-    "width", "height", "thickness", "material", "load", "force", "share", "cells", "iterations", "min_member", "round", "name", "setup",
-    "symmetry", "build", "sf", "goal", "combine", "gpu", "gpu_max",
+    "width",
+    "height",
+    "thickness",
+    "material",
+    "load",
+    "force",
+    "share",
+    "cells",
+    "iterations",
+    "min_member",
+    "round",
+    "name",
+    "setup",
+    "symmetry",
+    "build",
+    "sf",
+    "goal",
+    "combine",
+    "gpu",
+    "gpu_max",
 ];
 
 struct Recorder {
@@ -187,11 +205,14 @@ fn main() {
                 let on_gpu = gpu_name.is_some() && cells >= generative_design_engine::gpu::GPU_MIN_CELLS;
                 #[cfg(not(feature = "gpu"))]
                 let on_gpu = gpu_name.is_some() && cells > 0;
-                o.insert("solver".into(), json!(match &gpu_name {
-                    Some(name) if on_gpu => format!("GPU multigrid ({name})"),
-                    Some(_) => "CPU multigrid (grid too small to gain from the GPU)".to_string(),
-                    None => "CPU multigrid".to_string(),
-                }));
+                o.insert(
+                    "solver".into(),
+                    json!(match &gpu_name {
+                        Some(name) if on_gpu => format!("GPU multigrid ({name})"),
+                        Some(_) => "CPU multigrid (grid too small to gain from the GPU)".to_string(),
+                        None => "CPU multigrid".to_string(),
+                    }),
+                );
             }
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }

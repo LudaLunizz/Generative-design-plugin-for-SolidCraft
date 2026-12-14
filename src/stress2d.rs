@@ -311,7 +311,8 @@ pub fn check(input: &Input) -> Result<Output, String> {
                     for i in 0..=nx {
                         for j in 0..=ny {
                             let (pa, pb) = node_pos(i, j);
-                            if (na * pa + nb * pb - d).abs() <= 0.6 * h && (-nb * pa + na * pb - s0).abs() <= half + 0.6 * h && node_in_material(i, j) {
+                            if (na * pa + nb * pb - d).abs() <= 0.6 * h && (-nb * pa + na * pb - s0).abs() <= half + 0.6 * h && node_in_material(i, j)
+                            {
                                 nodes.push(i * nodes_y + j);
                             }
                         }
@@ -400,7 +401,11 @@ pub fn check(input: &Input) -> Result<Output, String> {
         .filter(|&(ca, cb, _)| {
             // a hole, not a boss: no material at the centre
             let (ci, cj) = (((ca - a0) / h).floor(), ((cb - b0) / h).floor());
-            !(ci >= 0.0 && cj >= 0.0 && (ci as usize) < nx && (cj as usize) < ny && present.get(ci as usize * ny + cj as usize).copied().unwrap_or(false))
+            !(ci >= 0.0
+                && cj >= 0.0
+                && (ci as usize) < nx
+                && (cj as usize) < ny
+                && present.get(ci as usize * ny + cj as usize).copied().unwrap_or(false))
         })
         .collect();
     let mut weights: Vec<f64> = load_nodes.iter().map(|&n| bearing_weight(node_pos(n / nodes_y, n % nodes_y), &holes, (fa, fb), 0.75 * h)).collect();
@@ -421,7 +426,18 @@ pub fn check(input: &Input) -> Result<Output, String> {
     let et = input.e_mpa * thickness;
     // Each cell is as stiff as the share of it that is material, so a round edge is smooth, not stepped.
     let modulus: Vec<f64> = frac.iter().map(|f| et * f.max(1e-9)).collect();
-    let system = System { nx, ny, nu: input.nu, modulus: &modulus, fixed, load: &load, solver: Solver::Multigrid, cg_tol: 1e-9, cg_max: 5000, coarse_budget: 0 };
+    let system = System {
+        nx,
+        ny,
+        nu: input.nu,
+        modulus: &modulus,
+        fixed,
+        load: &load,
+        solver: Solver::Multigrid,
+        cg_tol: 1e-9,
+        cg_max: 5000,
+        coarse_budget: 0,
+    };
     let analysis = solve(&system, None, &|| 0.0);
     if !analysis.converged() {
         warnings.push(format!("the solver did not fully converge ({}); the supports may leave the part free to move or turn", analysis.stop.name()));
@@ -507,7 +523,9 @@ pub fn check(input: &Input) -> Result<Output, String> {
         })
         .collect();
     let fixed_set: std::collections::BTreeSet<usize> = fixed_nodes.iter().copied().collect();
-    let cell_solid = |ci: isize, cj: isize| ci >= 0 && cj >= 0 && (ci as usize) < nx && (cj as usize) < ny && solid.get(ci as usize * ny + cj as usize).copied().unwrap_or(false);
+    let cell_solid = |ci: isize, cj: isize| {
+        ci >= 0 && cj >= 0 && (ci as usize) < nx && (cj as usize) < ny && solid.get(ci as usize * ny + cj as usize).copied().unwrap_or(false)
+    };
     let on_surface = |i: usize, j: usize| {
         let (i, j) = (i as isize, j as isize);
         node_in_material(i as usize, j as usize) && !(cell_solid(i, j) && cell_solid(i - 1, j) && cell_solid(i, j - 1) && cell_solid(i - 1, j - 1))
@@ -566,7 +584,8 @@ pub fn check(input: &Input) -> Result<Output, String> {
                 peak_read = PeakRead::Extrapolated { r_mm: r };
                 // the point it was extrapolated to: the singular point nearest the peak beyond r
                 let (ca, cb) = (a0 + ((p1_at / ny) as f64 + 0.5) * h, b0 + ((p1_at % ny) as f64 + 0.5) * h);
-                if let Some(&((pa, pb), _)) = singular.iter().min_by(|x, y| (x.0.0 - ca).hypot(x.0.1 - cb).total_cmp(&(y.0.0 - ca).hypot(y.0.1 - cb))) {
+                if let Some(&((pa, pb), _)) = singular.iter().min_by(|x, y| (x.0.0 - ca).hypot(x.0.1 - cb).total_cmp(&(y.0.0 - ca).hypot(y.0.1 - cb)))
+                {
                     max_at = usize::MAX;
                     max_point = Some((pa, pb));
                 }
@@ -606,7 +625,8 @@ pub fn check(input: &Input) -> Result<Output, String> {
     let (di, dj) = (max_disp_node / nodes_y, max_disp_node % nodes_y);
     let (dpa, dpb) = node_pos(di, dj);
     if !max_disp.is_finite() || max_disp > 0.2 * la.max(lb) {
-        warnings.push("the part moves very far: check that the supports hold it (a single point or a part not connected to them lets it swing)".into());
+        warnings
+            .push("the part moves very far: check that the supports hold it (a single point or a part not connected to them lets it swing)".into());
     }
     if surface_vm > 0.0 && (surface_vm - surface_wide) > 0.04 * surface_vm {
         warnings.push(format!(
@@ -770,7 +790,9 @@ fn resolve_faces<'f>(spec: &str, faces: &'f [Face], w: usize, lo: &P3, hi: &P3, 
     }
     for part in parts {
         let side = match part.as_bytes() {
-            [sign @ (b'+' | b'-'), axis @ (b'x' | b'y' | b'z' | b'X' | b'Y' | b'Z')] => Some((*sign == b'+', (axis.to_ascii_lowercase() - b'x') as usize)),
+            [sign @ (b'+' | b'-'), axis @ (b'x' | b'y' | b'z' | b'X' | b'Y' | b'Z')] => {
+                Some((*sign == b'+', (axis.to_ascii_lowercase() - b'x') as usize))
+            }
             _ => None,
         };
         if let Some((plus, k)) = side {
@@ -849,14 +871,26 @@ pub fn box_mesh(size: P3) -> (Vec<P3>, Vec<[u32; 3]>, Vec<Face>) {
     let [x, y, z] = size;
     let p = vec![[0.0, 0.0, 0.0], [x, 0.0, 0.0], [x, y, 0.0], [0.0, y, 0.0], [0.0, 0.0, z], [x, 0.0, z], [x, y, z], [0.0, y, z]];
     let t = vec![
-        [0, 2, 1], [0, 3, 2], // bottom
-        [4, 5, 6], [4, 6, 7], // top
-        [0, 1, 5], [0, 5, 4], // -y
-        [3, 7, 6], [3, 6, 2], // +y
-        [0, 4, 7], [0, 7, 3], // -x
-        [1, 2, 6], [1, 6, 5], // +x
+        [0, 2, 1],
+        [0, 3, 2], // bottom
+        [4, 5, 6],
+        [4, 6, 7], // top
+        [0, 1, 5],
+        [0, 5, 4], // -y
+        [3, 7, 6],
+        [3, 6, 2], // +y
+        [0, 4, 7],
+        [0, 7, 3], // -x
+        [1, 2, 6],
+        [1, 6, 5], // +x
     ];
-    let face = |index: usize, name: &str, centroid: P3, area: f64, normal: P3| Face { index, name: name.into(), centroid, area, geom: FaceGeom::Plane { normal } };
+    let face = |index: usize, name: &str, centroid: P3, area: f64, normal: P3| Face {
+        index,
+        name: name.into(),
+        centroid,
+        area,
+        geom: FaceGeom::Plane { normal },
+    };
     let faces = vec![
         face(0, "F1:+z", [x / 2.0, y / 2.0, z], x * y, [0.0, 0.0, 1.0]),
         face(1, "F1:-z", [x / 2.0, y / 2.0, 0.0], x * y, [0.0, 0.0, -1.0]),
@@ -1001,11 +1035,26 @@ mod tests {
         let mut peaks = Vec::new();
         for shift in [0.0, 0.07, 0.13, 0.21] {
             let (pos, tri) = plate_with_hole_mesh([120.0, 40.0, 5.0], [60.0 + shift, 20.0 + 0.6 * shift], 5.0, 96);
-            let input = Input { positions: &pos, triangles: &tri, faces: &faces, plane: PlaneChoice::Auto, resolution: 300, fixed: "-x", load: "+x", force: [3000.0, 0.0, 0.0], e_mpa: 68_900.0, nu: 0.33 };
+            let input = Input {
+                positions: &pos,
+                triangles: &tri,
+                faces: &faces,
+                plane: PlaneChoice::Auto,
+                resolution: 300,
+                fixed: "-x",
+                load: "+x",
+                force: [3000.0, 0.0, 0.0],
+                e_mpa: 68_900.0,
+                nu: 0.33,
+            };
             let out = check(&input).unwrap();
             assert!(out.converged());
             assert!((out.p99_vm - 22.0).abs() < 1.5, "p99 {}", out.p99_vm);
-            assert!((out.max_vm_at[1] - 20.0).abs() > 3.0 && (out.max_vm_at[0] - 60.0).abs() < 3.0, "peak should be at the hole's side: {:?}", out.max_vm_at);
+            assert!(
+                (out.max_vm_at[1] - 20.0).abs() > 3.0 && (out.max_vm_at[0] - 60.0).abs() < 3.0,
+                "peak should be at the hole's side: {:?}",
+                out.max_vm_at
+            );
             peaks.push(out.max_vm);
         }
         let (lo, hi) = peaks.iter().fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
@@ -1025,8 +1074,25 @@ mod tests {
         // a lug pulled by its pin: the peak sits in the ligament past the hole, not behind it
         let (pos, tri) = plate_with_hole_mesh([120.0, 40.0, 5.0], [95.0, 20.0], 5.0, 96);
         let (_, _, mut faces) = box_mesh([120.0, 40.0, 5.0]);
-        faces.push(Face { index: 9, name: "F7:pin".into(), centroid: [95.0, 20.0, 2.5], area: std::f64::consts::TAU * 5.0 * 5.0, geom: FaceGeom::Cylinder { axis: [0.0, 0.0, 1.0], origin: [95.0, 20.0, 0.0], radius: 5.0 } });
-        let input = Input { positions: &pos, triangles: &tri, faces: &faces, plane: PlaneChoice::Auto, resolution: 240, fixed: "-x", load: "F7:pin", force: [3000.0, 0.0, 0.0], e_mpa: 68_900.0, nu: 0.33 };
+        faces.push(Face {
+            index: 9,
+            name: "F7:pin".into(),
+            centroid: [95.0, 20.0, 2.5],
+            area: std::f64::consts::TAU * 5.0 * 5.0,
+            geom: FaceGeom::Cylinder { axis: [0.0, 0.0, 1.0], origin: [95.0, 20.0, 0.0], radius: 5.0 },
+        });
+        let input = Input {
+            positions: &pos,
+            triangles: &tri,
+            faces: &faces,
+            plane: PlaneChoice::Auto,
+            resolution: 240,
+            fixed: "-x",
+            load: "F7:pin",
+            force: [3000.0, 0.0, 0.0],
+            e_mpa: 68_900.0,
+            nu: 0.33,
+        };
         let out = check(&input).unwrap();
         assert!(out.converged());
         assert!(out.max_vm_at[0] > 88.0, "peak at {:?}", out.max_vm_at);
@@ -1040,7 +1106,18 @@ mod tests {
         let (_, _, faces) = box_mesh([120.0, 40.0, 5.0]);
         let (pos, tri) = plate_with_hole_mesh([120.0, 40.0, 5.0], [60.0, 20.0], 5.0, 96);
         let run = |resolution| {
-            let input = Input { positions: &pos, triangles: &tri, faces: &faces, plane: PlaneChoice::Auto, resolution, fixed: "-x", load: "+x", force: [3000.0, 0.0, 0.0], e_mpa: 68_900.0, nu: 0.33 };
+            let input = Input {
+                positions: &pos,
+                triangles: &tri,
+                faces: &faces,
+                plane: PlaneChoice::Auto,
+                resolution,
+                fixed: "-x",
+                load: "+x",
+                force: [3000.0, 0.0, 0.0],
+                e_mpa: 68_900.0,
+                nu: 0.33,
+            };
             check(&input).unwrap()
         };
         let coarse = run(100);
@@ -1145,14 +1222,21 @@ mod tests {
     fn part_of_a_circle_selects_only_its_arc() {
         let ring = |area: f64, centroid: P3| {
             let mut mesh = box_mesh([100.0, 30.0, 5.0]);
-            mesh.2.push(Face { index: 9, name: "F2:round".into(), centroid, area, geom: FaceGeom::Cylinder { axis: [0.0, 0.0, 1.0], origin: [15.0, 15.0, -200.0], radius: 3.0 } });
+            mesh.2.push(Face {
+                index: 9,
+                name: "F2:round".into(),
+                centroid,
+                area,
+                geom: FaceGeom::Cylinder { axis: [0.0, 0.0, 1.0], origin: [15.0, 15.0, -200.0], radius: 3.0 },
+            });
             let mut input = bar_input(&mesh, 100, [0.0, -100.0, 0.0]);
             input.fixed = "F2:round";
             check(&input).unwrap().fixed_nodes
         };
         let full = ring(std::f64::consts::TAU * 3.0 * 5.0, [15.0, 15.0, 2.5]);
         // a quarter circle facing +x: centroid r sin(a)/a out from the axis, a = pi/4
-        let quarter = ring(std::f64::consts::FRAC_PI_2 * 3.0 * 5.0, [15.0 + 3.0 * std::f64::consts::FRAC_1_SQRT_2 / std::f64::consts::FRAC_PI_4, 15.0, 2.5]);
+        let quarter =
+            ring(std::f64::consts::FRAC_PI_2 * 3.0 * 5.0, [15.0 + 3.0 * std::f64::consts::FRAC_1_SQRT_2 / std::f64::consts::FRAC_PI_4, 15.0, 2.5]);
         assert!(quarter >= 2 && 2 * quarter < full, "quarter {quarter}, full {full}");
     }
 

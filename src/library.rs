@@ -196,9 +196,7 @@ impl Strengths {
         if !safety_factor.is_finite() || safety_factor <= 0.0 {
             return None;
         }
-        self.yield_mpa
-            .map(|y| (y / safety_factor, "yield_strength"))
-            .or_else(|| self.tensile_mpa.map(|t| (t / safety_factor, "tensile_strength")))
+        self.yield_mpa.map(|y| (y / safety_factor, "yield_strength")).or_else(|| self.tensile_mpa.map(|t| (t / safety_factor, "tensile_strength")))
     }
 }
 
@@ -206,10 +204,12 @@ impl Material {
     /// The endurance limit for a fatigue check, or None (no fatigue data).
     pub fn endurance(&self) -> Option<(Endurance, &str)> {
         match self.fatigue.as_ref()? {
-            Fatigue::HalfTensile { source_id } => {
-                self.strengths().tensile_mpa.map(|t| (Endurance { mpa: 0.5 * t, cycles: 1e6, basis: "0.5 x tensile strength (wrought steel approximation)" }, source_id.as_str()))
+            Fatigue::HalfTensile { source_id } => self.strengths().tensile_mpa.map(|t| {
+                (Endurance { mpa: 0.5 * t, cycles: 1e6, basis: "0.5 x tensile strength (wrought steel approximation)" }, source_id.as_str())
+            }),
+            Fatigue::Endurance { source_id, pa, cycles } => {
+                Some((Endurance { mpa: pa / 1e6, cycles: *cycles, basis: "endurance limit from the source" }, source_id.as_str()))
             }
-            Fatigue::Endurance { source_id, pa, cycles } => Some((Endurance { mpa: pa / 1e6, cycles: *cycles, basis: "endurance limit from the source" }, source_id.as_str())),
         }
     }
 
@@ -566,8 +566,7 @@ mod tests {
     #[test]
     fn validation_catches_bad_entries() {
         let mut lib = Library::builtin().unwrap();
-        lib.materials[0].properties[1].data =
-            PropertyData::Elasticity { model: Elasticity::Isotropic { young_modulus_pa: 1e9, poisson_ratio: 0.5 } };
+        lib.materials[0].properties[1].data = PropertyData::Elasticity { model: Elasticity::Isotropic { young_modulus_pa: 1e9, poisson_ratio: 0.5 } };
         assert!(lib.validate().is_err());
 
         let mut lib = Library::builtin().unwrap();

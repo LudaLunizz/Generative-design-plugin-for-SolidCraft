@@ -49,7 +49,19 @@ pub struct Terms<'a> {
 
 impl Mma {
     pub fn new(n: usize, m: usize, move_limit: f64) -> Mma {
-        Mma { n, m, move_limit, asy_init: 0.5, asy_incr: 1.2, asy_decr: 0.7, low: vec![0.0; n], upp: vec![1.0; n], xold1: Vec::new(), xold2: Vec::new(), iter: 0 }
+        Mma {
+            n,
+            m,
+            move_limit,
+            asy_init: 0.5,
+            asy_incr: 1.2,
+            asy_decr: 0.7,
+            low: vec![0.0; n],
+            upp: vec![1.0; n],
+            xold1: Vec::new(),
+            xold2: Vec::new(),
+            iter: 0,
+        }
     }
 
     /// Forgets the asymptotes and the design history: the next update starts the asymptotes afresh.
@@ -459,7 +471,14 @@ mod tests {
             let v = x[0];
             let values = [(v - 1.0) * (v - 1.0), (v + 1.0) * (v + 1.0)];
             let gradients = [vec![2.0 * (v - 1.0)], vec![2.0 * (v + 1.0)]];
-            mma.update(&mut x, &[-2.0], &[2.0], &[0.0], &Constraints { values: &values, gradients: &gradients }, &Terms { a0: 1.0, a: &[1.0, 1.0], c: &[1000.0, 1000.0], d: &[1.0, 1.0] });
+            mma.update(
+                &mut x,
+                &[-2.0],
+                &[2.0],
+                &[0.0],
+                &Constraints { values: &values, gradients: &gradients },
+                &Terms { a0: 1.0, a: &[1.0, 1.0], c: &[1000.0, 1000.0], d: &[1.0, 1.0] },
+            );
         }
         assert!(x[0].abs() < 1e-3, "{x:?}");
     }

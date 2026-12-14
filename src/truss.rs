@@ -87,7 +87,6 @@ pub struct Design {
     pub gradient_iterations: usize,
 }
 
-
 /// Checks the spec; the reason names the first thing wrong.
 pub fn check(s: &Spec) -> Result<(), String> {
     let ok = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
@@ -303,7 +302,16 @@ fn needed_area(s: &Spec, dir: [f64; 3], length: f64, n: f64) -> f64 {
 /// Fully stressed design: every bar to what its worst case needs, `rounds` times or until settled.
 /// Returns the needed areas (before the floor) and the iterations used.
 #[allow(clippy::too_many_arguments)]
-fn size(s: &Spec, nodes: &[[f64; 3]], held: &[bool], tip: usize, pairs: &[(usize, usize)], area: &mut [f64], floor: f64, rounds: usize) -> Option<(Vec<f64>, usize)> {
+fn size(
+    s: &Spec,
+    nodes: &[[f64; 3]],
+    held: &[bool],
+    tip: usize,
+    pairs: &[(usize, usize)],
+    area: &mut [f64],
+    floor: f64,
+    rounds: usize,
+) -> Option<(Vec<f64>, usize)> {
     let mut need = vec![0.0f64; pairs.len()];
     for it in 0..rounds {
         let bars: Vec<(usize, usize, f64)> = pairs.iter().zip(area.iter()).map(|(&(a, b), &ar)| (a, b, ar)).collect();
@@ -448,7 +456,8 @@ fn bars_from_area(s: &Spec, nodes: &[[f64; 3]], held: &[bool], tip: usize, list:
             let d = (4.0 * ar / PI).sqrt();
             let i = PI * d.powi(4) / 64.0;
             let p_euler = PI * PI * s.e_mpa * i / (s.buckle_k * l).powi(2);
-            let sf_strength = fs.iter().map(|n| s.strength_mpa / (n.abs() * layer_factor(s, dir, *n > 0.0) / ar).max(1e-12)).fold(f64::INFINITY, f64::min);
+            let sf_strength =
+                fs.iter().map(|n| s.strength_mpa / (n.abs() * layer_factor(s, dir, *n > 0.0) / ar).max(1e-12)).fold(f64::INFINITY, f64::min);
             let sf_buckling = fs.iter().filter(|n| **n < 0.0).map(|n| p_euler / -n).fold(f64::INFINITY, f64::min);
             Bar { a, b, d, length: l, forces: fs, sf_strength, sf_buckling }
         })
@@ -534,7 +543,20 @@ pub fn design(s: &Spec) -> Result<Design, String> {
     let crossings = crossing_pairs(&nodes, &bars).len();
     separate_diameters(&nodes, &mut bars);
     let bar_volume = volume_of(&bars);
-    Ok(Design { nodes, held, tip, bars, tip_moves, bar_volume, candidates: pairs.len(), iterations: it1 + it2, crossings, sizing, fsd_volume, gradient_iterations })
+    Ok(Design {
+        nodes,
+        held,
+        tip,
+        bars,
+        tip_moves,
+        bar_volume,
+        candidates: pairs.len(),
+        iterations: it1 + it2,
+        crossings,
+        sizing,
+        fsd_volume,
+        gradient_iterations,
+    })
 }
 
 /// Shortest distance between the segments p0-p1 and q0-q1.
@@ -633,7 +655,11 @@ fn separate_diameters(nodes: &[[f64; 3]], bars: &mut [Bar]) {
         loop {
             let clash = (0..i).any(|j| {
                 let (p, q) = (&bars[i], &bars[j]);
-                let meet = p.a == q.a || p.a == q.b || p.b == q.a || p.b == q.b || segment_distance(nodes[p.a], nodes[p.b], nodes[q.a], nodes[q.b]) < 0.5 * (d + q.d) + 1.0;
+                let meet = p.a == q.a
+                    || p.a == q.b
+                    || p.b == q.a
+                    || p.b == q.b
+                    || segment_distance(nodes[p.a], nodes[p.b], nodes[q.a], nodes[q.b]) < 0.5 * (d + q.d) + 1.0;
                 meet && (d - q.d).abs() < 0.999 * STEP
             });
             if !clash {
@@ -706,7 +732,10 @@ mod tests {
         // printed with the layers along x: pulling straight across them counts 47/30 more
         let printed = Spec { layers: Some((0, 47.0 / 30.0)), ..spec() };
         assert!((needed_area(&printed, [1.0, 0.0, 0.0], 10.0, 100.0) / needed_area(&s, [1.0, 0.0, 0.0], 10.0, 100.0) - 47.0 / 30.0).abs() < 1e-12);
-        assert!((needed_area(&printed, [0.0, 1.0, 0.0], 10.0, 100.0) - needed_area(&s, [0.0, 1.0, 0.0], 10.0, 100.0)).abs() < 1e-12, "along the layers: plain");
+        assert!(
+            (needed_area(&printed, [0.0, 1.0, 0.0], 10.0, 100.0) - needed_area(&s, [0.0, 1.0, 0.0], 10.0, 100.0)).abs() < 1e-12,
+            "along the layers: plain"
+        );
         // at 45° to the layers (ratio 2): pulled = sqrt(0.5² + 3·0.5²) = 1, pushed = sqrt(3)·0.5: layer shear at z/sqrt(3)
         let r = Spec { layers: Some((0, 2.0)), ..spec() };
         let h = 0.5f64.sqrt();
@@ -733,7 +762,14 @@ mod tests {
         assert!(grad.bar_volume < fsd.bar_volume * 0.995, "{} against {}", grad.bar_volume, fsd.bar_volume);
         for b in &grad.bars {
             assert!(b.d >= sp.d_min - 1e-9);
-            assert!(b.sf_strength >= sp.sf * 0.999 && b.sf_buckling >= sp.sf * 0.999, "bar {}-{}: SF {} / {}", b.a, b.b, b.sf_strength, b.sf_buckling);
+            assert!(
+                b.sf_strength >= sp.sf * 0.999 && b.sf_buckling >= sp.sf * 0.999,
+                "bar {}-{}: SF {} / {}",
+                b.a,
+                b.b,
+                b.sf_strength,
+                b.sf_buckling
+            );
         }
     }
 
@@ -789,9 +825,25 @@ mod tests {
         eprintln!("iterations {it}, candidates {}", pairs.len());
         let d = design(&s).unwrap();
         for b in &d.bars {
-            eprintln!("bar {:?} -> {:?}: d {:.1} L {:.0} N {:?} SF {:.1} / {:.1}", d.nodes[b.a], d.nodes[b.b], b.d, b.length, b.forces.iter().map(|f| f.round()).collect::<Vec<_>>(), b.sf_strength, b.sf_buckling);
+            eprintln!(
+                "bar {:?} -> {:?}: d {:.1} L {:.0} N {:?} SF {:.1} / {:.1}",
+                d.nodes[b.a],
+                d.nodes[b.b],
+                b.d,
+                b.length,
+                b.forces.iter().map(|f| f.round()).collect::<Vec<_>>(),
+                b.sf_strength,
+                b.sf_buckling
+            );
         }
-        eprintln!("{} bars, {:.1} cm3 bars ({:.0} g PETG), tip {:?}, it {}", d.bars.len(), d.bar_volume / 1000.0, d.bar_volume * 1.27e-3, d.tip_moves, d.iterations);
+        eprintln!(
+            "{} bars, {:.1} cm3 bars ({:.0} g PETG), tip {:?}, it {}",
+            d.bars.len(),
+            d.bar_volume / 1000.0,
+            d.bar_volume * 1.27e-3,
+            d.tip_moves,
+            d.iterations
+        );
     }
 
     #[test]

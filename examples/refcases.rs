@@ -11,10 +11,30 @@ const TOL: f64 = 0.004;
 
 fn base(nx: usize, ny: usize, load: LoadCase, its: usize) -> Problem {
     Problem {
-        nx, ny, volfrac: 0.5, penal: 3.0, rmin: 1.5, nu: 0.3, load, max_iterations: its, change_tol: 0.0,
-        cg_tol: 1e-6, cg_max: 20_000, solver: Solver::Multigrid, beta_final: 0.0, beta_every: 30, tip_rows: 0,
-        coarse_budget: 0, pad_rows: 0, custom: Custom::default(), mirror_x: false, mirror_y: false,
-        repeat_x: 1, repeat_y: 1, build: Build::None, goal: Goal::default(),
+        nx,
+        ny,
+        volfrac: 0.5,
+        penal: 3.0,
+        rmin: 1.5,
+        nu: 0.3,
+        load,
+        max_iterations: its,
+        change_tol: 0.0,
+        cg_tol: 1e-6,
+        cg_max: 20_000,
+        solver: Solver::Multigrid,
+        beta_final: 0.0,
+        beta_every: 30,
+        tip_rows: 0,
+        coarse_budget: 0,
+        pad_rows: 0,
+        custom: Custom::default(),
+        mirror_x: false,
+        mirror_y: false,
+        repeat_x: 1,
+        repeat_y: 1,
+        build: Build::None,
+        goal: Goal::default(),
     }
 }
 
@@ -97,11 +117,21 @@ fn main() {
     for (r, g) in reference.as_array().unwrap().iter().zip(got.as_array().unwrap()) {
         for (key, rv) in r.as_object().unwrap() {
             let (Some(rv), Some(gv)) = (rv.as_f64(), g[key].as_f64()) else { continue };
-            if key == "iterations" || (rv == 0.0 && gv == 0.0) { continue; }
+            if key == "iterations" || (rv == 0.0 && gv == 0.0) {
+                continue;
+            }
             let off = (gv / rv - 1.0).abs();
             let ok = off <= TOL;
             fails += usize::from(!ok);
-            println!("{} {:<32} {:<13} ref {:>12.6} got {:>12.6} off {:>6.3} %", if ok { "ok  " } else { "FAIL" }, r["case"].as_str().unwrap(), key, rv, gv, off * 100.0);
+            println!(
+                "{} {:<32} {:<13} ref {:>12.6} got {:>12.6} off {:>6.3} %",
+                if ok { "ok  " } else { "FAIL" },
+                r["case"].as_str().unwrap(),
+                key,
+                rv,
+                gv,
+                off * 100.0
+            );
         }
     }
     println!("{fails} outside {:.1} %", TOL * 100.0);

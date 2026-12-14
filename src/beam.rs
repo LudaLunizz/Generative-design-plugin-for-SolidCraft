@@ -73,7 +73,20 @@ impl BeamSpec {
         ((self.pad_mm / self.elem).round() as usize).clamp(1, self.nx().max(1))
     }
     pub fn check(&self) -> Result<(), String> {
-        for (v, n) in [(self.length, "length"), (self.depth, "depth"), (self.tip_depth, "tip_depth"), (self.elem, "elem"), (self.e_mpa, "e_mpa"), (self.yield_mpa, "yield_mpa"), (self.load_n, "load_n"), (self.max_defl_mm, "max_defl_mm"), (self.pad_mm, "pad_mm"), (self.safety, "safety"), (self.buckling_safety, "buckling_safety"), (self.member_len_mm, "member_len_mm")] {
+        for (v, n) in [
+            (self.length, "length"),
+            (self.depth, "depth"),
+            (self.tip_depth, "tip_depth"),
+            (self.elem, "elem"),
+            (self.e_mpa, "e_mpa"),
+            (self.yield_mpa, "yield_mpa"),
+            (self.load_n, "load_n"),
+            (self.max_defl_mm, "max_defl_mm"),
+            (self.pad_mm, "pad_mm"),
+            (self.safety, "safety"),
+            (self.buckling_safety, "buckling_safety"),
+            (self.member_len_mm, "member_len_mm"),
+        ] {
             if !(v.is_finite() && v > 0.0) {
                 return Err(format!("{n} must be a positive number"));
             }
@@ -360,7 +373,18 @@ pub fn evaluate(s: &BeamSpec, solid: &[bool], top_ok: bool, t: f64) -> Result<De
     let cell_weight = rho * h * h * t * 9.81;
     let count = solid.iter().filter(|b| **b).count();
     let run = |load: &[f64]| {
-        let sys = System { nx, ny, nu: s.nu, modulus: &modulus, fixed: fixed.clone(), load, solver: if s.gpu { Solver::Gpu } else { Solver::Multigrid }, cg_tol: 1e-8, cg_max: 20_000, coarse_budget: COARSE_BUDGET };
+        let sys = System {
+            nx,
+            ny,
+            nu: s.nu,
+            modulus: &modulus,
+            fixed: fixed.clone(),
+            load,
+            solver: if s.gpu { Solver::Gpu } else { Solver::Multigrid },
+            cg_tol: 1e-8,
+            cg_max: 20_000,
+            coarse_budget: COARSE_BUDGET,
+        };
         topo2d::solve(&sys, None, &|| 0.0)
     };
     let tip_load: Vec<f64> = unit.iter().map(|v| v * s.load_n).collect();
@@ -543,7 +567,11 @@ pub fn outline(d: &Design, h: f64, tol: f64) -> Vec<Loop> {
         }
         loops.push(pts);
     }
-    let mut out: Vec<Loop> = loops.into_iter().map(|l| simplify(&l.iter().map(|&(a, b)| (a as f64 * h, b as f64 * h)).collect::<Vec<_>>(), tol)).filter(|l| l.len() >= 3).collect();
+    let mut out: Vec<Loop> = loops
+        .into_iter()
+        .map(|l| simplify(&l.iter().map(|&(a, b)| (a as f64 * h, b as f64 * h)).collect::<Vec<_>>(), tol))
+        .filter(|l| l.len() >= 3)
+        .collect();
     out.sort_by(|a, b| area(b).abs().total_cmp(&area(a).abs()));
     out
 }
@@ -597,7 +625,9 @@ pub fn simplify(pts: &[(f64, f64)], tol: f64) -> Loop {
     if n < 4 {
         return pts.to_vec();
     }
-    let far = (1..n).max_by(|&a, &b| ((pts[a].0 - pts[0].0).hypot(pts[a].1 - pts[0].1)).total_cmp(&(pts[b].0 - pts[0].0).hypot(pts[b].1 - pts[0].1))).unwrap_or(1);
+    let far = (1..n)
+        .max_by(|&a, &b| ((pts[a].0 - pts[0].0).hypot(pts[a].1 - pts[0].1)).total_cmp(&(pts[b].0 - pts[0].0).hypot(pts[b].1 - pts[0].1)))
+        .unwrap_or(1);
     let mut keep = vec![false; n + 1];
     let mut ring = pts.to_vec();
     ring.push(pts[0]);
@@ -618,7 +648,16 @@ pub fn svg(loops: &[Loop], length: f64, depth: f64) -> String {
         }
         path.push_str("Z ");
     }
-    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-20 -20 {:.0} {:.0}\" width=\"{:.0}\" height=\"{:.0}\"><rect x=\"-20\" y=\"-20\" width=\"{:.0}\" height=\"{:.0}\" fill=\"#000\"/><path d=\"{}\" fill=\"#fff\" fill-rule=\"evenodd\"/></svg>\n", length + 40.0, depth + 40.0, (length + 40.0) / 2.0, (depth + 40.0) / 2.0, length + 40.0, depth + 40.0, path)
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-20 -20 {:.0} {:.0}\" width=\"{:.0}\" height=\"{:.0}\"><rect x=\"-20\" y=\"-20\" width=\"{:.0}\" height=\"{:.0}\" fill=\"#000\"/><path d=\"{}\" fill=\"#fff\" fill-rule=\"evenodd\"/></svg>\n",
+        length + 40.0,
+        depth + 40.0,
+        (length + 40.0) / 2.0,
+        (depth + 40.0) / 2.0,
+        length + 40.0,
+        depth + 40.0,
+        path
+    )
 }
 
 #[cfg(test)]
@@ -626,13 +665,34 @@ mod tests {
     use super::*;
 
     fn spec() -> BeamSpec {
-        BeamSpec { length: 1000.0, depth: 100.0, tip_depth: 100.0, min_member_mm: 0.0, elem: 5.0, e_mpa: 68_900.0, nu: 0.33, density_g_cm3: 2.7, yield_mpa: 276.0, load_n: 100.0, pad_mm: 20.0, safety: 2.0, buckling_safety: 3.0, max_defl_mm: 50.0, rmin_cells: 2.0, iterations: 10, self_weight: false, member_len_mm: 300.0, gpu: false }
+        BeamSpec {
+            length: 1000.0,
+            depth: 100.0,
+            tip_depth: 100.0,
+            min_member_mm: 0.0,
+            elem: 5.0,
+            e_mpa: 68_900.0,
+            nu: 0.33,
+            density_g_cm3: 2.7,
+            yield_mpa: 276.0,
+            load_n: 100.0,
+            pad_mm: 20.0,
+            safety: 2.0,
+            buckling_safety: 3.0,
+            max_defl_mm: 50.0,
+            rmin_cells: 2.0,
+            iterations: 10,
+            self_weight: false,
+            member_len_mm: 300.0,
+            gpu: false,
+        }
     }
 
     #[test]
     fn check_refuses_inputs_that_would_always_pass() {
         assert!(spec().check().is_ok());
-        let cases: [fn(&mut BeamSpec); 5] = [|s| s.pad_mm = 2000.0, |s| s.safety = 0.0, |s| s.safety = -1.0, |s| s.member_len_mm = 0.0, |s| s.pad_mm = -5.0];
+        let cases: [fn(&mut BeamSpec); 5] =
+            [|s| s.pad_mm = 2000.0, |s| s.safety = 0.0, |s| s.safety = -1.0, |s| s.member_len_mm = 0.0, |s| s.pad_mm = -5.0];
         for change in cases {
             let mut s = spec();
             change(&mut s);
@@ -708,7 +768,23 @@ mod tests {
                 solid[i * ny + j] = !(4..8).contains(&i) || !(4..8).contains(&j);
             }
         }
-        let d = Design { nx, ny, solid, volfrac: 0.0, thickness: 1.0, mass_kg: 0.0, tip_defl_mm: 0.0, tip_defl_no_weight_mm: 0.0, vm_max: 0.0, vm_p99: 0.0, weight_n: 0.0, ltb_pcr_n: 0.0, connected: true, member_width_mm: 0.0, member_margin: 0.0 };
+        let d = Design {
+            nx,
+            ny,
+            solid,
+            volfrac: 0.0,
+            thickness: 1.0,
+            mass_kg: 0.0,
+            tip_defl_mm: 0.0,
+            tip_defl_no_weight_mm: 0.0,
+            vm_max: 0.0,
+            vm_p99: 0.0,
+            weight_n: 0.0,
+            ltb_pcr_n: 0.0,
+            connected: true,
+            member_width_mm: 0.0,
+            member_margin: 0.0,
+        };
         let loops = outline(&d, 2.0, 0.1);
         assert_eq!(loops.len(), 2);
         assert!((area(&loops[0]) - 576.0).abs() < 1e-9 && (area(&loops[1]) + 64.0).abs() < 1e-9);

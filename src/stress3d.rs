@@ -121,7 +121,8 @@ pub fn brick_stiffness_d(d: &D6) -> Box<Mat24> {
                 }
                 for (i, krow) in k.iter_mut().enumerate() {
                     for (j, kv) in krow.iter_mut().enumerate() {
-                        let s: f64 = b.iter().zip(&db).map(|(brow, dbrow)| brow.get(i).copied().unwrap_or(0.0) * dbrow.get(j).copied().unwrap_or(0.0)).sum();
+                        let s: f64 =
+                            b.iter().zip(&db).map(|(brow, dbrow)| brow.get(i).copied().unwrap_or(0.0) * dbrow.get(j).copied().unwrap_or(0.0)).sum();
                         *kv += s * 0.125;
                     }
                 }
@@ -198,11 +199,7 @@ impl Grid {
     }
     pub fn cell_centre(&self, c: usize) -> P3 {
         let [i, j, k] = self.cell_ijk(c);
-        [
-            self.origin[0] + (i as f64 + 0.5) * self.h,
-            self.origin[1] + (j as f64 + 0.5) * self.h,
-            self.origin[2] + (k as f64 + 0.5) * self.h,
-        ]
+        [self.origin[0] + (i as f64 + 0.5) * self.h, self.origin[1] + (j as f64 + 0.5) * self.h, self.origin[2] + (k as f64 + 0.5) * self.h]
     }
     /// The 8 nodes of cell (i, j, k), in brick order.
     pub fn cell_nodes(&self, c: usize) -> [usize; 8] {
@@ -492,10 +489,7 @@ pub struct Analysis {
 }
 
 fn select(region: &Region, grid: &Grid, in_material: &[bool], lo: &P3, hi: &P3) -> Vec<usize> {
-    (0..grid.nodes())
-        .filter(|n| in_material.get(*n).copied().unwrap_or(false))
-        .filter(|n| inside(region, &grid.node_pos(*n), lo, hi))
-        .collect()
+    (0..grid.nodes()).filter(|n| in_material.get(*n).copied().unwrap_or(false)).filter(|n| inside(region, &grid.node_pos(*n), lo, hi)).collect()
 }
 
 /// Runs every case on the same supports and load region (isotropic material from `s.e_mpa`, `s.nu`).
@@ -550,7 +544,9 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
     // corner would hinge there (a zero-energy mode, a singular stiffness and meaningless displacements).
     let fixed_set: BTreeSet<usize> = fixed_nodes.iter().copied().collect();
     let mut reached = vec![false; grid.cells()];
-    let mut stack: Vec<usize> = (0..grid.cells()).filter(|c| solid.get(*c).copied().unwrap_or(false) && grid.cell_nodes(*c).iter().filter(|n| fixed_set.contains(n)).count() >= 3).collect(); // 3 held corners of a cube are never in one line, so the cell cannot turn
+    let mut stack: Vec<usize> = (0..grid.cells())
+        .filter(|c| solid.get(*c).copied().unwrap_or(false) && grid.cell_nodes(*c).iter().filter(|n| fixed_set.contains(n)).count() >= 3)
+        .collect(); // 3 held corners of a cube are never in one line, so the cell cannot turn
     while let Some(c) = stack.pop() {
         match reached.get_mut(c) {
             Some(r) if !*r => *r = true,
@@ -657,7 +653,11 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
     // Contact DOFs: on material, not already held, not loaded.
     let load_set: BTreeSet<usize> = load_nodes.iter().copied().collect();
     let contact_dofs: Vec<usize> = match &s.contact {
-        Some(c) if c.axis < 3 => select(c.region, grid, &active, &mlo, &mhi).into_iter().filter(|n| !fixed_set.contains(n) && !load_set.contains(n)).map(|n| 3 * n + c.axis).collect(),
+        Some(c) if c.axis < 3 => select(c.region, grid, &active, &mlo, &mhi)
+            .into_iter()
+            .filter(|n| !fixed_set.contains(n) && !load_set.contains(n))
+            .map(|n| 3 * n + c.axis)
+            .collect(),
         Some(_) => return Err("contact axis must be 0, 1 or 2".into()),
         None => Vec::new(),
     };
@@ -862,7 +862,8 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
             let rel = cell_rel(*c);
             let ue = dof.map(|i| u.get(i).copied().unwrap_or(0.0));
             let e: [f64; 6] = std::array::from_fn(|r| b0.get(r).map(|row| row.iter().zip(&ue).map(|(a, b)| a * b).sum()).unwrap_or(0.0));
-            let [sx, sy, sz, txy, tyz, tzx]: [f64; 6] = std::array::from_fn(|r| d.get(r).map(|row| rel * row.iter().zip(&e).map(|(a, b)| a * b).sum::<f64>()).unwrap_or(0.0));
+            let [sx, sy, sz, txy, tyz, tzx]: [f64; 6] =
+                std::array::from_fn(|r| d.get(r).map(|row| rel * row.iter().zip(&e).map(|(a, b)| a * b).sum::<f64>()).unwrap_or(0.0));
             let v = (0.5 * ((sx - sy).powi(2) + (sy - sz).powi(2) + (sz - sx).powi(2)) + 3.0 * (txy * txy + tyz * tyz + tzx * tzx)).sqrt();
             if let Some(slot) = vm.get_mut(*c) {
                 *slot = v;
@@ -922,7 +923,14 @@ pub fn analyse_with(s: &Setup, d: &D6, cases: &[Case], mut progress: impl FnMut(
             near: near_case,
         });
     }
-    Ok(Analysis { cells_material: cells.len(), cells_dropped: dropped, fixed_nodes: fixed_nodes.len(), load_nodes: load_nodes.len(), cases: results, warnings })
+    Ok(Analysis {
+        cells_material: cells.len(),
+        cells_dropped: dropped,
+        fixed_nodes: fixed_nodes.len(),
+        load_nodes: load_nodes.len(),
+        cases: results,
+        warnings,
+    })
 }
 
 fn solve3(a: &[[f64; 3]; 3], b: &P3) -> Option<P3> {
@@ -939,11 +947,11 @@ fn solve3(a: &[[f64; 3]; 3], b: &P3) -> Option<P3> {
                 *slot = *v;
             }
         }
-        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
     };
     Some([col(0) / det, col(1) / det, col(2) / det])
 }
-
 
 /// Reads an STL file (binary or ASCII) into positions and triangles (three points per triangle).
 /// Strengths of a printed (transversely isotropic) material for [`tsai_wu_ratio`], in MPa: in the
@@ -989,7 +997,12 @@ pub fn tsai_wu_ratio(st: &[f64; 6], axis: usize, k: &LayerStrengths) -> f64 {
     let f13 = -0.5 * (f11 * f33).sqrt();
     let f66 = 3.0 * f11; // in-plane shear strength x/sqrt(3): the plane behaves isotropically
     let f44 = 1.0 / (k.s_layer * k.s_layer);
-    let a = f11 * (s1 * s1 + s2 * s2) + f33 * s3 * s3 + 2.0 * f12 * s1 * s2 + 2.0 * f13 * (s1 + s2) * s3 + f66 * t12 * t12 + f44 * (t13 * t13 + t23 * t23);
+    let a = f11 * (s1 * s1 + s2 * s2)
+        + f33 * s3 * s3
+        + 2.0 * f12 * s1 * s2
+        + 2.0 * f13 * (s1 + s2) * s3
+        + f66 * t12 * t12
+        + f44 * (t13 * t13 + t23 * t23);
     let b = f1 * (s1 + s2) + f3 * s3;
     if a <= 0.0 {
         return if b > 0.0 { 1.0 / b } else { f64::INFINITY };
@@ -1189,8 +1202,23 @@ mod tests {
         let (grid, solid) = voxelize(&p, &t, 1.0).unwrap();
         let fixed = Region::Side { axis: 2, max: false, depth: 0.01 };
         let load = Region::Side { axis: 2, max: true, depth: 0.01 };
-        let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.0, fixed: &fixed, load: &load, cg_tol: 1e-10, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
-        let pull = |d: &D6| analyse_with(&setup, d, &[Case { name: "z".into(), force: [0.0, 0.0, 16.0], moment: [0.0; 3] }], |_| {}).unwrap().cases[0].max_disp;
+        let setup = Setup {
+            grid: &grid,
+            solid: &solid,
+            e_mpa: 1000.0,
+            nu: 0.0,
+            fixed: &fixed,
+            load: &load,
+            cg_tol: 1e-10,
+            cg_max: 20_000,
+            exclude_layers: 2,
+            cell_scale: None,
+            multigrid: true,
+            contact: None,
+        };
+        let pull = |d: &D6| {
+            analyse_with(&setup, d, &[Case { name: "z".into(), force: [0.0, 0.0, 16.0], moment: [0.0; 3] }], |_| {}).unwrap().cases[0].max_disp
+        };
         let iso = pull(&isotropic_d(1000.0, 0.0));
         // F L / (E A) = 16 * 20 / (1000 * 16) = 0.02 mm; the peak sits at a corner of an uneven nodal load (+13 %).
         assert!((iso / 0.02 - 1.0).abs() < 0.2, "{iso}");
@@ -1203,8 +1231,12 @@ mod tests {
     #[test]
     fn tsai_wu_is_von_mises_for_an_isotropic_material_and_weaker_across_layers() {
         let iso = LayerStrengths::from_tension(50.0, 50.0);
-        for st in [[10.0f64, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 10.0, 0.0, 0.0, 0.0], [3.0, -7.0, 5.0, 2.0, -4.0, 1.5], [0.0, 0.0, 0.0, 0.0, 6.0, 0.0]] {
-            let vm = (0.5 * ((st[0] - st[1]).powi(2) + (st[1] - st[2]).powi(2) + (st[2] - st[0]).powi(2)) + 3.0 * (st[3] * st[3] + st[4] * st[4] + st[5] * st[5])).sqrt();
+        for st in
+            [[10.0f64, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 10.0, 0.0, 0.0, 0.0], [3.0, -7.0, 5.0, 2.0, -4.0, 1.5], [0.0, 0.0, 0.0, 0.0, 6.0, 0.0]]
+        {
+            let vm = (0.5 * ((st[0] - st[1]).powi(2) + (st[1] - st[2]).powi(2) + (st[2] - st[0]).powi(2))
+                + 3.0 * (st[3] * st[3] + st[4] * st[4] + st[5] * st[5]))
+                .sqrt();
             for axis in 0..3 {
                 let r = tsai_wu_ratio(&st, axis, &iso);
                 assert!((r - 50.0 / vm).abs() < 1e-9 * r, "{st:?} axis {axis}: {r} vs {}", 50.0 / vm);
@@ -1244,7 +1276,20 @@ mod tests {
         let load = Region::Side { axis: 0, max: true, depth: 0.01 };
         let run = |fixed: &Region, contact: bool, force: P3| {
             let contact = contact.then_some(Contact { region: &glued, axis: 0, push: 1.0 });
-            let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.3, fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact };
+            let setup = Setup {
+                grid: &grid,
+                solid: &solid,
+                e_mpa: 1000.0,
+                nu: 0.3,
+                fixed,
+                load: &load,
+                cg_tol: 1e-9,
+                cg_max: 20_000,
+                exclude_layers: 2,
+                cell_scale: None,
+                multigrid: true,
+                contact,
+            };
             let a = analyse(&setup, &[Case { name: "c".into(), force, moment: [0.0; 3] }], |_| {}).unwrap();
             assert!(a.cases[0].converged() && a.warnings.is_empty(), "{:?}", a.warnings);
             a.cases.into_iter().next().unwrap()
@@ -1276,9 +1321,21 @@ mod tests {
             std::array::from_fn(|i| if i % 3 == 0 { 1.0 } else { 0.0 }),
             std::array::from_fn(|i| if i % 3 == 1 { 1.0 } else { 0.0 }),
             std::array::from_fn(|i| if i % 3 == 2 { 1.0 } else { 0.0 }),
-            std::array::from_fn(|i| match i % 3 { 0 => -pos[i / 3][1], 1 => pos[i / 3][0], _ => 0.0 }),
-            std::array::from_fn(|i| match i % 3 { 1 => -pos[i / 3][2], 2 => pos[i / 3][1], _ => 0.0 }),
-            std::array::from_fn(|i| match i % 3 { 2 => -pos[i / 3][0], 0 => pos[i / 3][2], _ => 0.0 }),
+            std::array::from_fn(|i| match i % 3 {
+                0 => -pos[i / 3][1],
+                1 => pos[i / 3][0],
+                _ => 0.0,
+            }),
+            std::array::from_fn(|i| match i % 3 {
+                1 => -pos[i / 3][2],
+                2 => pos[i / 3][1],
+                _ => 0.0,
+            }),
+            std::array::from_fn(|i| match i % 3 {
+                2 => -pos[i / 3][0],
+                0 => pos[i / 3][2],
+                _ => 0.0,
+            }),
         ];
         for m in &modes {
             for row in k.iter() {
@@ -1312,7 +1369,20 @@ mod tests {
         let (grid, solid) = voxelize(&p, &t, 1.0).unwrap();
         let fixed = Region::Side { axis: 0, max: false, depth: 0.01 };
         let load = Region::Side { axis: 0, max: true, depth: 0.01 };
-        let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.3, fixed: &fixed, load: &load, cg_tol: 1e-8, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
+        let setup = Setup {
+            grid: &grid,
+            solid: &solid,
+            e_mpa: 1000.0,
+            nu: 0.3,
+            fixed: &fixed,
+            load: &load,
+            cg_tol: 1e-8,
+            cg_max: 20_000,
+            exclude_layers: 2,
+            cell_scale: None,
+            multigrid: true,
+            contact: None,
+        };
         let cases = [Case { name: "tip".into(), force: [0.0, 0.0, -10.0], moment: [0.0; 3] }];
         let a = analyse(&setup, &cases, |_| {}).unwrap();
         let r = &a.cases[0];
@@ -1344,7 +1414,20 @@ mod tests {
         let mut hinged = vec![false; grid.cells()];
         block(&mut hinged, 0..4, 0..4);
         block(&mut hinged, 4..8, 4..8); // shares only the edge x = 4, z = 4 with the first block
-        let setup = Setup { grid: &grid, solid: &hinged, e_mpa: 1000.0, nu: 0.3, fixed: &fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 1, cell_scale: None, multigrid: false, contact: None };
+        let setup = Setup {
+            grid: &grid,
+            solid: &hinged,
+            e_mpa: 1000.0,
+            nu: 0.3,
+            fixed: &fixed,
+            load: &load,
+            cg_tol: 1e-9,
+            cg_max: 20_000,
+            exclude_layers: 1,
+            cell_scale: None,
+            multigrid: false,
+            contact: None,
+        };
         match analyse(&setup, &case, |_| {}) {
             Err(e) => assert!(e.contains("load"), "{e}"),
             Ok(a) => panic!("the hinged block was kept: {} cells, warnings {:?}", a.cells_material, a.warnings),
@@ -1361,9 +1444,15 @@ mod tests {
     /// them (judged at 1 MPa × ratio); stacked along y it runs along the layers (plain von Mises).
     #[test]
     fn layers_across_the_pull_count_by_the_ratio() {
-        assert!((across_layers(&[2.0, -5.0, 0.0, 0.0, 0.0, 0.0], 0) - 2.0).abs() < 1e-12 && across_layers(&[-2.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0) == 0.0, "pressure counts nothing");
+        assert!(
+            (across_layers(&[2.0, -5.0, 0.0, 0.0, 0.0, 0.0], 0) - 2.0).abs() < 1e-12 && across_layers(&[-2.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0) == 0.0,
+            "pressure counts nothing"
+        );
         let r3 = 3f64.sqrt();
-        assert!((across_layers(&[0.0, 0.0, 0.0, 3.0, 0.0, 4.0], 0) - 5.0 * r3).abs() < 1e-12 && (across_layers(&[0.0, 0.0, 0.0, 3.0, 0.0, 4.0], 1) - 3.0 * r3).abs() < 1e-12);
+        assert!(
+            (across_layers(&[0.0, 0.0, 0.0, 3.0, 0.0, 4.0], 0) - 5.0 * r3).abs() < 1e-12
+                && (across_layers(&[0.0, 0.0, 0.0, 3.0, 0.0, 4.0], 1) - 3.0 * r3).abs() < 1e-12
+        );
         // Pure layer shear fails at z/sqrt(3), the same point as Tsai-Wu with LayerStrengths::from_tension.
         let (x, z) = (50.0, 25.0);
         let tau = z / r3;
@@ -1373,10 +1462,30 @@ mod tests {
         let (grid, solid) = voxelize(&p, &t, 1.0).unwrap();
         let fixed = Region::Side { axis: 0, max: false, depth: 0.01 };
         let load = Region::Side { axis: 0, max: true, depth: 0.01 };
-        let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.3, fixed: &fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 4, cell_scale: None, multigrid: true, contact: None };
+        let setup = Setup {
+            grid: &grid,
+            solid: &solid,
+            e_mpa: 1000.0,
+            nu: 0.3,
+            fixed: &fixed,
+            load: &load,
+            cg_tol: 1e-9,
+            cg_max: 20_000,
+            exclude_layers: 4,
+            cell_scale: None,
+            multigrid: true,
+            contact: None,
+        };
         let a = analyse(&setup, &[Case { name: "pull".into(), force: [100.0, 0.0, 0.0], moment: [0.0; 3] }], |_| {}).unwrap();
         let mut across = a.cases.into_iter().next().unwrap();
-        let mut along = CaseResult { vm: across.vm.clone(), near: across.near.clone(), stress: across.stress.clone(), u: across.u.clone(), name: "along".into(), ..across };
+        let mut along = CaseResult {
+            vm: across.vm.clone(),
+            near: across.near.clone(),
+            stress: across.stress.clone(),
+            u: across.u.clone(),
+            name: "along".into(),
+            ..across
+        };
         let ratio = 47.0 / 30.0;
         across.with_layers(&grid, 0, ratio);
         along.with_layers(&grid, 1, ratio);
@@ -1395,7 +1504,20 @@ mod tests {
         let load = Region::Side { axis: 0, max: true, depth: 0.01 };
         let cases = [Case { name: "tip".into(), force: [0.0, 0.0, -10.0], moment: [0.0; 3] }];
         let run = |multigrid: bool| {
-            let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.3, fixed: &fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid, contact: None };
+            let setup = Setup {
+                grid: &grid,
+                solid: &solid,
+                e_mpa: 1000.0,
+                nu: 0.3,
+                fixed: &fixed,
+                load: &load,
+                cg_tol: 1e-9,
+                cg_max: 20_000,
+                exclude_layers: 2,
+                cell_scale: None,
+                multigrid,
+                contact: None,
+            };
             analyse(&setup, &cases, |_| {}).unwrap()
         };
         let (plain, mg) = (run(false), run(true));
@@ -1412,7 +1534,20 @@ mod tests {
         let (grid, solid) = voxelize(&p, &t, 1.0).unwrap();
         let fixed = Region::Side { axis: 1, max: false, depth: 0.01 };
         let load = Region::Side { axis: 1, max: true, depth: 0.01 };
-        let setup = Setup { grid: &grid, solid: &solid, e_mpa: 1000.0, nu: 0.3, fixed: &fixed, load: &load, cg_tol: 1e-6, cg_max: 5000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
+        let setup = Setup {
+            grid: &grid,
+            solid: &solid,
+            e_mpa: 1000.0,
+            nu: 0.3,
+            fixed: &fixed,
+            load: &load,
+            cg_tol: 1e-6,
+            cg_max: 5000,
+            exclude_layers: 2,
+            cell_scale: None,
+            multigrid: true,
+            contact: None,
+        };
         let cases = [Case { name: "twist".into(), force: [0.0; 3], moment: [0.0, 100.0, 0.0] }];
         assert!(analyse(&setup, &cases, |_| {}).is_ok());
     }

@@ -50,7 +50,9 @@ impl exports::craft::plugin::entry::Guest for Component {
         engine::execute(&mut WitHost, &entry, &params).map_err(|failure| match failure {
             Failure::Host(error) => error,
             Failure::Cancelled => PluginError::Cancelled,
-            Failure::Input { field, code, reason, repair } => PluginError::InvalidInput(FieldFailure { field, reason: refusal_text(code, &reason, &repair) }),
+            Failure::Input { field, code, reason, repair } => {
+                PluginError::InvalidInput(FieldFailure { field, reason: refusal_text(code, &reason, &repair) })
+            }
             Failure::Internal(reason) => PluginError::CommandFailed(CommandFailure { command: format!("gen-design-engine.{entry}"), reason }),
         })
     }

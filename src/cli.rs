@@ -61,14 +61,19 @@ impl Args {
     pub fn list(&self, k: &str) -> Result<Option<Vec<f64>>, String> {
         self.kv
             .get(k)
-            .map(|v| v.split(',').map(|x| x.trim().parse::<f64>().ok().filter(|n| n.is_finite()).ok_or(format!("{k}={v}: {x} is not a number"))).collect())
+            .map(|v| {
+                v.split(',').map(|x| x.trim().parse::<f64>().ok().filter(|n| n.is_finite()).ok_or(format!("{k}={v}: {x} is not a number"))).collect()
+            })
             .transpose()
     }
 }
 
 /// `n` finite numbers separated by commas.
 pub fn numbers(s: &str, n: usize, what: &str) -> Result<Vec<f64>, String> {
-    let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or(format!("{what}: {x:?} is not a number"))).collect::<Result<_, _>>()?;
+    let v: Vec<f64> = s
+        .split(',')
+        .map(|x| x.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or(format!("{what}: {x:?} is not a number")))
+        .collect::<Result<_, _>>()?;
     if v.len() != n {
         return Err(format!("{what}: expected {n} numbers"));
     }

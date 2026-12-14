@@ -21,10 +21,10 @@
 //! preconditioner (`crate::mg2d`), warm-started from the last design's displacements.
 #![allow(clippy::indexing_slicing, clippy::needless_range_loop)] // every per-cell and per-DOF vector is sized nx * ny or ndof by construction
 
-pub use crate::overhang::Build;
 use crate::linalg::{Stop, dot, pcg};
 use crate::mg2d::{Cells, Hierarchy, Level, Settings, cell_dofs};
 use crate::mma::{Constraints, Mma, Terms};
+pub use crate::overhang::Build;
 use crate::overhang::{Kind, Overhang};
 
 /// Young's modulus of a void cell (relative to solid): keeps K positive definite.
@@ -44,7 +44,16 @@ const RESCALE_DAMPING: f64 = 0.5;
 /// (n0x, n0y, n1x, n1y, n2x, n2y, n3x, n3y) with nodes counter-clockwise from bottom-left.
 pub fn element_stiffness(nu: f64) -> [[f64; 8]; 8] {
     // closed form of the unit square (2x2 Gauss is exact here): K = 1/(1-nu^2) * k[pattern]
-    let k = [0.5 - nu / 6.0, 0.125 + nu / 8.0, -0.25 - nu / 12.0, -0.125 + 3.0 * nu / 8.0, -0.25 + nu / 12.0, -0.125 - nu / 8.0, nu / 6.0, 0.125 - 3.0 * nu / 8.0];
+    let k = [
+        0.5 - nu / 6.0,
+        0.125 + nu / 8.0,
+        -0.25 - nu / 12.0,
+        -0.125 + 3.0 * nu / 8.0,
+        -0.25 + nu / 12.0,
+        -0.125 - nu / 8.0,
+        nu / 6.0,
+        0.125 - 3.0 * nu / 8.0,
+    ];
     const PATTERN: [[usize; 8]; 8] = [
         [0, 1, 2, 3, 4, 5, 6, 7],
         [1, 0, 7, 6, 5, 4, 3, 2],
@@ -233,7 +242,9 @@ impl Problem {
             }
         }
         if let Goal::Lightest { limit, p_norm, compliance_limits } = self.goal
-            && (!(limit > 0.0 && limit.is_finite()) || !(1.0..=64.0).contains(&p_norm) || compliance_limits.iter().any(|l| !(*l >= 0.0 && l.is_finite())))
+            && (!(limit > 0.0 && limit.is_finite())
+                || !(1.0..=64.0).contains(&p_norm)
+                || compliance_limits.iter().any(|l| !(*l >= 0.0 && l.is_finite())))
         {
             return Err("goal lightest needs a positive stress limit, a p-norm from 1 to 64 and compliance limits of 0 or more".into());
         }
@@ -254,7 +265,8 @@ impl Problem {
 
     /// Cells above the tapered design area: void, not design variables.
     pub fn void_cells(&self) -> Vec<usize> {
-        let mut v: Vec<usize> = (0..self.nx).flat_map(|i| (self.active_rows(i)..self.ny).map(move |j| (i, j))).map(|(i, j)| i * self.ny + j).collect();
+        let mut v: Vec<usize> =
+            (0..self.nx).flat_map(|i| (self.active_rows(i)..self.ny).map(move |j| (i, j))).map(|(i, j)| i * self.ny + j).collect();
         v.extend(self.custom.void.iter().copied().filter(|&e| e < self.nx * self.ny));
         v.sort_unstable();
         v.dedup();
@@ -409,7 +421,9 @@ impl Problem {
         let (nx, ny) = (self.nx, self.ny);
         let neighbours = |nd: usize| {
             let (i, j) = (nd / (ny + 1), nd % (ny + 1));
-            [(i > 0).then(|| nd - (ny + 1)), (i < nx).then_some(nd + ny + 1), (j > 0).then(|| nd - 1), (j < ny).then_some(nd + 1)].into_iter().flatten()
+            [(i > 0).then(|| nd - (ny + 1)), (i < nx).then_some(nd + ny + 1), (j > 0).then(|| nd - 1), (j < ny).then_some(nd + 1)]
+                .into_iter()
+                .flatten()
         };
         let nodes = (nx + 1) * (ny + 1);
         let mut out = Vec::new();
@@ -650,7 +664,8 @@ impl Prep {
         #[cfg(feature = "gpu")]
         if self.solver == Solver::Gpu
             && let Cells::Scaled { modulus, .. } = &level.cells
-            && let Some(g) = crate::gpu::solve_shared(self.nx, self.ny, self.nu, modulus, &level.fixed, &rhs, Some(&u), self.settings, self.tol, self.max)
+            && let Some(g) =
+                crate::gpu::solve_shared(self.nx, self.ny, self.nu, modulus, &level.fixed, &rhs, Some(&u), self.settings, self.tol, self.max)
             && g.u.len() == n
         {
             // the GPU's answer is checked (and finished if need be) by the CPU CG below
@@ -658,7 +673,15 @@ impl Prep {
             extra = g.iterations;
         }
         let cg = match &self.engine {
-            Engine::Jacobi { level, inv } => pcg(|x, y| level.apply(x, y), |r, z| z.iter_mut().zip(r).zip(inv).for_each(|((z, r), d)| *z = r * d), &rhs, &mut u, &level.fixed, self.tol, self.max),
+            Engine::Jacobi { level, inv } => pcg(
+                |x, y| level.apply(x, y),
+                |r, z| z.iter_mut().zip(r).zip(inv).for_each(|((z, r), d)| *z = r * d),
+                &rhs,
+                &mut u,
+                &level.fixed,
+                self.tol,
+                self.max,
+            ),
             Engine::Multigrid(h) => pcg(
                 |x, y| {
                     if let Some(l) = h.fine() {
@@ -897,7 +920,11 @@ impl Pipeline {
 fn oc_update(x: &[f64], dc: &[f64], dv: &[f64], free: &[bool], target: f64, volume_of: &dyn Fn(&[f64]) -> f64) -> Vec<f64> {
     let ratio: Vec<f64> = dc.iter().zip(dv).map(|(g, v)| (-g).max(0.0) / v.max(1e-12)).collect();
     let update = |lam: f64| -> Vec<f64> {
-        x.iter().zip(&ratio).zip(free).map(|((xi, r), f)| if *f { (xi * (r / lam).sqrt()).clamp((xi - MOVE).max(0.0), (xi + MOVE).min(1.0)) } else { *xi }).collect()
+        x.iter()
+            .zip(&ratio)
+            .zip(free)
+            .map(|((xi, r), f)| if *f { (xi * (r / lam).sqrt()).clamp((xi - MOVE).max(0.0), (xi + MOVE).min(1.0)) } else { *xi })
+            .collect()
     };
     let (mut l1, mut l2) = (0.0, ratio.iter().fold(0.0f64, |m, r| m.max(*r)) * 1e4 + f64::MIN_POSITIVE);
     let mut next = update(l2);
@@ -946,7 +973,11 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
     let active_count = active.iter().filter(|a| **a).count().max(1) as f64;
     let groups = if p.repeat_x * p.repeat_y > 1 {
         let (sx, sy) = (nx / p.repeat_x.max(1), ny / p.repeat_y.max(1));
-        (0..sx * sy).map(|b| (0..p.repeat_x).flat_map(|a| (0..p.repeat_y).map(move |c| (a, c))).map(|(a, c)| (b / sy + a * sx) * ny + b % sy + c * sy).collect()).collect()
+        (0..sx * sy)
+            .map(|b| {
+                (0..p.repeat_x).flat_map(|a| (0..p.repeat_y).map(move |c| (a, c))).map(|(a, c)| (b / sy + a * sx) * ny + b % sy + c * sy).collect()
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -956,11 +987,14 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
     let ke = element_stiffness(p.nu);
     let loads = p.load_vectors();
     let ncases = loads.len();
-    let mut x: Vec<f64> = kind.iter().map(|k| match k {
-        Kind::Free => p.volfrac,
-        Kind::Void => 0.0,
-        Kind::Passive => 1.0,
-    }).collect();
+    let mut x: Vec<f64> = kind
+        .iter()
+        .map(|k| match k {
+            Kind::Free => p.volfrac,
+            Kind::Void => 0.0,
+            Kind::Passive => 1.0,
+        })
+        .collect();
     let free_idx: Vec<usize> = (0..cells).filter(|&e| free[e]).collect();
 
     // goal lightest: stress bookkeeping
@@ -1181,7 +1215,14 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
             change = match mma.as_mut() {
                 Some(mma) => {
                     mma.move_limit = move_limit;
-                    mma.update(&mut xs, &lo, &hi, &df0c, &Constraints { values: &values, gradients: &gr }, &Terms { a0, a: &a_terms, c: &c_terms, d: &d_terms })
+                    mma.update(
+                        &mut xs,
+                        &lo,
+                        &hi,
+                        &df0c,
+                        &Constraints { values: &values, gradients: &gr },
+                        &Terms { a0, a: &a_terms, c: &c_terms, d: &d_terms },
+                    )
                 }
                 None => 0.0,
             };
@@ -1264,7 +1305,8 @@ pub fn ascii(density: &[f64], nx: usize, ny: usize, max_cols: usize) -> Vec<Stri
         .map(|by| {
             (0..nx.div_ceil(b))
                 .map(|bx| {
-                    let cells: Vec<f64> = (bx * b..((bx + 1) * b).min(nx)).flat_map(|i| (by * b..((by + 1) * b).min(ny)).map(move |j| density[i * ny + j])).collect();
+                    let cells: Vec<f64> =
+                        (bx * b..((bx + 1) * b).min(nx)).flat_map(|i| (by * b..((by + 1) * b).min(ny)).map(move |j| density[i * ny + j])).collect();
                     let mean = cells.iter().sum::<f64>() / cells.len().max(1) as f64;
                     SHADES[((mean.clamp(0.0, 1.0) * 9.0).round() as usize).min(9)]
                 })
@@ -1460,7 +1502,12 @@ mod tests {
 
     fn two_cases(nx: usize, ny: usize) -> Custom {
         let node = |i: usize, j: usize| i * (ny + 1) + j;
-        Custom { fixed_nodes: (0..=ny).map(|j| node(0, j)).collect(), loads: vec![(node(nx, ny / 2), 0.0, -1.0)], cases: vec![vec![(node(nx, ny), 1.0, 0.0)]], ..Custom::default() }
+        Custom {
+            fixed_nodes: (0..=ny).map(|j| node(0, j)).collect(),
+            loads: vec![(node(nx, ny / 2), 0.0, -1.0)],
+            cases: vec![vec![(node(nx, ny), 1.0, 0.0)]],
+            ..Custom::default()
+        }
     }
 
     #[test]

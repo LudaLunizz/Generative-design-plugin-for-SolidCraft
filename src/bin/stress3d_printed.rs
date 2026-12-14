@@ -19,7 +19,9 @@
 
 use generative_design_engine::cli::{self, case, ranged, side};
 use generative_design_engine::library::Library;
-use generative_design_engine::stress3d::{LayerStrengths, across_layers, Region, Setup, analyse_with, png, projection, read_stl, transversely_isotropic_d, tsai_wu_ratio, voxelize};
+use generative_design_engine::stress3d::{
+    LayerStrengths, Region, Setup, across_layers, analyse_with, png, projection, read_stl, transversely_isotropic_d, tsai_wu_ratio, voxelize,
+};
 use serde_json::json;
 use std::time::Instant;
 
@@ -200,7 +202,13 @@ fn run() -> Result<(), String> {
     let top_mm = top_layers * layer;
     let bottom_mm = bottom_layers * layer;
     let is_solid = |i: i64, j: i64, k: i64| -> bool {
-        i >= 0 && j >= 0 && k >= 0 && (i as usize) < nx && (j as usize) < ny && (k as usize) < nz && solid[grid.cell_index(i as usize, j as usize, k as usize)]
+        i >= 0
+            && j >= 0
+            && k >= 0
+            && (i as usize) < nx
+            && (j as usize) < ny
+            && (k as usize) < nz
+            && solid[grid.cell_index(i as usize, j as usize, k as usize)]
     };
     // distance from each cell to the nearest surface: one linear pass, not a cube search per cell
     let void_dist = distance_to_void(grid.n, &solid);
@@ -247,7 +255,11 @@ fn run() -> Result<(), String> {
         density * total_cm3
     );
     if mass_only {
-        println!("walls {walls} ({wall_mm:.2} mm) infill {:.1}%: predicted mass {mass:.1} g (all solid {:.1} g)", infill * 100.0, density * total_cm3);
+        println!(
+            "walls {walls} ({wall_mm:.2} mm) infill {:.1}%: predicted mass {mass:.1} g (all solid {:.1} g)",
+            infill * 100.0,
+            density * total_cm3
+        );
         return Ok(());
     }
     let cell_scale: Vec<f64> = cover.iter().map(|cv| cv + (1.0 - cv) * e_core).collect();
@@ -256,7 +268,20 @@ fn run() -> Result<(), String> {
 
     let fixed = Region::Side { axis: fix_axis, max: fix_max, depth: 0.5 * voxel };
     let load = Region::Ring { point, dir, r_in: radius - 0.5 * voxel, r_out: radius + voxel };
-    let setup = Setup { grid: &grid, solid: &solid_used, e_mpa: e_gpa * 1000.0, nu, fixed: &fixed, load: &load, cg_tol: 1e-8, cg_max: 80_000, exclude_layers: 2, cell_scale: Some(&cell_scale), multigrid, contact: None };
+    let setup = Setup {
+        grid: &grid,
+        solid: &solid_used,
+        e_mpa: e_gpa * 1000.0,
+        nu,
+        fixed: &fixed,
+        load: &load,
+        cg_tol: 1e-8,
+        cg_max: 80_000,
+        exclude_layers: 2,
+        cell_scale: Some(&cell_scale),
+        multigrid,
+        contact: None,
+    };
     // Stiffer in the layer plane than across it when the library (or --z-modulus, GPa) gives the Z modulus.
     let e3_gpa = z_modulus.or(s.z_young_modulus_gpa).unwrap_or(e_gpa);
     let d = transversely_isotropic_d(e_gpa * 1000.0, e3_gpa * 1000.0, nu, 2)?;
@@ -286,7 +311,11 @@ fn run() -> Result<(), String> {
         "{stl}: {} (E {e_gpa} GPa, in-layer {strength} MPa, across layers {z_tensile} MPa short-term / {z_long} MPa long-term), voxels {h} mm, {secs:.0} s",
         m.name
     );
-    println!("walls {walls} ({wall_mm:.2} mm), top {top_layers} / bottom {bottom_layers} layers, infill {:.0}% (core stiffness x{e_core:.4}), predicted mass {mass:.0} g, all solid {:.0} g", infill * 100.0, density * (v_solid + v_core));
+    println!(
+        "walls {walls} ({wall_mm:.2} mm), top {top_layers} / bottom {bottom_layers} layers, infill {:.0}% (core stiffness x{e_core:.4}), predicted mass {mass:.0} g, all solid {:.0} g",
+        infill * 100.0,
+        density * (v_solid + v_core)
+    );
     let mut cases_json = Vec::new();
     for c in &result.cases {
         let (mut wall_vm, mut wall_at) = (0.0f64, [0.0; 3]);
@@ -344,9 +373,31 @@ fn run() -> Result<(), String> {
         let sf_wall_ix_long = sf(z_long, wall_ix);
         let sf_core_short = sf(z_tensile, strut(core_ix));
         let sf_core_long = sf(z_long, strut(core_ix));
-        println!("{:<8} walls Tsai-Wu SF {:.1} short, {:.1} long at ({:.0}, {:.0}, {:.0})", c.name, tw_min, tw_min_long, tw_at[0], tw_at[1], tw_at[2]);
-        println!("{:<8} walls: vm {:.3} MPa (SF {:.1}) at ({:.0}, {:.0}, {:.0}); across layers {:.3} MPa (SF {:.1} short, {:.1} long) at ({:.0}, {:.0}, {:.0}); tension along z {:.3} MPa; infill strut est. {:.2} MPa (SF {:.1} short, {:.1} long); hinge moves {:.3} mm; CG {}",
-            c.name, wall_vm, sf_wall_vm, wall_at[0], wall_at[1], wall_at[2], wall_ix, sf_wall_ix_short, sf_wall_ix_long, wall_ix_at[0], wall_ix_at[1], wall_ix_at[2], wall_sz, strut(core_ix), sf_core_short, sf_core_long, c.max_disp, c.cg_iterations);
+        println!(
+            "{:<8} walls Tsai-Wu SF {:.1} short, {:.1} long at ({:.0}, {:.0}, {:.0})",
+            c.name, tw_min, tw_min_long, tw_at[0], tw_at[1], tw_at[2]
+        );
+        println!(
+            "{:<8} walls: vm {:.3} MPa (SF {:.1}) at ({:.0}, {:.0}, {:.0}); across layers {:.3} MPa (SF {:.1} short, {:.1} long) at ({:.0}, {:.0}, {:.0}); tension along z {:.3} MPa; infill strut est. {:.2} MPa (SF {:.1} short, {:.1} long); hinge moves {:.3} mm; CG {}",
+            c.name,
+            wall_vm,
+            sf_wall_vm,
+            wall_at[0],
+            wall_at[1],
+            wall_at[2],
+            wall_ix,
+            sf_wall_ix_short,
+            sf_wall_ix_long,
+            wall_ix_at[0],
+            wall_ix_at[1],
+            wall_ix_at[2],
+            wall_sz,
+            strut(core_ix),
+            sf_core_short,
+            sf_core_long,
+            c.max_disp,
+            c.cg_iterations
+        );
         cases_json.push(json!({
             "name": c.name, "wall_von_mises_mpa": wall_vm, "wall_von_mises_at_mm": wall_at, "sf_wall_in_layer": sf_wall_vm,
             "wall_across_layer_demand_mpa": wall_ix, "wall_across_layer_at_mm": wall_ix_at, "sf_wall_across_short": sf_wall_ix_short, "sf_wall_across_long": sf_wall_ix_long,

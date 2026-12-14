@@ -108,7 +108,10 @@ fn run() -> Result<(), String> {
         {"command": "mesh.convert", "params": {"body": name}},
     ]);
     write("smooth-script.json", serde_json::to_string_pretty(&smooth_script).map_err(|e| e.to_string())?)?;
-    write("density.txt", format!("{nx} {ny} {nz} {}\n{}\n", p.grid.h, outcome.density.iter().map(|d| format!("{d:.4}")).collect::<Vec<_>>().join(" ")))?;
+    write(
+        "density.txt",
+        format!("{nx} {ny} {nz} {}\n{}\n", p.grid.h, outcome.density.iter().map(|d| format!("{d:.4}")).collect::<Vec<_>>().join(" ")),
+    )?;
     let report = json!({
         "grid": [nx, ny, nz], "cell_mm": p.grid.h, "iterations": outcome.history.len(), "settled": outcome.settled,
         "seconds": t0.elapsed().as_secs_f64(),

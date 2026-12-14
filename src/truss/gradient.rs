@@ -176,7 +176,11 @@ impl<'a> Frame<'a> {
                         dn += ni / area[i];
                     }
                     // N_i / a_i and N_i / a_i^2 change with a_i too
-                    let (d_over_a, d_over_a2) = if i == j { (dn / area[i] - ni / (area[i] * area[i]), dn / (area[i] * area[i]) - 2.0 * ni / area[i].powi(3)) } else { (dn / area[i], dn / (area[i] * area[i])) };
+                    let (d_over_a, d_over_a2) = if i == j {
+                        (dn / area[i] - ni / (area[i] * area[i]), dn / (area[i] * area[i]) - 2.0 * ni / area[i].powi(3))
+                    } else {
+                        (dn / area[i], dn / (area[i] * area[i]))
+                    };
                     jac[row * nb + j] = pull * d_over_a;
                     jac[(row + 1) * nb + j] = -push * d_over_a;
                     jac[(row + 2) * nb + j] = -kappa * d_over_a2;
@@ -488,7 +492,7 @@ mod tests {
             let g = frame.analyse(&area).unwrap().g;
             assert!(g.iter().all(|v| *v <= FEAS), "every limit holds: worst {:?}", g.iter().copied().fold(f64::NEG_INFINITY, f64::max));
             assert!(area.iter().all(|a| *a >= floor * (1.0 - 1e-9)), "never under the floor");
-                assert!(volume(&area) <= volume(&fsd) * 1.001, "gradient {} against fully stressed {}", volume(&area), volume(&fsd));
+            assert!(volume(&area) <= volume(&fsd) * 1.001, "gradient {} against fully stressed {}", volume(&area), volume(&fsd));
         }
     }
 

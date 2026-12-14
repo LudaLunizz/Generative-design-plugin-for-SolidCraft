@@ -21,7 +21,6 @@ pub struct Mask {
     density: Vec<f64>,
 }
 
-
 impl Mask {
     /// Cells with density above `threshold` are solid. `None` when the sizes do not fit.
     pub fn from_density(density: &[f64], nx: usize, ny: usize, threshold: f64) -> Option<Self> {
@@ -48,7 +47,8 @@ impl Mask {
     }
 
     fn set(&mut self, i: usize, j: usize, value: bool) {
-        if i < self.nx && j < self.ny
+        if i < self.nx
+            && j < self.ny
             && let Some(cell) = self.solid.get_mut(i * self.ny + j)
         {
             *cell = value;
@@ -272,7 +272,12 @@ impl Outline {
     pub fn drawn_points(&self) -> usize {
         match &self.shape {
             Shape::Polygon(p) | Shape::Spline(p) => p.len(),
-            Shape::Mixed(pieces) => pieces.iter().map(|p| match p { Piece::Line(v) | Piece::Curve(v) => v.len() }).sum(),
+            Shape::Mixed(pieces) => pieces
+                .iter()
+                .map(|p| match p {
+                    Piece::Line(v) | Piece::Curve(v) => v.len(),
+                })
+                .sum(),
         }
     }
 }
@@ -437,7 +442,9 @@ fn taubin(points: &[(Point, bool)], passes: usize) -> Vec<(Point, bool)> {
         let f = if step % 2 == 0 { LAMBDA } else { MU };
         let prev = cur.clone();
         for (k, slot) in cur.iter_mut().enumerate() {
-            let (Some(&(a, _)), Some(&(p, pinned)), Some(&(b, _))) = (prev.get((k + n - 1) % n), prev.get(k), prev.get((k + 1) % n)) else { continue };
+            let (Some(&(a, _)), Some(&(p, pinned)), Some(&(b, _))) = (prev.get((k + n - 1) % n), prev.get(k), prev.get((k + 1) % n)) else {
+                continue;
+            };
             if !pinned {
                 slot.0 = (p.0 + f * ((a.0 + b.0) / 2.0 - p.0), p.1 + f * ((a.1 + b.1) / 2.0 - p.1));
             }
@@ -705,7 +712,12 @@ mod tests {
         let on_left = pieces.iter().any(|p| matches!(p, Piece::Line(v) if v.windows(2).any(|w| w[0].0 == 0.0 && w[1].0 == 0.0)));
         assert!(on_left, "{pieces:?}");
         // Pieces join end to end and close.
-        let ends: Vec<(Point, Point)> = pieces.iter().map(|p| match p { Piece::Line(v) | Piece::Curve(v) => (v[0], *v.last().unwrap()) }).collect();
+        let ends: Vec<(Point, Point)> = pieces
+            .iter()
+            .map(|p| match p {
+                Piece::Line(v) | Piece::Curve(v) => (v[0], *v.last().unwrap()),
+            })
+            .collect();
         for k in 0..ends.len() {
             assert_eq!(ends[k].1, ends[(k + 1) % ends.len()].0, "piece {k} does not join the next");
         }
