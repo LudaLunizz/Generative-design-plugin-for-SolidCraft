@@ -17,7 +17,7 @@ fn material_dropdown_matches_the_library() {
         entry["input_schema"]["properties"]["material"]["oneOf"].as_array().unwrap().iter().map(|o| o["const"].as_str().unwrap()).collect();
     let lib = Library::builtin().unwrap();
     let lib_ids: Vec<&str> = lib.materials.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, lib_ids, "run python3 -I tools/gen_manifest.py");
+    assert_eq!(ids, lib_ids, "run cargo xtask manifest");
 }
 
 #[test]
@@ -128,12 +128,12 @@ fn every_entry_has_its_button_and_every_icon_ships() {
     }
 }
 
-/// The README header carries the crate version and the library size (tools/gen_manifest.py writes it;
+/// The README header carries the crate version and the library size (`cargo xtask manifest` writes it;
 /// it said "Version 0.9 / 26 materials" for four versions before this test).
 #[test]
 fn readme_header_matches_the_crate_and_the_library() {
     let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
     let count = Library::builtin().unwrap().materials.len();
     let want = format!("Version {}: an engineering **material library** ({count} materials", env!("CARGO_PKG_VERSION"));
-    assert_eq!(readme.matches(&want).count(), 1, "README.md must say {want:?}: run python3 -I tools/gen_manifest.py");
+    assert_eq!(readme.matches(&want).count(), 1, "README.md must say {want:?}: run cargo xtask manifest");
 }

@@ -10,7 +10,7 @@ The Rust standard library parts linked into it follow the crate list.
 The plugin's own code is MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE). The SolidCraft host and its
 runtime are not part of this package.
 
-This file is generated from Cargo.lock by tools/gen_notices.py (build.sh runs it). Do not edit it by hand.
+This file is generated from Cargo.lock by `cargo xtask notices` (`cargo xtask build` runs it). Do not edit it by hand.
 
 CRATES
 
