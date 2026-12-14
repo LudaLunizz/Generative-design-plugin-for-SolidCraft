@@ -3,8 +3,8 @@
 //! regression check. Uses only the public interface. `topo2d-reference.json` = outcomes of the previous topo2d.rs.
 //!   cargo run --release --example refcases > out.json          (print outcomes)
 //!   cargo run --release --example refcases -- --check examples/topo2d-reference.json   (compare, 0.4 %)
-use generative_design_engine::overhang::Build;
-use generative_design_engine::topo2d::{self, Custom, Goal, LoadCase, Problem, Solver};
+use gde_core::overhang::Build;
+use gde_core::topo2d::{self, Custom, Goal, LoadCase, Problem, Solver};
 use serde_json::{Value, json};
 
 const TOL: f64 = 0.004;

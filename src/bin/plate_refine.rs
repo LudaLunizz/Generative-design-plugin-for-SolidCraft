@@ -20,10 +20,10 @@
 //! The reply (stdout) is the same JSON report the plugin gives, plus the script's path.
 #![allow(clippy::unwrap_used)] // command-line tool: a failure to write the script is fatal anyway
 
+use gde_core::topo2d::Solver;
 use generative_design_engine::cli::Args;
 use generative_design_engine::engine::{Failure, Host, Level, PlateLimits, PlateParams, optimise_plate};
 use generative_design_engine::library::Library;
-use generative_design_engine::topo2d::Solver;
 use serde_json::{Value, json};
 
 /// Records the edit commands instead of running them; answers the reads as an empty design.
@@ -126,11 +126,11 @@ fn main() {
         generative_design_engine::note!("gpu=1 needs a build with --features gpu; solving on the CPU");
     }
     #[cfg(feature = "gpu")]
-    generative_design_engine::gpu::set_max_busy(num("gpu_max", 80.0).round().clamp(1.0, 100.0) as u32);
+    gde_core::gpu::set_max_busy(num("gpu_max", 80.0).round().clamp(1.0, 100.0) as u32);
     // the GPU that will solve (None: the CPU); a GPU named with GDE_GPU that does not open stops here
     #[cfg(feature = "gpu")]
     let gpu_name = if gpu {
-        generative_design_engine::gpu::start().unwrap_or_else(|e| {
+        gde_core::gpu::start().unwrap_or_else(|e| {
             generative_design_engine::note!("{e}");
             std::process::exit(1)
         })
@@ -202,7 +202,7 @@ fn main() {
                 // the GPU solves grids from GPU_MIN_CELLS up; smaller ones are faster on the CPU
                 let cells = o.get("plate").and_then(|g| Some(g.get("cells_x")?.as_u64()? * g.get("cells_y")?.as_u64()?)).unwrap_or(0) as usize;
                 #[cfg(feature = "gpu")]
-                let on_gpu = gpu_name.is_some() && cells >= generative_design_engine::gpu::GPU_MIN_CELLS;
+                let on_gpu = gpu_name.is_some() && cells >= gde_core::gpu::GPU_MIN_CELLS;
                 #[cfg(not(feature = "gpu"))]
                 let on_gpu = gpu_name.is_some() && cells > 0;
                 o.insert(

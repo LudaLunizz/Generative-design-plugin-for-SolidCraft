@@ -140,7 +140,8 @@ fn linked_packages(root: &Path) -> Result<(Value, Vec<Value>), String> {
             todo.push(pkg);
         }
     }
-    let mut crates: Vec<Value> = seen.iter().filter_map(|id| by_id.get(id).map(|p| (*p).clone())).collect();
+    // a package with no source is ours (crates/gde-core): the plugin's own code, not a third party
+    let mut crates: Vec<Value> = seen.iter().filter_map(|id| by_id.get(id)).filter(|p| !p["source"].is_null()).map(|p| (*p).clone()).collect();
     crates.sort_by(|a, b| (str_of(a, "name"), str_of(a, "version")).cmp(&(str_of(b, "name"), str_of(b, "version"))));
     Ok((root_pkg.clone(), crates))
 }

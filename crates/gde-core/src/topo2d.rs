@@ -1256,8 +1256,9 @@ pub fn optimise_timed(p: &Problem, clock: &dyn Fn() -> f64, mut step: impl FnMut
 }
 
 /// Profiling aid for the benchmark: runs one part of a design iteration `repeat` times on a
-/// mid-way design (density alternating 1 and 0.2), so its fuel can be measured on its own.
-pub fn profile_part(p: &Problem, part: &str, repeat: usize) -> Result<serde_json::Value, String> {
+/// mid-way design (density alternating 1 and 0.2), so its fuel can be measured on its own. Returns the
+/// number of multigrid levels.
+pub fn profile_part(p: &Problem, part: &str, repeat: usize) -> Result<usize, String> {
     p.check()?;
     let modulus: Vec<f64> = (0..p.nx * p.ny).map(|e| if e % 2 == 0 { 1.0 } else { EMIN + (1.0 - EMIN) * 0.2f64.powf(p.penal) }).collect();
     let (fixed, f) = p.supports_and_load();
@@ -1290,7 +1291,7 @@ pub fn profile_part(p: &Problem, part: &str, repeat: usize) -> Result<serde_json
         }
         other => return Err(format!("unknown part {other:?}: use apply, setup or vcycle")),
     }
-    Ok(serde_json::json!({ "part": part, "repeat": repeat, "elements": p.nx * p.ny, "dofs": p.ndof(), "multigrid_levels": levels }))
+    Ok(levels)
 }
 
 /// A small picture of a density field: one character per block of cells, darker = more material.
@@ -1587,7 +1588,7 @@ mod tests {
     fn profile_parts_and_bad_part() {
         let p = base(16, 8, LoadCase::Cantilever, 1);
         for part in ["apply", "setup", "vcycle"] {
-            assert_eq!(profile_part(&p, part, 2).unwrap()["part"], part);
+            assert!(profile_part(&p, part, 2).unwrap() > 0, "{part}");
         }
         assert!(profile_part(&p, "nope", 1).is_err());
     }

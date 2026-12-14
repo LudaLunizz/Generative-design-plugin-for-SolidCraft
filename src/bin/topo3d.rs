@@ -19,9 +19,10 @@
 //!             solid of flat facets; the script names the STL by its full path, so keep it there);
 //!             density.txt and report.json (default topo3d-out)
 
+use gde_core::topo3d::{check_solid, optimise, solid_cells, unsupported};
+use generative_design_engine::block::{SIDES, Spec, build_commands, more_loads};
 use generative_design_engine::cli::Args;
 use generative_design_engine::library::Library;
-use generative_design_engine::topo3d::{SIDES, Spec, build_commands, check_solid, more_loads, optimise, solid_cells, unsupported};
 use serde_json::json;
 use std::time::Instant;
 
@@ -105,7 +106,7 @@ fn run() -> Result<(), String> {
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let write = |f: &str, s: String| std::fs::write(out_dir.join(f), s).map_err(|e| format!("{f}: {e}"));
     write("script.json", serde_json::to_string_pretty(&script).map_err(|e| e.to_string())?)?;
-    let mesh = generative_design_engine::mesh3d::smooth_surface(&p.grid, &solid, &outcome.density, (axis, max), SMOOTH_PASSES);
+    let mesh = gde_core::mesh3d::smooth_surface(&p.grid, &solid, &outcome.density, (axis, max), SMOOTH_PASSES);
     std::fs::write(out_dir.join("smooth.stl"), mesh.stl()).map_err(|e| format!("smooth.stl: {e}"))?;
     // the smooth build: SolidCraft reads the mesh (its body is named after the file), names it, then makes it a solid (a rename after the convert does not hold)
     let stl = std::fs::canonicalize(out_dir.join("smooth.stl")).map_err(|e| format!("smooth.stl: {e}"))?;

@@ -1,8 +1,8 @@
 // lint-allow(blanket-expect): dev example binary, a panic is the right failure for bad input
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 //! Times the pieces of one multigrid-CG step natively: stiffness product, V-cycle, setup.
-use generative_design_engine::mg2d::{Banded, Cells, Hierarchy, Level, Settings};
-use generative_design_engine::topo2d::element_stiffness;
+use gde_core::mg2d::{Banded, Cells, Hierarchy, Level, Settings};
+use gde_core::topo2d::element_stiffness;
 use std::time::Instant;
 
 fn main() {
@@ -71,7 +71,7 @@ pub fn plain(nx: usize, ny: usize, ke: &[[f64; 8]; 8], m: &[f64], u: &[f64], y: 
     y.iter_mut().for_each(|v| *v = 0.0);
     for ex in 0..nx {
         for ey in 0..ny {
-            let d = generative_design_engine::mg2d::cell_dofs(ny, ex, ey);
+            let d = gde_core::mg2d::cell_dofs(ny, ex, ey);
             let mut ye = [0.0; 8];
             for j in 0..8 {
                 let v = u[d[j]];

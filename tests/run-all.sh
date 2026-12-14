@@ -83,11 +83,11 @@ stage "generated files in sync" generated_in_sync
 
 # 3. Every Rust test: units, the manifest checks, the shipped plugin-tests/*.json on a fake host,
 #    the MBB benchmark against the NumPy reference, the solver contracts.
-stage "cargo test (all rust tests)" "${runner[@]}" cargo test --quiet
+stage "cargo test (all rust tests)" "${runner[@]}" cargo test --workspace --quiet
 
 # 4. Lints as errors, like CI.
 if [ $quick = 1 ]; then skip "clippy -D warnings" "--quick"
-else stage "clippy -D warnings" "${runner[@]}" cargo clippy --all-targets --quiet -- -D warnings; fi
+else stage "clippy -D warnings" "${runner[@]}" cargo clippy --workspace --all-targets --quiet -- -D warnings; fi
 
 # 5. The optional GPU solver: builds, and agrees with the CPU on Mesa's CPU Vulkan (no real GPU).
 if [ $quick = 1 ]; then skip "GPU solver vs CPU (llvmpipe)" "--quick"
@@ -96,7 +96,7 @@ else
   gpu_vs_cpu() {
     cargo check --all-targets --features gpu --quiet &&
       GDE_GPU=llvmpipe VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1) \
-        cargo test --features gpu --lib gpu:: --quiet
+        cargo test -p gde-core --features gpu --lib gpu:: --quiet
   }
   stage "GPU solver vs CPU (llvmpipe)" "${runner[@]}" bash -c "$(declare -f gpu_vs_cpu); gpu_vs_cpu"
 fi

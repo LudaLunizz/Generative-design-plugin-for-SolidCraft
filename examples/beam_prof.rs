@@ -1,7 +1,7 @@
 // lint-allow(blanket-expect): dev example binary, a panic is the right failure for bad input
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 //! Where does a beam design iteration spend its time? beam_prof [ELEM] [ITS] [TIP_ROWS_OR_0] [RMIN]
-use generative_design_engine::topo2d::{self, LoadCase, Problem, Solver};
+use gde_core::topo2d::{self, LoadCase, Problem, Solver};
 use std::time::Instant;
 fn main() {
     let a: Vec<f64> = std::env::args().skip(1).filter_map(|v| v.parse().ok()).collect();
@@ -31,7 +31,7 @@ fn main() {
         mirror_y: false,
         repeat_x: 1,
         repeat_y: 1,
-        build: generative_design_engine::topo2d::Build::None,
+        build: gde_core::topo2d::Build::None,
         goal: Default::default(),
     };
     let t = Instant::now();
@@ -50,6 +50,6 @@ fn main() {
         &cg[..cg.len().min(5)],
         &cg[cg.len().saturating_sub(5)..],
         cg.iter().max().unwrap(),
-        out.history.iter().filter(|i| i.cg_stop != generative_design_engine::linalg::Stop::Converged).count()
+        out.history.iter().filter(|i| i.cg_stop != gde_core::linalg::Stop::Converged).count()
     );
 }

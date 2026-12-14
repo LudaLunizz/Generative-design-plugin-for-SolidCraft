@@ -8,7 +8,7 @@
 //!   jobs=10 (threads at most; default 10)
 //!   e=68900 nu=0.33 rho=2.70 yield=240 thick=6,8,10,12,15,20,25 weight=1 tol=
 //!   (yield 240 MPa: the library's 6061-T6, the guaranteed minimum; 276 is the typical value, not for design)
-use generative_design_engine::beam::{self, BeamSpec};
+use gde_core::beam::{self, BeamSpec};
 use generative_design_engine::cli::Args;
 use std::io::Write;
 
@@ -89,9 +89,9 @@ fn run() -> Result<(), String> {
     #[cfg(feature = "gpu")]
     if s.gpu
         // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
-        && let Some(name) = generative_design_engine::gpu::start().map_err(|e| e.to_string())?
+        && let Some(name) = gde_core::gpu::start().map_err(|e| e.to_string())?
     {
-        println!("GPU solver: {name} (grids from {} cells; smaller ones solve on the CPU)", generative_design_engine::gpu::GPU_MIN_CELLS);
+        println!("GPU solver: {name} (grids from {} cells; smaller ones solve on the CPU)", gde_core::gpu::GPU_MIN_CELLS);
     }
     // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     s.check().map_err(|e| format!("bad parameters: {e}"))?;

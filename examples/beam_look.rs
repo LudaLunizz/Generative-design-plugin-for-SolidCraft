@@ -1,7 +1,7 @@
 // lint-allow(blanket-expect): dev example binary, a panic is the right failure for bad input
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 //! Look at the raw optimiser output of the beam problem: beam_look VOLFRAC [ELEM] [RMIN] [ITS]
-use generative_design_engine::topo2d::{self, LoadCase, Problem, Solver};
+use gde_core::topo2d::{self, LoadCase, Problem, Solver};
 fn main() {
     let a: Vec<f64> = std::env::args().skip(1).filter_map(|v| v.parse().ok()).collect();
     let (vf, elem, rmin, its) =
@@ -30,7 +30,7 @@ fn main() {
         mirror_y: false,
         repeat_x: 1,
         repeat_y: 1,
-        build: generative_design_engine::topo2d::Build::None,
+        build: gde_core::topo2d::Build::None,
         goal: Default::default(),
     };
     let out = topo2d::optimise(&p, |_, _| true);

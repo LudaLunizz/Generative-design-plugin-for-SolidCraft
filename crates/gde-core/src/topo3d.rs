@@ -1,15 +1,15 @@
 //! Coarse 3D topology optimisation of a box of cubic cells: SIMP with a density filter and optimality
 //! criteria, every analysis on the [`crate::stress3d`] solver (multigrid). The result is a blocky solid,
-//! made buildable (no cells meeting only at an edge or a corner) and drawn as one sketch + extrude per run
-//! of equal layers. Several loads are separate load cases: one solve each, the compliances summed.
+//! made buildable (no cells meeting only at an edge or a corner) and handed on as runs of equal layers
+//! with smoothed outlines ([`layer_runs`]; the plugin draws each run as one sketch + extrude). Several loads are separate load cases: one solve each, the compliances summed.
 //! The filtered densities are sharpened by a smoothed Heaviside step about 0.5 whose
 //! steepness doubles every `beta_every` iterations, so the coarse result is close to solid/void.
 //! With a build plate set, Langelaar's layer filter ([`crate::overhang`]) sits after the projection, so no
 //! wall leans more than 45 degrees from the print direction and nothing floats.
 
+use crate::outline::{Mask, Outline, smooth_outlines};
 use crate::overhang::Overhang;
 use crate::stress3d::{self, Case, Grid, P3, Region, Setup};
-use serde_json::{Value, json};
 
 const EMIN: f64 = 1e-9;
 /// Largest grid [`Spec::problem`] makes.
@@ -430,26 +430,25 @@ fn block_fill(block: &[usize; 8], solid: &[bool], ok: impl Fn(usize, &[bool]) ->
     block.get(*pick).copied()
 }
 
-/// SolidCraft commands in order: (command, its params).
-pub type Commands = Vec<(&'static str, Value)>;
+/// One run of equal z layers of built cells: layers `first..first + count`, and the outlines of the run's
+/// cells (cell units, x and y as the grid's), smoothed as the plate optimiser's are: each runs where the
+/// run's mean density crosses 0.5 and is curved, straight only along the box's own sides.
+pub struct Run {
+    pub first: usize,
+    pub count: usize,
+    pub outlines: Vec<Outline>,
+}
 
-/// SolidCraft commands that build `solid` as one body `name`, and the volume they build (mm³): per run of
-/// equal z layers a sketch on the XY plane at that height and an extrude through the run; the first makes
-/// the body, the rest join it. Each layer's outline is smoothed as the plate optimiser's is: it runs where
-/// the run's mean `density` crosses 0.5 and becomes curves, straight only along the box's own sides.
-pub fn build_commands(grid: &Grid, solid: &[bool], density: &[f64], name: &str) -> Result<(Commands, f64), String> {
-    use crate::outline::{Mask, Piece, Point, Shape, smooth_outlines};
+/// `solid` as runs of equal z layers with material, bottom up, and the volume the smoothed outlines
+/// enclose (mm³). An empty list when no cell is built.
+pub fn layer_runs(grid: &Grid, solid: &[bool], density: &[f64]) -> Result<(Vec<Run>, f64), String> {
     let [nx, ny, nz] = grid.n;
     let layer = |k: usize| -> Vec<bool> {
         (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).map(|(i, j)| solid.get(grid.cell_index(i, j, k)).copied().unwrap_or(false)).collect()
     };
-    let r = |v: f64| (v * 1e4).round() / 1e4;
-    let xy =
-        |pts: &[Point]| -> Vec<Value> { pts.iter().map(|&(x, y)| json!([r(grid.origin[0] + x * grid.h), r(grid.origin[1] + y * grid.h)])).collect() };
-    let mut commands = Vec::new();
+    let mut runs = Vec::new();
     let mut volume = 0.0;
     let mut k = 0;
-    let mut first = true;
     while k < nz {
         let cells = layer(k);
         let mut run = 1;
@@ -469,145 +468,31 @@ pub fn build_commands(grid: &Grid, solid: &[bool], density: &[f64], name: &str) 
                 .collect();
             let mut mask = Mask::from_density(&values, nx, ny, 0.5).ok_or("layer size mismatch")?;
             mask.close_diagonal_contacts()?;
-            let loops = smooth_outlines(&mask)?;
-            let z0 = grid.origin[2] + k as f64 * grid.h;
-            commands.push(("sketch.create", json!({"plane": "XY", "offset": r(z0), "name": format!("{name} layer {}", k + 1)})));
-            for outline in &loops {
-                volume += outline.area * grid.h * grid.h * run as f64 * grid.h;
-                match &outline.shape {
-                    Shape::Polygon(p) => commands.push(("sketch.line", json!({"points": xy(p), "closed": true}))),
-                    Shape::Spline(p) => commands.push(("sketch.spline.fit_point", json!({"points": xy(p), "periodic": true}))),
-                    Shape::Mixed(pieces) => {
-                        for piece in pieces {
-                            match piece {
-                                Piece::Line(p) => commands.push(("sketch.line", json!({"points": xy(p)}))),
-                                Piece::Curve(p) => commands.push(("sketch.spline.fit_point", json!({"points": xy(p)}))),
-                            }
-                        }
-                    }
-                }
-            }
-            commands.push(("sketch.finish", json!({})));
-            let mut extrude = json!({"distance": r(run as f64 * grid.h), "name": format!("{name} layers {}-{}", k + 1, k + run)});
-            if let Some(o) = extrude.as_object_mut() {
-                if first {
-                    o.insert("operation".into(), json!("new"));
-                    o.insert("body_name".into(), json!(name));
-                } else {
-                    o.insert("operation".into(), json!("join"));
-                    // every body it touches: a first layer in separate pieces (two feet on the held face) is
-                    // several bodies until a layer above joins them
-                    o.insert("all_bodies_touched".into(), json!(true));
-                }
-            }
-            commands.push(("solid.extrude", extrude));
-            first = false;
+            let outlines = smooth_outlines(&mask)?;
+            volume += outlines.iter().map(|o| o.area).sum::<f64>() * grid.h.powi(3) * run as f64;
+            runs.push(Run { first: k, count: run, outlines });
         }
         k += run;
     }
-    if first {
-        return Err("no material left to build".into());
-    }
-    Ok((commands, volume))
+    Ok((runs, volume))
 }
 
-/// Further load cases as text: `X:Y:Z:FX:FY:FZ` (mm, N) per load, loads separated by `;`. Empty = none.
-pub fn more_loads(text: &str) -> Result<Vec<(P3, P3)>, String> {
-    let items: Vec<&str> = text.split(';').map(str::trim).filter(|i| !i.is_empty()).collect();
-    if items.len() >= MAX_LOADS {
-        return Err(format!("at most {} more loads", MAX_LOADS - 1));
-    }
-    items
-        .iter()
-        .map(|item| {
-            let v: Vec<f64> = item
-                .split(':')
-                .map(|x| x.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
-                .collect::<Option<_>>()
-                .ok_or(format!("{item:?}: expected X:Y:Z:FX:FY:FZ (mm, N)"))?;
-            match v.as_slice() {
-                [x, y, z, fx, fy, fz] => Ok(([*x, *y, *z], [*fx, *fy, *fz])),
-                _ => Err(format!("{item:?}: expected six numbers X:Y:Z:FX:FY:FZ (mm, N)")),
-            }
-        })
-        .collect()
+/// Cube cells for a box of `size` (mm) with about `cells` along its longest side: at least 4 from the
+/// held face (on `held_axis`) to the opposite one, so a load there is clear of the support, 2 across the
+/// others. A thin side makes the cells smaller.
+pub fn box_grid(size: &P3, cells: usize, held_axis: usize) -> Grid {
+    let longest = size.iter().fold(0.0f64, |m, s| m.max(*s));
+    let least = |k: usize| if k == held_axis { 4.0 } else { 2.0 };
+    let h = (0..3).fold(longest / cells.max(2) as f64, |h, k| h.min(size.get(k).copied().unwrap_or(1.0) / least(k)));
+    let n: [usize; 3] = std::array::from_fn(|k| ((size.get(k).copied().unwrap_or(0.0) / h).round() as usize).max(least(k) as usize));
+    Grid { origin: [0.0; 3], h, n }
 }
 
-/// The box faces a block can be held on: (name, axis, at the max end).
-pub const SIDES: [(&str, usize, bool); 6] =
-    [("left", 0, false), ("right", 0, true), ("front", 1, false), ("back", 1, true), ("bottom", 2, false), ("top", 2, true)];
-
-/// What the plugin entry and the command-line tool ask for, in mm, N and MPa.
-pub struct Spec {
-    /// Box size along x, y, z.
-    pub size: P3,
-    /// Cells along the longest side (the others get as many as fit, at least 2).
-    pub cells: usize,
-    /// One of [`SIDES`].
-    pub fixed_side: String,
-    /// Load cases, each acting on its own: (point, force). A load acts on the patch of nodes within
-    /// 1.1 cells of its point.
-    pub loads: Vec<(P3, P3)>,
-    pub share: f64,
-    pub e_mpa: f64,
-    pub nu: f64,
-    pub iterations: usize,
-    /// "none" or one of [`SIDES`]: the face that sits on the printer's build plate.
-    pub build_plate: String,
-}
-
-impl Spec {
-    pub fn problem(&self) -> Result<Problem, String> {
-        if self.size.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
-            return Err("every side of the box must be a positive size".into());
-        }
-        let (_, axis, max) = SIDES
-            .iter()
-            .find(|s| s.0 == self.fixed_side)
-            .ok_or(format!("fixed side {:?}: use left, right, front, back, bottom or top", self.fixed_side))?;
-        let build = match self.build_plate.as_str() {
-            "none" => None,
-            plate => Some(
-                SIDES
-                    .iter()
-                    .find(|s| s.0 == plate)
-                    .map(|s| (s.1, s.2))
-                    .ok_or(format!("build plate {plate:?}: use none, left, right, front, back, bottom or top"))?,
-            ),
-        };
-        let longest = self.size.iter().fold(0.0f64, |m, s| m.max(*s));
-        // at least 4 cells from the held face to the opposite one (so a load there is clear of the support), 2 across the others
-        let least = |k: usize| if k == *axis { 4.0 } else { 2.0 };
-        let h = (0..3).fold(longest / self.cells.max(2) as f64, |h, k| h.min(self.size.get(k).copied().unwrap_or(1.0) / least(k)));
-        let n: [usize; 3] = std::array::from_fn(|k| ((self.size.get(k).copied().unwrap_or(0.0) / h).round() as usize).max(least(k) as usize));
-        let count = n.iter().product::<usize>();
-        if count > MAX_CELLS {
-            return Err(format!("{} x {} x {} = {count} cells, more than {MAX_CELLS} (a thin side makes the cells small)", n[0], n[1], n[2]));
-        }
-        if self.loads.iter().any(|(at, _)| (0..3).any(|k| at.get(k).zip(self.size.get(k)).is_none_or(|(p, s)| !(-1e-9..=s + 1e-9).contains(p)))) {
-            return Err("a load point lies outside the box".into());
-        }
-        let p = Problem {
-            grid: Grid { origin: [0.0; 3], h, n },
-            volfrac: self.share,
-            penal: 3.0,
-            rmin: 1.5,
-            e_mpa: self.e_mpa,
-            nu: self.nu,
-            fixed: Region::Side { axis: *axis, max: *max, depth: 0.1 * h },
-            loads: self.loads.iter().map(|(at, f)| (Region::Ball { centre: *at, r: 1.1 * h }, *f)).collect(),
-            max_iterations: self.iterations,
-            change_tol: 0.01,
-            beta_final: 16.0,
-            beta_every: (self.iterations / 6).max(1),
-            build,
-        };
-        p.check()?;
-        let held = touching(&p.grid, &stress3d::nodes_in(&p.fixed, &p.grid));
-        if p.loads.iter().any(|(r, _)| held.iter().zip(&touching(&p.grid, &stress3d::nodes_in(r, &p.grid))).any(|(a, b)| *a && *b)) {
-            return Err("a load point is on the held side or one cell from it".into());
-        }
-        Ok(p)
+impl Problem {
+    /// Whether a load patch is on the held side or one cell from it.
+    pub fn load_next_to_held(&self) -> bool {
+        let held = touching(&self.grid, &stress3d::nodes_in(&self.fixed, &self.grid));
+        self.loads.iter().any(|(r, _)| held.iter().zip(&touching(&self.grid, &stress3d::nodes_in(r, &self.grid))).any(|(a, b)| *a && *b))
     }
 }
 
@@ -699,13 +584,6 @@ mod tests {
         assert!((vol - 0.3).abs() < 0.02, "volume {vol}");
         let checks = check_solid(&p, &solid).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(checks.len(), 2);
-        assert_eq!(more_loads(" 60:0:60:0:100:0 ; 1:2:3:4:5:6").map(|v| v.len()), Ok(2));
-        assert!(
-            more_loads("1:2:3").is_err()
-                && more_loads("a:2:3:4:5:6").is_err()
-                && more_loads("1:1:1:1:1:1;1:1:1:1:1:1;1:1:1:1:1:1;1:1:1:1:1:1").is_err()
-        );
-        assert_eq!(more_loads("  "), Ok(vec![]));
     }
 
     #[test]
@@ -721,9 +599,11 @@ mod tests {
         // reaches from the wall to the load
         assert!(solid.iter().enumerate().any(|(c, s)| *s && p.grid.cell_ijk(c)[0] == 0));
         assert!(solid.iter().enumerate().any(|(c, s)| *s && p.grid.cell_ijk(c)[0] == 11));
-        let (cmds, volume) = build_commands(&p.grid, &solid, &out.density, "B").unwrap_or_else(|e| unreachable!("{e}"));
-        assert_eq!(cmds.iter().filter(|c| c.1["operation"] == "new").count(), 1);
-        assert!(cmds.iter().any(|c| c.0 == "sketch.spline.fit_point"), "the layers are drawn with curves");
+        let (runs, volume) = layer_runs(&p.grid, &solid, &out.density).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(
+            runs.iter().flat_map(|r| &r.outlines).any(|o| !matches!(o.shape, crate::outline::Shape::Polygon(_))),
+            "the layers are drawn with curves"
+        );
         // smoothing moves the outline less than half a cell, so the volume stays near the cells'
         let cells = solid.iter().filter(|s| **s).count() as f64 * p.grid.h.powi(3);
         assert!((volume / cells - 1.0).abs() < 0.2, "smoothed {volume} vs cells {cells}");

@@ -14,9 +14,9 @@
 
 #![allow(clippy::indexing_slicing)] // command-line tool: every index below follows a length check (numbers() returns exactly n values)
 
+use gde_core::stress3d::{Region, Setup, analyse, png, projection, read_stl, voxelize};
 use generative_design_engine::cli::{self, case, ranged, side};
 use generative_design_engine::library::Library;
-use generative_design_engine::stress3d::{Region, Setup, analyse, png, projection, read_stl, voxelize};
 use serde_json::json;
 use std::time::Instant;
 
