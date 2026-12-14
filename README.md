@@ -40,8 +40,8 @@
   </tr>
 </table>
 
-A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.1.0`,
-capability `commands@0.1`). Version 0.21.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.2.0`,
+capability `commands@0.2`). Version 0.21.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are six command-line tools (3D stress check,

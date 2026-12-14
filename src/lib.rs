@@ -1,4 +1,4 @@
-//! Generative Design Engine: a SolidCraft command plugin (`craft:plugin@0.1.0`, `commands@0.1`):
+//! Generative Design Engine: a SolidCraft command plugin (`craft:plugin@0.2.0`, `commands@0.1`):
 //! the material library, material reports, a plane-stress check, a plate optimiser and a bar-bracket
 //! designer (`engine`, the plugin entries), plus the 3D solvers the command-line tools in `src/bin` use.
 

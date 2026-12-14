@@ -318,7 +318,7 @@ fn manifest(version: &str, one_of: &[Value]) -> Value {
     with safety factor, plate and 3D block optimisers, round-bar bracket designer. Third-party plugin, not affiliated with SolidCraft.",
         // icons, ribbon groups, long jobs, dialog headings and conditions all need SolidCraft 0.51.0 or newer
         "min_host_version": "0.51.0",
-        "capabilities": ["commands@0.1"],
+        "capabilities": ["commands@0.2"],
         "runtime": {
             "module": "plugin.wasm",
             "entries": entries,

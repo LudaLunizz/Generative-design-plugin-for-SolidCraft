@@ -20,7 +20,7 @@ Only the latest release gets security fixes. Please check that the problem is st
 
 ## What is in scope
 
-- the plugin (`src/`, `wit/`, `plugin.json`): anything an input can make it do beyond what its manifest grants (it asks for the `commands@0.1` capability only), or that crashes or hangs SolidCraft;
+- the plugin (`src/`, `wit/`, `plugin.json`): anything an input can make it do beyond what its manifest grants (it asks for the `commands@0.2` capability only), or that crashes or hangs SolidCraft;
 - the command-line tools (`stress3d`, `stress3d_printed`, `beam_opt`): memory-safety or resource-exhaustion problems from a crafted STL file or arguments;
 - the build and CI scripts and the files attached to a release (the zip and `SHA256SUMS.txt`).
 
