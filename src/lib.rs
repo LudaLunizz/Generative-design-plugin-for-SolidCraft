@@ -16,6 +16,7 @@ pub mod mma;
 pub mod outline;
 pub mod overhang;
 pub mod schema;
+pub mod stderr;
 pub mod stress2d;
 pub mod stress3d;
 pub mod topo2d;

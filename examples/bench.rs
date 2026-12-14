@@ -1,3 +1,4 @@
+#![allow(clippy::print_stderr)] // a developer example: stderr is a terminal
 #![allow(clippy::indexing_slicing)] // serde_json::Value indexing returns Null, it does not panic
 //! Native run of the same benchmark, for comparison with the WebAssembly timing in SolidCraft.
 //! cargo run --release --example bench -- NX NY ITERATIONS [cantilever|mbb] [multigrid|jacobi]

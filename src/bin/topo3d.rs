@@ -32,7 +32,7 @@ const KEYS: [&str; 12] = ["size", "cells", "fixed", "load", "force", "more", "sh
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("topo3d: {e}");
+        generative_design_engine::note!("topo3d: {e}");
         std::process::exit(2);
     }
 }
@@ -80,10 +80,17 @@ fn run() -> Result<(), String> {
     let out_dir = std::path::PathBuf::from(args.get("out").cloned().unwrap_or_else(|| "topo3d-out".into()));
     let p = spec.problem()?;
     let [nx, ny, nz] = p.grid.n;
-    eprintln!("grid {nx} x {ny} x {nz} = {} cells of {:.3} mm", p.grid.cells(), p.grid.h);
+    generative_design_engine::note!("grid {nx} x {ny} x {nz} = {} cells of {:.3} mm", p.grid.cells(), p.grid.h);
     let t0 = Instant::now();
     let outcome = optimise(&p, |i, r| {
-        eprintln!("it {:3}  compliance {:.5e}  volume {:.3}  change {:.3}  cg {}", i + 1, r.compliance, r.volume, r.change, r.cg_iterations);
+        generative_design_engine::note!(
+            "it {:3}  compliance {:.5e}  volume {:.3}  change {:.3}  cg {}",
+            i + 1,
+            r.compliance,
+            r.volume,
+            r.change,
+            r.cg_iterations
+        );
         true
     })?;
     let (solid, added) = solid_cells(&p, &outcome);

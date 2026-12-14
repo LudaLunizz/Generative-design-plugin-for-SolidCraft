@@ -73,11 +73,11 @@ impl Host for Recorder {
         }
     }
     fn log(&mut self, _: Level, message: &str) {
-        eprintln!("{message}");
+        generative_design_engine::note!("{message}");
     }
     fn progress(&mut self, fraction: f32, message: &str) {
         if fraction - self.last_progress >= 0.1 || fraction >= 1.0 {
-            eprintln!("{:3.0} %  {message}", fraction * 100.0);
+            generative_design_engine::note!("{:3.0} %  {message}", fraction * 100.0);
             self.last_progress = fraction;
         }
     }
@@ -93,7 +93,7 @@ fn main() {
     while let Some(a) = args.next() {
         if a == "--out" {
             let Some(path) = args.next() else {
-                eprintln!("--out needs a file name");
+                generative_design_engine::note!("--out needs a file name");
                 std::process::exit(2)
             };
             out = path;
@@ -102,28 +102,28 @@ fn main() {
         }
     }
     let kv = Args::parse(rest, KEYS).unwrap_or_else(|e| {
-        eprintln!("{e} (use key=value or --out FILE)");
+        generative_design_engine::note!("{e} (use key=value or --out FILE)");
         std::process::exit(2)
     });
     let num = |k: &str, d: f64| -> f64 {
         kv.num(k, d).unwrap_or_else(|e| {
-            eprintln!("{e}");
+            generative_design_engine::note!("{e}");
             std::process::exit(2)
         })
     };
     let text = |k: &str, d: &str| kv.get(k).cloned().unwrap_or_else(|| d.to_string());
     let whole = |k: &str, d: usize| -> usize {
         kv.count(k, d).unwrap_or_else(|e| {
-            eprintln!("{e}");
+            generative_design_engine::note!("{e}");
             std::process::exit(2)
         })
     };
     let gpu = kv.flag("gpu", /* default = */ true).unwrap_or_else(|e| {
-        eprintln!("{e}");
+        generative_design_engine::note!("{e}");
         std::process::exit(2)
     });
     if gpu && !cfg!(feature = "gpu") {
-        eprintln!("gpu=1 needs a build with --features gpu; solving on the CPU");
+        generative_design_engine::note!("gpu=1 needs a build with --features gpu; solving on the CPU");
     }
     #[cfg(feature = "gpu")]
     generative_design_engine::gpu::set_max_busy(num("gpu_max", 80.0).round().clamp(1.0, 100.0) as u32);
@@ -131,7 +131,7 @@ fn main() {
     #[cfg(feature = "gpu")]
     let gpu_name = if gpu {
         generative_design_engine::gpu::start().unwrap_or_else(|e| {
-            eprintln!("{e}");
+            generative_design_engine::note!("{e}");
             std::process::exit(1)
         })
     } else {
@@ -140,7 +140,7 @@ fn main() {
     #[cfg(not(feature = "gpu"))]
     let gpu_name: Option<String> = None;
     if let Some(name) = &gpu_name {
-        eprintln!("GPU solver: {name}");
+        generative_design_engine::note!("GPU solver: {name}");
     }
 
     let p = PlateParams {
@@ -177,12 +177,12 @@ fn main() {
         solver: if gpu { Solver::Gpu } else { Solver::Multigrid },
     };
     let library = Library::builtin().unwrap_or_else(|e| {
-        eprintln!("material library: {e}");
+        generative_design_engine::note!("material library: {e}");
         std::process::exit(1)
     });
     // the script is written after the run (minutes to hours): a path that cannot be written fails now
     if let Err(e) = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&out) {
-        eprintln!("{out}: {e}");
+        generative_design_engine::note!("{out}: {e}");
         std::process::exit(1);
     }
     let t0 = std::time::Instant::now();
@@ -192,7 +192,7 @@ fn main() {
             let script = serde_json::to_string_pretty(&json!({ "commands": host.steps })).unwrap_or_default();
             if let Err(e) = std::fs::write(&out, script) {
                 // keep the run's report: print it, then fail
-                eprintln!("{out}: {e} (the report follows; the drawing script is lost)");
+                generative_design_engine::note!("{out}: {e} (the report follows; the drawing script is lost)");
                 println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
                 std::process::exit(1);
             }
@@ -217,11 +217,11 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
         Err(Failure::Input { field, code, reason, repair }) => {
-            eprintln!("{field}: {}", generative_design_engine::engine::refusal_text(code, &reason, &repair));
+            generative_design_engine::note!("{field}: {}", generative_design_engine::engine::refusal_text(code, &reason, &repair));
             std::process::exit(2);
         }
         Err(Failure::Host(e)) | Err(Failure::Internal(e)) => {
-            eprintln!("failed: {e}");
+            generative_design_engine::note!("failed: {e}");
             std::process::exit(1);
         }
         Err(Failure::Cancelled) => std::process::exit(1),
