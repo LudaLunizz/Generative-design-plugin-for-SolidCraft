@@ -15,7 +15,31 @@ use std::io::Write;
 /// A cleaned design (solid cells, tip attached) or why the optimiser failed, per volume fraction.
 type Topology = (f64, Result<(Vec<bool>, bool), String>);
 
-const KEYS: &[&str] = &["length", "depth", "tip", "minmember", "elem", "e", "nu", "rho", "yield", "load", "pad", "sf", "lsf", "defl", "rmin", "its", "weight", "gpu", "member", "thick", "vf", "jobs", "tol"];
+const KEYS: &[&str] = &[
+    "length",
+    "depth",
+    "tip",
+    "minmember",
+    "elem",
+    "e",
+    "nu",
+    "rho",
+    "yield",
+    "load",
+    "pad",
+    "sf",
+    "lsf",
+    "defl",
+    "rmin",
+    "its",
+    "weight",
+    "gpu",
+    "member",
+    "thick",
+    "vf",
+    "jobs",
+    "tol",
+];
 
 fn main() {
     if let Err(e) = run() {
@@ -75,14 +99,33 @@ fn run() -> Result<(), String> {
     let thick: Vec<f64> = kv.list("thick")?.unwrap_or_else(|| vec![6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0]);
     // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
-    println!("beam {} mm long, {} mm deep at the root, {} at the tip, min member {} mm, cells {} x {} of {} mm, load {} N, deflection <= {} mm, SF {} (stability {})", s.length, s.depth, s.tip_depth, s.min_member_mm, s.nx(), s.ny(), s.elem, s.load_n, s.max_defl_mm, s.safety, s.buckling_safety);
+    println!(
+        "beam {} mm long, {} mm deep at the root, {} at the tip, min member {} mm, cells {} x {} of {} mm, load {} N, deflection <= {} mm, SF {} (stability {})",
+        s.length,
+        s.depth,
+        s.tip_depth,
+        s.min_member_mm,
+        s.nx(),
+        s.ny(),
+        s.elem,
+        s.load_n,
+        s.max_defl_mm,
+        s.safety,
+        s.buckling_safety
+    );
     let vfs: Vec<f64> = kv.list("vf")?.unwrap_or_else(|| vec![0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.22, 0.27, 0.33, 0.40]);
     // One optimisation per volume fraction, all at once.
     let jobs = kv.count("jobs", 10)?.clamp(1, 10);
     let mut tops: Vec<Topology> = Vec::new();
     for chunk in vfs.chunks(jobs) {
         let done: Vec<Topology> = std::thread::scope(|sc| {
-            let handles: Vec<_> = chunk.iter().map(|&vf| { let s = &s; sc.spawn(move || (vf, beam::topology(s, vf))) }).collect();
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|&vf| {
+                    let s = &s;
+                    sc.spawn(move || (vf, beam::topology(s, vf)))
+                })
+                .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
         tops.extend(done);
@@ -101,7 +144,13 @@ fn run() -> Result<(), String> {
         let mut evals: Vec<(f64, Result<beam::Design, String>)> = Vec::new();
         for ts in thick.chunks(jobs) {
             evals.extend(std::thread::scope(|sc| {
-                let hs: Vec<_> = ts.iter().map(|&t| { let (s, solid) = (&s, solid); sc.spawn(move || (t, beam::evaluate(s, solid, *top_ok, t))) }).collect();
+                let hs: Vec<_> = ts
+                    .iter()
+                    .map(|&t| {
+                        let (s, solid) = (&s, solid);
+                        sc.spawn(move || (t, beam::evaluate(s, solid, *top_ok, t)))
+                    })
+                    .collect();
                 hs.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
             }));
         }
@@ -109,8 +158,30 @@ fn run() -> Result<(), String> {
             // lint-allow(swallowed-error): a design that fails evaluation is skipped, the table lists the rest
             let Ok(d) = e else { continue };
             let ratio = d.ltb_pcr_n / s.load_n;
-            let why = if !d.connected { "tip not connected" } else if d.tip_defl_mm > s.max_defl_mm { "too soft" } else if d.vm_p99 * s.safety > s.yield_mpa { "overstressed" } else if d.member_margin < s.safety { "struts buckle" } else if ratio < s.buckling_safety { "tips sideways" } else { "OK" };
-            println!("  {vf:.2}  {t:5.1}  {:5.1}  {:8.2}  {:6.1} ({:5.1})     {:7.1}  {:8.1}  {:10.1}  {:6.1}  {why}", d.volfrac * 100.0, d.mass_kg, d.tip_defl_mm, d.tip_defl_no_weight_mm, d.vm_p99, d.member_width_mm, d.member_margin, ratio);
+            let why = if !d.connected {
+                "tip not connected"
+            } else if d.tip_defl_mm > s.max_defl_mm {
+                "too soft"
+            } else if d.vm_p99 * s.safety > s.yield_mpa {
+                "overstressed"
+            } else if d.member_margin < s.safety {
+                "struts buckle"
+            } else if ratio < s.buckling_safety {
+                "tips sideways"
+            } else {
+                "OK"
+            };
+            println!(
+                "  {vf:.2}  {t:5.1}  {:5.1}  {:8.2}  {:6.1} ({:5.1})     {:7.1}  {:8.1}  {:10.1}  {:6.1}  {why}",
+                d.volfrac * 100.0,
+                d.mass_kg,
+                d.tip_defl_mm,
+                d.tip_defl_no_weight_mm,
+                d.vm_p99,
+                d.member_width_mm,
+                d.member_margin,
+                ratio
+            );
             if why == "OK" && best.as_ref().is_none_or(|b| d.mass_kg < b.mass_kg) {
                 best = Some(d);
             }
@@ -123,7 +194,14 @@ fn run() -> Result<(), String> {
     let loops = beam::outline(&d, s.elem, tol);
     let cells_area = d.solid.iter().filter(|b| **b).count() as f64 * s.elem * s.elem;
     let poly_area: f64 = loops.iter().map(|l| beam::area(l)).sum();
-    println!("\nbest: thickness {} mm, {:.2} kg, {} loops, {} vertices, outline area {:+.2} % against the cells", d.thickness, d.mass_kg, loops.len(), loops.iter().map(Vec::len).sum::<usize>(), (poly_area / cells_area - 1.0) * 100.0);
+    println!(
+        "\nbest: thickness {} mm, {:.2} kg, {} loops, {} vertices, outline area {:+.2} % against the cells",
+        d.thickness,
+        d.mass_kg,
+        loops.len(),
+        loops.iter().map(Vec::len).sum::<usize>(),
+        (poly_area / cells_area - 1.0) * 100.0
+    );
     let json = serde_json::json!({
         "length": s.length, "depth": s.depth, "tip_depth": s.tip_depth, "min_member_mm": s.min_member_mm, "thickness": d.thickness, "elem": s.elem,
         "mass_kg": d.mass_kg, "volume_fraction": d.volfrac, "tip_deflection_mm": d.tip_defl_mm,
@@ -132,7 +210,9 @@ fn run() -> Result<(), String> {
         "loops": loops.iter().map(|l| l.iter().map(|(x, y)| [x, y]).collect::<Vec<_>>()).collect::<Vec<_>>(),
     });
     // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
-    std::fs::File::create(format!("{out}/design.json")).and_then(|mut f| f.write_all(json.to_string().as_bytes())).map_err(|e| format!("{out}/design.json: {e}"))?;
+    std::fs::File::create(format!("{out}/design.json"))
+        .and_then(|mut f| f.write_all(json.to_string().as_bytes()))
+        .map_err(|e| format!("{out}/design.json: {e}"))?;
     // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::write(format!("{out}/design.svg"), beam::svg(&loops, s.length, s.depth)).map_err(|e| format!("{out}/design.svg: {e}"))?;
     println!("wrote {out}/design.json and design.svg");

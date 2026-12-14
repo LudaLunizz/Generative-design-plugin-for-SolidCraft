@@ -244,13 +244,20 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
             }
         }
         let compliance: f64 = rel.iter().zip(&energy).map(|(r, e)| r * e).sum();
-        let dc_phys: Vec<f64> = phys.iter().zip(&energy).zip(&free).map(|((v, e), f)| -f * p.penal * (1.0 - EMIN) * v.powf(p.penal - 1.0) * e).collect();
+        let dc_phys: Vec<f64> =
+            phys.iter().zip(&energy).zip(&free).map(|((v, e), f)| -f * p.penal * (1.0 - EMIN) * v.powf(p.penal - 1.0) * e).collect();
         let dc = chain(&proj, &phys, &slope, &dc_phys);
         let dv: Vec<f64> = chain(&proj, &phys, &slope, &free).iter().map(|v| v.max(1e-12)).collect();
         // optimality criteria: bisection on the multiplier so the free volume meets the target
         let ratio: Vec<f64> = dc.iter().zip(&dv).map(|(g, v)| (-g).max(0.0) / v).collect();
         let (mut l1, mut l2) = (0.0, ratio.iter().fold(0.0f64, |m, r| m.max(*r)) * 1e4 + f64::MIN_POSITIVE);
-        let update = |lam: f64| -> Vec<f64> { x.iter().zip(&ratio).zip(&keep).map(|((xi, r), k)| if *k { 1.0 } else { (xi * (r / lam).sqrt()).clamp((xi - MOVE).max(0.0), (xi + MOVE).min(1.0)) }).collect() };
+        let update = |lam: f64| -> Vec<f64> {
+            x.iter()
+                .zip(&ratio)
+                .zip(&keep)
+                .map(|((xi, r), k)| if *k { 1.0 } else { (xi * (r / lam).sqrt()).clamp((xi - MOVE).max(0.0), (xi + MOVE).min(1.0)) })
+                .collect()
+        };
         let mut next = update(l2);
         for _ in 0..200 {
             if (l2 - l1) <= 1e-9 * (l1 + l2) {
@@ -293,7 +300,8 @@ pub fn solid_cells(p: &Problem, out: &Outcome) -> (Vec<bool>, usize) {
     let fixed = touching(grid, &stress3d::nodes_in(&p.fixed, grid));
     // only what joins the held face through shared faces
     let mut solid = vec![false; dense.len()];
-    let mut stack: Vec<usize> = (0..dense.len()).filter(|c| dense.get(*c).copied().unwrap_or(false) && fixed.get(*c).copied().unwrap_or(false)).collect();
+    let mut stack: Vec<usize> =
+        (0..dense.len()).filter(|c| dense.get(*c).copied().unwrap_or(false) && fixed.get(*c).copied().unwrap_or(false)).collect();
     while let Some(c) = stack.pop() {
         match solid.get_mut(c) {
             Some(r) if !*r => *r = true,
@@ -403,7 +411,9 @@ fn block_fill(block: &[usize; 8], solid: &[bool], ok: impl Fn(usize, &[bool]) ->
     if groups < 2 {
         return None;
     }
-    let near = |b: usize| -> Vec<usize> { [1usize, 2, 4].map(|bit| b ^ bit).into_iter().filter_map(|n| group.get(n).copied().filter(|g| *g != usize::MAX)).collect() };
+    let near = |b: usize| -> Vec<usize> {
+        [1usize, 2, 4].map(|bit| b ^ bit).into_iter().filter_map(|n| group.get(n).copied().filter(|g| *g != usize::MAX)).collect()
+    };
     let empty: Vec<usize> = (0..8).filter(|b| !is(*b)).collect();
     let joins_two = |b: &&usize| {
         let g = near(**b);
@@ -430,9 +440,12 @@ pub type Commands = Vec<(&'static str, Value)>;
 pub fn build_commands(grid: &Grid, solid: &[bool], density: &[f64], name: &str) -> Result<(Commands, f64), String> {
     use crate::outline::{Mask, Piece, Point, Shape, smooth_outlines};
     let [nx, ny, nz] = grid.n;
-    let layer = |k: usize| -> Vec<bool> { (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).map(|(i, j)| solid.get(grid.cell_index(i, j, k)).copied().unwrap_or(false)).collect() };
+    let layer = |k: usize| -> Vec<bool> {
+        (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).map(|(i, j)| solid.get(grid.cell_index(i, j, k)).copied().unwrap_or(false)).collect()
+    };
     let r = |v: f64| (v * 1e4).round() / 1e4;
-    let xy = |pts: &[Point]| -> Vec<Value> { pts.iter().map(|&(x, y)| json!([r(grid.origin[0] + x * grid.h), r(grid.origin[1] + y * grid.h)])).collect() };
+    let xy =
+        |pts: &[Point]| -> Vec<Value> { pts.iter().map(|&(x, y)| json!([r(grid.origin[0] + x * grid.h), r(grid.origin[1] + y * grid.h)])).collect() };
     let mut commands = Vec::new();
     let mut volume = 0.0;
     let mut k = 0;
@@ -507,7 +520,11 @@ pub fn more_loads(text: &str) -> Result<Vec<(P3, P3)>, String> {
     items
         .iter()
         .map(|item| {
-            let v: Vec<f64> = item.split(':').map(|x| x.trim().parse::<f64>().ok().filter(|v| v.is_finite())).collect::<Option<_>>().ok_or(format!("{item:?}: expected X:Y:Z:FX:FY:FZ (mm, N)"))?;
+            let v: Vec<f64> = item
+                .split(':')
+                .map(|x| x.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+                .collect::<Option<_>>()
+                .ok_or(format!("{item:?}: expected X:Y:Z:FX:FY:FZ (mm, N)"))?;
             match v.as_slice() {
                 [x, y, z, fx, fy, fz] => Ok(([*x, *y, *z], [*fx, *fy, *fz])),
                 _ => Err(format!("{item:?}: expected six numbers X:Y:Z:FX:FY:FZ (mm, N)")),
@@ -517,7 +534,8 @@ pub fn more_loads(text: &str) -> Result<Vec<(P3, P3)>, String> {
 }
 
 /// The box faces a block can be held on: (name, axis, at the max end).
-pub const SIDES: [(&str, usize, bool); 6] = [("left", 0, false), ("right", 0, true), ("front", 1, false), ("back", 1, true), ("bottom", 2, false), ("top", 2, true)];
+pub const SIDES: [(&str, usize, bool); 6] =
+    [("left", 0, false), ("right", 0, true), ("front", 1, false), ("back", 1, true), ("bottom", 2, false), ("top", 2, true)];
 
 /// What the plugin entry and the command-line tool ask for, in mm, N and MPa.
 pub struct Spec {
@@ -543,10 +561,19 @@ impl Spec {
         if self.size.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
             return Err("every side of the box must be a positive size".into());
         }
-        let (_, axis, max) = SIDES.iter().find(|s| s.0 == self.fixed_side).ok_or(format!("fixed side {:?}: use left, right, front, back, bottom or top", self.fixed_side))?;
+        let (_, axis, max) = SIDES
+            .iter()
+            .find(|s| s.0 == self.fixed_side)
+            .ok_or(format!("fixed side {:?}: use left, right, front, back, bottom or top", self.fixed_side))?;
         let build = match self.build_plate.as_str() {
             "none" => None,
-            plate => Some(SIDES.iter().find(|s| s.0 == plate).map(|s| (s.1, s.2)).ok_or(format!("build plate {plate:?}: use none, left, right, front, back, bottom or top"))?),
+            plate => Some(
+                SIDES
+                    .iter()
+                    .find(|s| s.0 == plate)
+                    .map(|s| (s.1, s.2))
+                    .ok_or(format!("build plate {plate:?}: use none, left, right, front, back, bottom or top"))?,
+            ),
         };
         let longest = self.size.iter().fold(0.0f64, |m, s| m.max(*s));
         // at least 4 cells from the held face to the opposite one (so a load there is clear of the support), 2 across the others
@@ -673,7 +700,11 @@ mod tests {
         let checks = check_solid(&p, &solid).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(checks.len(), 2);
         assert_eq!(more_loads(" 60:0:60:0:100:0 ; 1:2:3:4:5:6").map(|v| v.len()), Ok(2));
-        assert!(more_loads("1:2:3").is_err() && more_loads("a:2:3:4:5:6").is_err() && more_loads("1:1:1:1:1:1;1:1:1:1:1:1;1:1:1:1:1:1;1:1:1:1:1:1").is_err());
+        assert!(
+            more_loads("1:2:3").is_err()
+                && more_loads("a:2:3:4:5:6").is_err()
+                && more_loads("1:1:1:1:1:1;1:1:1:1:1:1;1:1:1:1:1:1;1:1:1:1:1:1").is_err()
+        );
         assert_eq!(more_loads("  "), Ok(vec![]));
     }
 

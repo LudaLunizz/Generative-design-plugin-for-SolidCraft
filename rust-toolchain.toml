@@ -1,0 +1,8 @@
+# The same Rust as SolidCraft (its rust-toolchain.toml): newer clippy lints must not break CI
+# unannounced. Change it when SolidCraft does. Cargo.toml's rust-version stays the oldest release
+# the code builds on.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

@@ -147,7 +147,10 @@ impl Overhang {
         let (a, b) = self.across();
         let (na, nb) = (self.len(a), self.len(b));
         let (ia, ib) = (c / nb, c % nb);
-        [Some(c), (ia > 0).then(|| c - nb), (ia + 1 < na).then_some(c + nb), (ib > 0).then(|| c - 1), (ib + 1 < nb).then_some(c + 1)].into_iter().flatten().map(move |k| self.at(l - 1, k))
+        [Some(c), (ia > 0).then(|| c - nb), (ia + 1 < na).then_some(c + nb), (ib > 0).then(|| c - 1), (ib + 1 < nb).then_some(c + 1)]
+            .into_iter()
+            .flatten()
+            .map(move |k| self.at(l - 1, k))
     }
 
     /// The smooth maximum of the printed densities under a cell.
@@ -406,7 +409,10 @@ mod tests {
         assert!(t[idx(1, 0, 1)] > 0.95, "{}", t[idx(1, 0, 1)]);
         assert!(t[idx(1, 1, 1)] < 0.05, "{}", t[idx(1, 1, 1)]);
         // a plate built the same way still uses its three cells
-        assert_eq!(Overhang::new_3d([3, 2, 1], 1, false, free(6)).forward(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])[3], Overhang::new(3, 2, Build::Up, free(6)).forward(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])[3]);
+        assert_eq!(
+            Overhang::new_3d([3, 2, 1], 1, false, free(6)).forward(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])[3],
+            Overhang::new(3, 2, Build::Up, free(6)).forward(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])[3]
+        );
     }
 
     #[test]
@@ -432,6 +438,10 @@ mod tests {
         solid[4 * ny + 3] = true; // two cells away: floating
         let am = Overhang::new(nx, ny, Build::Up, free(nx * ny));
         assert_eq!(am.unsupported(&solid), 1);
-        assert_eq!(Overhang::new(nx, ny, Build::Down, free(nx * ny)).unsupported(&solid), 2, "from the other side the same shape has more unsupported cells");
+        assert_eq!(
+            Overhang::new(nx, ny, Build::Down, free(nx * ny)).unsupported(&solid),
+            2,
+            "from the other side the same shape has more unsupported cells"
+        );
     }
 }

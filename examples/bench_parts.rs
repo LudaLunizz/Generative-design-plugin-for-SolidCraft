@@ -32,7 +32,11 @@ fn main() {
     }
     let plain_us = t.elapsed().as_secs_f64() * 1e6 / reps as f64;
     let mut y3 = y2.clone();
-    for (v, f) in y3.iter_mut().zip(&fixed) { if *f { *v = 0.0; } }
+    for (v, f) in y3.iter_mut().zip(&fixed) {
+        if *f {
+            *v = 0.0;
+        }
+    }
     let diff = y3.iter().zip(&y).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
     println!("plain indexing: {plain_us:.0} us ({:.1} ns per cell), max diff {diff:e}", plain_us * 1e3 / (nx * ny) as f64);
     let t = Instant::now();
@@ -54,7 +58,12 @@ fn main() {
     let _d = (fine.diagonal(), c1.diagonal(), c2.diagonal());
     let diag_us = t.elapsed().as_secs_f64() * 1e6;
     println!("setup pieces: coarsen x2 {coarsen_us:.0} us, banded factor ({} dofs) {factor_us:.0} us, diagonals {diag_us:.0} us", c2.ndof());
-    println!("{nx}x{ny}: apply {apply_us:.0} us ({:.1} ns per cell), V-cycle {vcycle_us:.0} us (= {:.1} applies), setup {setup_us:.0} us, levels {}", apply_us * 1e3 / (nx * ny) as f64, vcycle_us / apply_us, h.depth());
+    println!(
+        "{nx}x{ny}: apply {apply_us:.0} us ({:.1} ns per cell), V-cycle {vcycle_us:.0} us (= {:.1} applies), setup {setup_us:.0} us, levels {}",
+        apply_us * 1e3 / (nx * ny) as f64,
+        vcycle_us / apply_us,
+        h.depth()
+    );
 }
 
 #[allow(dead_code)]

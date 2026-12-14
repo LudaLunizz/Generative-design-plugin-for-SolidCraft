@@ -228,17 +228,17 @@ impl Level {
                 let coarse = cell_dofs(cy, ex, ey);
                 let coarse_pinned = |ci: usize| coarse.get(ci).is_none_or(|d| fixed.get(*d).copied().unwrap_or(true));
                 // Does any support touch this coarse cell's 3 x 3 patch of fine nodes?
-                let touches = (0..3).any(|p| (0..3).any(|q| {
-                    let node = (2 * ex + p) * (self.ny + 1) + 2 * ey + q;
-                    is_fixed(2 * node) || is_fixed(2 * node + 1)
-                })) || (0..8).any(coarse_pinned);
+                let touches = (0..3).any(|p| {
+                    (0..3).any(|q| {
+                        let node = (2 * ex + p) * (self.ny + 1) + 2 * ey + q;
+                        is_fixed(2 * node) || is_fixed(2 * node + 1)
+                    })
+                }) || (0..8).any(coarse_pinned);
                 let mut kc = [[0.0f64; 8]; 8];
                 // A fine level of one shared matrix times a modulus per cell: the four products
                 // P^T Ke P are the same for every cell, so a coarse cell away from the supports
                 // is just their modulus-weighted sum.
-                if !touches
-                    && let (Some(g), Cells::Scaled { modulus, .. }) = (&shared, &self.cells)
-                {
+                if !touches && let (Some(g), Cells::Scaled { modulus, .. }) = (&shared, &self.cells) {
                     for (which, gm) in g.iter().enumerate() {
                         let (fx, fy) = (2 * ex + which / 2, 2 * ey + which % 2);
                         let m = modulus.get(fx * self.ny + fy).copied().unwrap_or(0.0);
@@ -487,7 +487,6 @@ pub struct Banded {
     l: Vec<f64>,
 }
 
-
 impl Banded {
     pub fn factor(level: &Level) -> Banded {
         let n = level.ndof();
@@ -502,7 +501,9 @@ impl Banded {
                 for (row, i) in k.iter().zip(dofs) {
                     for (v, j) in row.iter().zip(dofs) {
                         let fixed = level.fixed.get(i).copied().unwrap_or(true) || level.fixed.get(j).copied().unwrap_or(true);
-                        if j <= i && !fixed && i - j <= b
+                        if j <= i
+                            && !fixed
+                            && i - j <= b
                             && let Some(slot) = a.get_mut(i * w + (j + b - i))
                         {
                             *slot += v;
@@ -679,7 +680,9 @@ impl Hierarchy {
             })
             .collect();
         let coarsest = match levels.last() {
-            Some(l) if l.ndof() * (2 * (l.ny + 1) + 3).pow(2) <= settings.coarse_budget.saturating_mul(16) => Coarsest::Direct(Box::new(Banded::factor(l))),
+            Some(l) if l.ndof() * (2 * (l.ny + 1) + 3).pow(2) <= settings.coarse_budget.saturating_mul(16) => {
+                Coarsest::Direct(Box::new(Banded::factor(l)))
+            }
             _ => Coarsest::Sweeps(30),
         };
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]

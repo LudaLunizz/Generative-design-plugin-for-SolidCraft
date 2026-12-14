@@ -57,7 +57,13 @@ pub fn smooth_surface(grid: &Grid, solid: &[bool], density: &[f64], held: (usize
         let ijk = [p / (py * pz), (p / pz) % py, p % pz];
         let last = [px - 1, py - 1, pz - 1];
         match (ijk.get(axis), last.get(axis)) {
-            (Some(&v), Some(&l)) => if at_max { v == l } else { v == 0 },
+            (Some(&v), Some(&l)) => {
+                if at_max {
+                    v == l
+                } else {
+                    v == 0
+                }
+            }
             _ => false,
         }
     };
@@ -91,9 +97,18 @@ pub fn smooth_surface(grid: &Grid, solid: &[bool], density: &[f64], held: (usize
                     let p: [usize; 4] = tet.map(|t| corner.get(t).copied().unwrap_or(0));
                     let (inside, outside): (Vec<usize>, Vec<usize>) = p.iter().partition(|&&q| value(q) > 0.5);
                     let tris: Vec<[usize; 3]> = match (inside.as_slice(), outside.as_slice()) {
-                        ([i], [o1, o2, o3]) | ([o1, o2, o3], [i]) => vec![[vertex(*i, *o1, &mut vertices, &mut pinned), vertex(*i, *o2, &mut vertices, &mut pinned), vertex(*i, *o3, &mut vertices, &mut pinned)]],
+                        ([i], [o1, o2, o3]) | ([o1, o2, o3], [i]) => vec![[
+                            vertex(*i, *o1, &mut vertices, &mut pinned),
+                            vertex(*i, *o2, &mut vertices, &mut pinned),
+                            vertex(*i, *o3, &mut vertices, &mut pinned),
+                        ]],
                         ([i1, i2], [o1, o2]) => {
-                            let (a1, a2, b1, b2) = (vertex(*i1, *o1, &mut vertices, &mut pinned), vertex(*i1, *o2, &mut vertices, &mut pinned), vertex(*i2, *o2, &mut vertices, &mut pinned), vertex(*i2, *o1, &mut vertices, &mut pinned));
+                            let (a1, a2, b1, b2) = (
+                                vertex(*i1, *o1, &mut vertices, &mut pinned),
+                                vertex(*i1, *o2, &mut vertices, &mut pinned),
+                                vertex(*i2, *o2, &mut vertices, &mut pinned),
+                                vertex(*i2, *o1, &mut vertices, &mut pinned),
+                            );
                             vec![[a1, a2, b1], [a1, b1, b2]]
                         }
                         _ => Vec::new(),
@@ -215,7 +230,9 @@ mod tests {
     #[test]
     fn a_block_of_cells_gives_a_closed_surface_with_a_flat_held_face() {
         let grid = Grid { origin: [0.0; 3], h: 1.0, n: [6, 4, 4] };
-        let solid: Vec<bool> = (0..grid.cells()).map(|c| grid.cell_ijk(c)[1] >= 1 && grid.cell_ijk(c)[1] <= 2 && grid.cell_ijk(c)[2] >= 1 && grid.cell_ijk(c)[2] <= 2).collect();
+        let solid: Vec<bool> = (0..grid.cells())
+            .map(|c| grid.cell_ijk(c)[1] >= 1 && grid.cell_ijk(c)[1] <= 2 && grid.cell_ijk(c)[2] >= 1 && grid.cell_ijk(c)[2] <= 2)
+            .collect();
         let density: Vec<f64> = solid.iter().map(|s| if *s { 1.0 } else { 0.0 }).collect();
         let mesh = smooth_surface(&grid, &solid, &density, (0, false), 8);
         assert!(mesh.is_closed(), "every edge in two triangles, once each way");

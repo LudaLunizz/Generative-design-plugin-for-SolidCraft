@@ -55,7 +55,9 @@
 use generative_design_engine::cli::Args;
 use generative_design_engine::library::Library;
 use generative_design_engine::linalg::v3::{cross, dist, dot, sub};
-use generative_design_engine::stress3d::{Analysis, Case, Contact, Grid, Region, Setup, analyse, heat, png, printed_stress, projection, read_stl, voxelize};
+use generative_design_engine::stress3d::{
+    Analysis, Case, Contact, Grid, Region, Setup, analyse, heat, png, printed_stress, projection, read_stl, voxelize,
+};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -103,7 +105,6 @@ fn stl(grid: &Grid, solid: &[bool]) -> Vec<u8> {
     out
 }
 
-
 /// The same volume with a round form: the arms (the voxels that are not kept solid) are blurred and their
 /// surface cut where the whole shape gives back exactly the voxel volume; the kept wall plate and tip pad stay exact boxes (marching tetrahedra on a grid twice as fine). The wall
 /// face (x = 0) and the tip face stay flat: the design is continued one voxel past them, and that skin is
@@ -119,10 +120,13 @@ fn hole_dist(p: [f64; 3], holes: &[[f64; 2]], [hr, sr]: [f64; 2], xb: f64, lim: 
     if p[0] > xb + lim {
         return f64::INFINITY;
     }
-    holes.iter().map(|[y, z]| {
-        let rho = ((p[1] - y).powi(2) + (p[2] - z).powi(2)).sqrt();
-        (rho - hr).min((rho - sr + xb - p[0]) / std::f64::consts::SQRT_2)
-    }).fold(f64::INFINITY, f64::min)
+    holes
+        .iter()
+        .map(|[y, z]| {
+            let rho = ((p[1] - y).powi(2) + (p[2] - z).powi(2)).sqrt();
+            (rho - hr).min((rho - sr + xb - p[0]) / std::f64::consts::SQRT_2)
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// Volume of one countersunk hole through a plate xb thick.
@@ -162,7 +166,13 @@ fn smooth(grid: &Grid, solid: &[bool], keep: &[bool], passes: usize, holes: &[[f
             keep[c]
                 && (0..27).any(|q| {
                     let (a, b, e) = (i as i64 + q / 9 - 1, j as i64 + (q / 3) % 3 - 1, k as i64 + q % 3 - 1);
-                    a >= 0 && b >= 0 && e >= 0 && (a as usize) < nx && (b as usize) < ny && (e as usize) < nz && arm(grid.cell_index(a as usize, b as usize, e as usize))
+                    a >= 0
+                        && b >= 0
+                        && e >= 0
+                        && (a as usize) < nx
+                        && (b as usize) < ny
+                        && (e as usize) < nz
+                        && arm(grid.cell_index(a as usize, b as usize, e as usize))
                 })
         })
         .collect();
@@ -228,29 +238,35 @@ fn smooth(grid: &Grid, solid: &[bool], keep: &[bool], passes: usize, holes: &[[f
             }
             // the layers on the wall and tip faces count half: a node there owns half a cell
             let r = a * fd[1] * fd[2]..(a + 1) * fd[1] * fd[2];
-            let layer = fa[r.clone()].iter().zip(&fp[r.clone()]).zip(&hd[r]).filter(|((av, pv), d)| (**av >= thr || **pv >= 0.5) && **d >= 0.0).count();
+            let layer =
+                fa[r.clone()].iter().zip(&fp[r.clone()]).zip(&hd[r]).filter(|((av, pv), d)| (**av >= thr || **pv >= 0.5) && **d >= 0.0).count();
             n += if x < 0.5 * hf || x > reach - 0.5 * hf { layer } else { 2 * layer };
         }
         0.5 * n as f64 * hf.powi(3)
     };
     // Counting nodes only estimates the volume of the cut surface, so the target is corrected by the real volume a few times.
     let build = |want: f64| {
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..40 {
-        let mid = 0.5 * (lo + hi);
-        if inside_nodes(mid) > want { lo = mid } else { hi = mid }
-    }
-    let thr = 0.5 * (lo + hi);
-    // The plate field is bent so that its 0.5 face lands exactly on the level.
-    // The holes: linear in their distance with the level on the hole wall, so the cut lands on the true circle.
-    let field: Vec<f64> = fa.iter().zip(&fp).zip(&hd).map(|((av, pv), d)| av.max(if *pv >= 0.5 { thr + (pv - 0.5) * 2.0 * (1.0 - thr) } else { pv * 2.0 * thr }).min(thr + d / hf)).collect();
-    let mut tris = march(&field, fd, &pos, thr);
-    for p in tris.iter_mut().flatten() {
-        p[0] = p[0].clamp(0.0, reach);
-    }
-    finish(&mut tris, holes, r, xb);
-    let vol = volume(&tris);
-    (tris, thr, vol)
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if inside_nodes(mid) > want { lo = mid } else { hi = mid }
+        }
+        let thr = 0.5 * (lo + hi);
+        // The plate field is bent so that its 0.5 face lands exactly on the level.
+        // The holes: linear in their distance with the level on the hole wall, so the cut lands on the true circle.
+        let field: Vec<f64> = fa
+            .iter()
+            .zip(&fp)
+            .zip(&hd)
+            .map(|((av, pv), d)| av.max(if *pv >= 0.5 { thr + (pv - 0.5) * 2.0 * (1.0 - thr) } else { pv * 2.0 * thr }).min(thr + d / hf))
+            .collect();
+        let mut tris = march(&field, fd, &pos, thr);
+        for p in tris.iter_mut().flatten() {
+            p[0] = p[0].clamp(0.0, reach);
+        }
+        finish(&mut tris, holes, r, xb);
+        let vol = volume(&tris);
+        (tris, thr, vol)
     };
     let (mut target, mut res) = (want, build(want));
     for _ in 0..3 {
@@ -298,14 +314,18 @@ fn march(field: &[f64], fd: [usize; 3], pos: &dyn Fn(usize, usize, usize) -> [f6
                         }
                         c3
                     };
-                    let dir = { let (ci, co) = (centroid(&ins), centroid(&out)); [0, 1, 2].map(|x| co[x] - ci[x]) };
+                    let dir = {
+                        let (ci, co) = (centroid(&ins), centroid(&out));
+                        [0, 1, 2].map(|x| co[x] - ci[x])
+                    };
                     let polys: Vec<[[f64; 3]; 3]> = match k {
                         1 | 3 => {
                             let (one, rest) = if k == 1 { (ins[0], &out) } else { (out[0], &ins) };
                             vec![[edge(v[one], v[rest[0]]), edge(v[one], v[rest[1]]), edge(v[one], v[rest[2]])]]
                         }
                         _ => {
-                            let (e0, e1, e2, e3) = (edge(v[ins[0]], v[out[0]]), edge(v[ins[0]], v[out[1]]), edge(v[ins[1]], v[out[1]]), edge(v[ins[1]], v[out[0]]));
+                            let (e0, e1, e2, e3) =
+                                (edge(v[ins[0]], v[out[0]]), edge(v[ins[0]], v[out[1]]), edge(v[ins[1]], v[out[1]]), edge(v[ins[1]], v[out[0]]));
                             vec![[e0, e1, e2], [e0, e2, e3]]
                         }
                     };
@@ -345,7 +365,13 @@ fn finish(tris: &mut Vec<[[f64; 3]; 3]>, holes: &[[f64; 2]], r: [f64; 2], xb: f6
 }
 
 fn volume(tris: &[[[f64; 3]; 3]]) -> f64 {
-    tris.iter().map(|t| (t[0][0] * (t[1][1] * t[2][2] - t[1][2] * t[2][1]) - t[0][1] * (t[1][0] * t[2][2] - t[1][2] * t[2][0]) + t[0][2] * (t[1][0] * t[2][1] - t[1][1] * t[2][0])) / 6.0).sum::<f64>()
+    tris.iter()
+        .map(|t| {
+            (t[0][0] * (t[1][1] * t[2][2] - t[1][2] * t[2][1]) - t[0][1] * (t[1][0] * t[2][2] - t[1][2] * t[2][0])
+                + t[0][2] * (t[1][0] * t[2][1] - t[1][1] * t[2][0]))
+                / 6.0
+        })
+        .sum::<f64>()
 }
 
 // ---- Round bars: every pillar of the voxel design becomes a round bar of the same volume ----
@@ -373,7 +399,10 @@ fn step(grid: &Grid, c: usize, d: [i64; 3]) -> Option<usize> {
 fn simple(nb: &[bool; 27]) -> bool {
     let d = |q: usize| [q / 9, (q / 3) % 3, q % 3].map(|v| v as i64 - 1);
     let far = |q: usize| d(q).iter().map(|v| v.abs()).sum::<i64>();
-    let gap = |q: usize, r: usize| { let (a, b) = (d(q), d(r)); [0, 1, 2].map(|i| (a[i] - b[i]).abs()) };
+    let gap = |q: usize, r: usize| {
+        let (a, b) = (d(q), d(r));
+        [0, 1, 2].map(|i| (a[i] - b[i]).abs())
+    };
     // pieces of `member` (cells joined by `touch`) that hold at least one cell where `counts`
     let pieces = |member: &dyn Fn(usize) -> bool, touch: &dyn Fn(usize, usize) -> bool, counts: &dyn Fn(usize) -> bool| {
         let (mut seen, mut n) = ([false; 27], 0);
@@ -424,7 +453,6 @@ fn skeleton(grid: &Grid, solid: &[bool], keep: &[bool]) -> Vec<bool> {
         }
     }
 }
-
 
 /// Distance from p to the segment a-b.
 fn seg_dist(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -553,10 +581,12 @@ impl Bar {
     }
     /// Volume of the cone pieces (overlaps at the bends counted twice, a little).
     fn volume(&self) -> f64 {
-        (0..self.pts.len().saturating_sub(1)).map(|i| {
-            let l = dot(sub(self.pts[i + 1], self.pts[i]), sub(self.pts[i + 1], self.pts[i])).sqrt();
-            std::f64::consts::PI * l * (self.r[i] * self.r[i] + self.r[i] * self.r[i + 1] + self.r[i + 1] * self.r[i + 1]) / 3.0
-        }).sum()
+        (0..self.pts.len().saturating_sub(1))
+            .map(|i| {
+                let l = dot(sub(self.pts[i + 1], self.pts[i]), sub(self.pts[i + 1], self.pts[i])).sqrt();
+                std::f64::consts::PI * l * (self.r[i] * self.r[i] + self.r[i] * self.r[i + 1] + self.r[i + 1] * self.r[i + 1]) / 3.0
+            })
+            .sum()
     }
 }
 
@@ -599,10 +629,12 @@ fn tidy(list: Vec<Bar>, knot: f64, x_lo: f64, x_hi: f64) -> (Vec<Bar>, [usize; 3
         }
     }
     let merged = spots.values().filter(|v| v.len() > 1).count();
-    let pos = |g: usize| spots.get(&g).map_or([0.0; 3], |v| {
-        let n = v.len() as f64;
-        [0, 1, 2].map(|k| v.iter().map(|p| p[k]).sum::<f64>() / n)
-    });
+    let pos = |g: usize| {
+        spots.get(&g).map_or([0.0; 3], |v| {
+            let n = v.len() as f64;
+            [0, 1, 2].map(|k| v.iter().map(|p| p[k]).sum::<f64>() / n)
+        })
+    };
     let mut out: Vec<(Bar, [usize; 2])> = Vec::new();
     let (mut dropped, mut joined) = (0, 0);
     for (k, mut b) in list.into_iter().enumerate() {
@@ -618,7 +650,8 @@ fn tidy(list: Vec<Bar>, knot: f64, x_lo: f64, x_hi: f64) -> (Vec<Bar>, [usize; 3
             s[i] = s[i - 1] + dist(b.pts[i], b.pts[i - 1]);
         }
         let l = s[n - 1].max(1e-9);
-        let (da, db) = (sub(if free[2 * k] { pos(ga) } else { b.pts[0] }, b.pts[0]), sub(if free[2 * k + 1] { pos(gb) } else { b.pts[n - 1] }, b.pts[n - 1]));
+        let (da, db) =
+            (sub(if free[2 * k] { pos(ga) } else { b.pts[0] }, b.pts[0]), sub(if free[2 * k + 1] { pos(gb) } else { b.pts[n - 1] }, b.pts[n - 1]));
         for (i, p) in b.pts.iter_mut().enumerate() {
             let (wa, wb) = (1.0 - s[i] / l, s[i] / l);
             *p = [p[0] + wa * da[0] + wb * db[0], p[1] + wa * da[1] + wb * db[1], p[2] + wa * da[2] + wb * db[2]];
@@ -635,10 +668,13 @@ fn tidy(list: Vec<Bar>, knot: f64, x_lo: f64, x_hi: f64) -> (Vec<Bar>, [usize; 3
         }
         out.push((b, key));
     }
-    let bars = out.into_iter().map(|(mut b, _)| {
-        b.r = vec![(b.vol / (std::f64::consts::PI * b.length().max(1e-9))).sqrt(); b.pts.len()];
-        b
-    }).collect();
+    let bars = out
+        .into_iter()
+        .map(|(mut b, _)| {
+            b.r = vec![(b.vol / (std::f64::consts::PI * b.length().max(1e-9))).sqrt(); b.pts.len()];
+            b
+        })
+        .collect();
     (bars, [merged, dropped, joined])
 }
 
@@ -647,11 +683,22 @@ fn tidy(list: Vec<Bar>, knot: f64, x_lo: f64, x_hi: f64) -> (Vec<Bar>, [usize; 3
 /// each bar as a circle (diameter bar<i>_d at its start, `scale` to its end) swept along a 3D spline through its
 /// centre line, and the countersunk screw holes. No fillets.
 #[allow(clippy::too_many_arguments)]
-fn sweep_script(bars: &[Bar], frame: &[([f64; 2], [f64; 2], f64)], plate: Option<([f64; 3], [f64; 3])>, pad: ([f64; 3], [f64; 3]), holes: &[[f64; 2]], r: [f64; 2], xb: f64, strip: f64) -> serde_json::Value {
+fn sweep_script(
+    bars: &[Bar],
+    frame: &[([f64; 2], [f64; 2], f64)],
+    plate: Option<([f64; 3], [f64; 3])>,
+    pad: ([f64; 3], [f64; 3]),
+    holes: &[[f64; 2]],
+    r: [f64; 2],
+    xb: f64,
+    strip: f64,
+) -> serde_json::Value {
     use serde_json::json;
     let round = |v: f64| (v * 1000.0).round() / 1000.0;
     let pt = |p: [f64; 3]| [round(p[0]), round(p[1]), round(p[2])];
-    let mut c = vec![json!({"command": "parameters.add", "params": {"name": "plate_t", "expression": format!("{} mm", round(xb)), "comment": "wall plate thickness"}})];
+    let mut c = vec![
+        json!({"command": "parameters.add", "params": {"name": "plate_t", "expression": format!("{} mm", round(xb)), "comment": "wall plate thickness"}}),
+    ];
     if strip > 0.0 {
         c.push(json!({"command": "parameters.add", "params": {"name": "strip", "expression": format!("{} mm", round(strip)), "comment": "frame strip width"}}));
     }
@@ -668,7 +715,11 @@ fn sweep_script(bars: &[Bar], frame: &[([f64; 2], [f64; 2], f64)], plate: Option
         c.push(json!({"command": cmd, "params": params}));
     };
     if let Some((lo, hi)) = plate {
-        join(&mut c, "solid.box", json!({"length": round(hi[0] - lo[0]), "width": round(hi[1] - lo[1]), "height": round(hi[2] - lo[2]), "corner": pt(lo), "name": "Wall plate"}));
+        join(
+            &mut c,
+            "solid.box",
+            json!({"length": round(hi[0] - lo[0]), "width": round(hi[1] - lo[1]), "height": round(hi[2] - lo[2]), "corner": pt(lo), "name": "Wall plate"}),
+        );
     }
     for (k, (a, b, rad)) in frame.iter().enumerate() {
         c.push(json!({"command": "sketch.create", "params": {"plane": "YZ", "name": format!("Frame {k}")}}));
@@ -680,17 +731,27 @@ fn sweep_script(bars: &[Bar], frame: &[([f64; 2], [f64; 2], f64)], plate: Option
         c.push(json!({"command": "sketch.finish", "params": {}}));
         join(&mut c, "solid.extrude", json!({"sketch": format!("Frame {k}"), "distance": "plate_t", "name": format!("Frame {k}")}));
     }
-    join(&mut c, "solid.box", json!({"length": round(pad.1[0] - pad.0[0]), "width": round(pad.1[1] - pad.0[1]), "height": round(pad.1[2] - pad.0[2]), "corner": pt(pad.0), "name": "Tip pad"}));
+    join(
+        &mut c,
+        "solid.box",
+        json!({"length": round(pad.1[0] - pad.0[0]), "width": round(pad.1[1] - pad.0[1]), "height": round(pad.1[2] - pad.0[2]), "corner": pt(pad.0), "name": "Tip pad"}),
+    );
     for (i, b) in bars.iter().enumerate() {
         let rmax = b.r.iter().copied().fold(0.0, f64::max);
         let fit: Vec<[f64; 3]> = spline_points(&b.pts, rmax).into_iter().map(pt).collect();
         let (a0, a1) = (b.pts[0], b.pts[1.min(b.pts.len() - 1)]);
         let t = sub(a1, a0);
-        let t = { let l = dot(t, t).sqrt().max(1e-12); [t[0] / l, t[1] / l, t[2] / l] };
+        let t = {
+            let l = dot(t, t).sqrt().max(1e-12);
+            [t[0] / l, t[1] / l, t[2] / l]
+        };
         // profile plane square to the bar's start: x across it, y = t x x
         let helper = if t[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
         let x = cross(helper, t);
-        let x = { let l = dot(x, x).sqrt(); [x[0] / l, x[1] / l, x[2] / l] };
+        let x = {
+            let l = dot(x, x).sqrt();
+            [x[0] / l, x[1] / l, x[2] / l]
+        };
         let y = cross(t, x);
         let path = format!("Bar {i} path");
         let prof = format!("Bar {i} profile");
@@ -758,26 +819,36 @@ fn buckling(bars: &[Bar], an: &Analysis, g: &Grid, sol: &[bool], e_mpa: f64, km:
             let st = case.stress[c];
             if st[0].is_finite() {
                 // t^T sigma t with sigma = (sx, sy, sz, txy, tyz, tzx)
-                let ax = st[0] * t[0] * t[0] + st[1] * t[1] * t[1] + st[2] * t[2] * t[2] + 2.0 * (st[3] * t[0] * t[1] + st[4] * t[1] * t[2] + st[5] * t[2] * t[0]);
+                let ax = st[0] * t[0] * t[0]
+                    + st[1] * t[1] * t[1]
+                    + st[2] * t[2] * t[2]
+                    + 2.0 * (st[3] * t[0] * t[1] + st[4] * t[1] * t[2] + st[5] * t[2] * t[0]);
                 sum[i][j].0 += ax;
                 sum[i][j].1 += 1;
             }
         }
     }
-    bars.iter().zip(&sum).map(|(b, per)| {
-        let (n, nb) = (b.r.len(), b.r.len() / 4);
-        let mid: Vec<f64> = b.r.iter().copied().skip(nb).take(n.saturating_sub(2 * nb).max(1)).collect();
-        let area = std::f64::consts::PI * (mid.iter().sum::<f64>() / mid.len().max(1) as f64).powi(2);
-        let d = 2.0 * b.rmin();
-        let i = std::f64::consts::PI * d.powi(4) / 64.0;
-        let kl = (k * b.length()).max(1e-9);
-        per.iter().zip(&an.cases).map(|((sx, cnt), case)| {
-            let force = if *cnt > 0 { sx / *cnt as f64 * area } else { 0.0 };
-            let e = if case.name == "constant" { e_mpa * km } else { e_mpa };
-            let p = std::f64::consts::PI.powi(2) * e * i / (kl * kl);
-            (force, p, if force < 0.0 { p / -force } else { f64::INFINITY })
-        }).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or((0.0, 0.0, f64::INFINITY))
-    }).collect()
+    bars.iter()
+        .zip(&sum)
+        .map(|(b, per)| {
+            let (n, nb) = (b.r.len(), b.r.len() / 4);
+            let mid: Vec<f64> = b.r.iter().copied().skip(nb).take(n.saturating_sub(2 * nb).max(1)).collect();
+            let area = std::f64::consts::PI * (mid.iter().sum::<f64>() / mid.len().max(1) as f64).powi(2);
+            let d = 2.0 * b.rmin();
+            let i = std::f64::consts::PI * d.powi(4) / 64.0;
+            let kl = (k * b.length()).max(1e-9);
+            per.iter()
+                .zip(&an.cases)
+                .map(|((sx, cnt), case)| {
+                    let force = if *cnt > 0 { sx / *cnt as f64 * area } else { 0.0 };
+                    let e = if case.name == "constant" { e_mpa * km } else { e_mpa };
+                    let p = std::f64::consts::PI.powi(2) * e * i / (kl * kl);
+                    (force, p, if force < 0.0 { p / -force } else { f64::INFINITY })
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+                .unwrap_or((0.0, 0.0, f64::INFINITY))
+        })
+        .collect()
 }
 
 /// New radii from the stress at every point: thicker where SF < sf, thinner (two_way) where SF > 1.3 sf, never
@@ -939,17 +1010,25 @@ fn bars(grid: &Grid, solid: &[bool], keep: &[bool]) -> (Vec<Bar>, f64) {
         }
     }
     let cell = grid.h.powi(3);
-    let out = edges.iter().enumerate().map(|(i, (a, b, chain))| {
-        let mut pts = Vec::new();
-        pts.extend(nodes[*a].1);
-        pts.push(nodes[*a].0);
-        pts.extend(chain.iter().map(|c| grid.cell_centre(*c)));
-        pts.push(nodes[*b].0);
-        pts.extend(nodes[*b].1);
-        let mut bar = Bar { pts: round_bends(&simplify(&pts, grid.h), 3), vol: cell * (count[i] + count[e + a] / degree[*a] + count[e + b] / degree[*b]), r: Vec::new() };
-        bar.r = vec![(bar.vol / (std::f64::consts::PI * bar.length().max(grid.h))).sqrt(); bar.pts.len()];
-        bar
-    }).collect();
+    let out = edges
+        .iter()
+        .enumerate()
+        .map(|(i, (a, b, chain))| {
+            let mut pts = Vec::new();
+            pts.extend(nodes[*a].1);
+            pts.push(nodes[*a].0);
+            pts.extend(chain.iter().map(|c| grid.cell_centre(*c)));
+            pts.push(nodes[*b].0);
+            pts.extend(nodes[*b].1);
+            let mut bar = Bar {
+                pts: round_bends(&simplify(&pts, grid.h), 3),
+                vol: cell * (count[i] + count[e + a] / degree[*a] + count[e + b] / degree[*b]),
+                r: Vec::new(),
+            };
+            bar.r = vec![(bar.vol / (std::f64::consts::PI * bar.length().max(grid.h))).sqrt(); bar.pts.len()];
+            bar
+        })
+        .collect();
     (out, lost * cell)
 }
 
@@ -968,7 +1047,9 @@ fn plate_frame(bars: &[Bar], holes: &[[f64; 2]], r: [f64; 2], xb: f64, strip: f6
         caps.push((*sc, *sc, r[1] + 4.0)); // round the countersink, room for the head
     }
     for b in bars {
-        for (end, re) in [(b.pts.first(), b.r.first()), (b.pts.last(), b.r.last())].into_iter().filter_map(|(e, r)| Some((e?, *r?))).filter(|(e, _)| e[0] < xb) {
+        for (end, re) in
+            [(b.pts.first(), b.r.first()), (b.pts.last(), b.r.last())].into_iter().filter_map(|(e, r)| Some((e?, *r?))).filter(|(e, _)| e[0] < xb)
+        {
             let root = [end[1], end[2]];
             caps.push((root, root, re + 3.0));
             let near = screws.iter().min_by(|a, c| (a[0] - root[0]).hypot(a[1] - root[1]).total_cmp(&(c[0] - root[0]).hypot(c[1] - root[1])));
@@ -994,18 +1075,37 @@ const MAX_BAR_NODES: usize = 250_000_000;
 #[allow(clippy::too_many_arguments)]
 /// `strip` > 0: the wall plate is a frame instead of the full box: pads round the screws and the bar roots,
 /// strips `strip` mm wide from every bar root to its nearest screw and from screw to screw, `xb` thick.
-fn bar_mesh(grid: &Grid, keep: &[bool], bars: &[Bar], blend: f64, res: f64, holes: &[[f64; 2]], r: [f64; 2], xb: f64, strip: f64) -> Result<Vec<[[f64; 3]; 3]>, String> {
+fn bar_mesh(
+    grid: &Grid,
+    keep: &[bool],
+    bars: &[Bar],
+    blend: f64,
+    res: f64,
+    holes: &[[f64; 2]],
+    r: [f64; 2],
+    xb: f64,
+    strip: f64,
+) -> Result<Vec<[[f64; 3]; 3]>, String> {
     let reach = grid.n[0] as f64 * grid.h;
-    let boxes: Vec<([f64; 3], [f64; 3])> = [false, true].iter().filter_map(|tip| {
-        let cells: Vec<usize> = (0..grid.cells()).filter(|c| keep[*c] && (grid.cell_centre(*c)[0] > 0.5 * reach) == *tip).collect();
-        let lo = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] - 0.5 * grid.h).fold(f64::INFINITY, f64::min));
-        let hi = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] + 0.5 * grid.h).fold(f64::NEG_INFINITY, f64::max));
-        (!cells.is_empty() && (*tip || strip <= 0.0)).then_some((lo, hi))
-    }).collect();
+    let boxes: Vec<([f64; 3], [f64; 3])> = [false, true]
+        .iter()
+        .filter_map(|tip| {
+            let cells: Vec<usize> = (0..grid.cells()).filter(|c| keep[*c] && (grid.cell_centre(*c)[0] > 0.5 * reach) == *tip).collect();
+            let lo = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] - 0.5 * grid.h).fold(f64::INFINITY, f64::min));
+            let hi = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] + 0.5 * grid.h).fold(f64::NEG_INFINITY, f64::max));
+            (!cells.is_empty() && (*tip || strip <= 0.0)).then_some((lo, hi))
+        })
+        .collect();
     let frame = plate_frame(bars, holes, r, xb, strip);
-    let reach_box: Vec<([f64; 3], [f64; 3])> = bars.iter().map(|b| {
-        ([0, 1, 2].map(|a| b.pts.iter().map(|q| q[a]).fold(f64::INFINITY, f64::min)), [0, 1, 2].map(|a| b.pts.iter().map(|q| q[a]).fold(f64::NEG_INFINITY, f64::max)))
-    }).collect();
+    let reach_box: Vec<([f64; 3], [f64; 3])> = bars
+        .iter()
+        .map(|b| {
+            (
+                [0, 1, 2].map(|a| b.pts.iter().map(|q| q[a]).fold(f64::INFINITY, f64::min)),
+                [0, 1, 2].map(|a| b.pts.iter().map(|q| q[a]).fold(f64::NEG_INFINITY, f64::max)),
+            )
+        })
+        .collect();
     let sdf = |p: [f64; 3]| {
         let mut d = f64::INFINITY;
         for (lo, hi) in &boxes {
@@ -1047,7 +1147,13 @@ fn bar_mesh(grid: &Grid, keep: &[bool], bars: &[Bar], blend: f64, res: f64, hole
                 // A node on (or almost on) the surface gives slivers and flat triangles, which viewers shade
                 // as black specks: move it off the surface by a tenth of a step (at most 0.1 res of shape change).
                 let v = -sdf(pos(a, b, c));
-                field[(a * fd[1] + b) * fd[2] + c] = if v.abs() >= 0.1 * res { v } else if v >= 0.0 { 0.1 * res } else { -0.1 * res };
+                field[(a * fd[1] + b) * fd[2] + c] = if v.abs() >= 0.1 * res {
+                    v
+                } else if v >= 0.0 {
+                    0.1 * res
+                } else {
+                    -0.1 * res
+                };
             }
         }
     }
@@ -1062,7 +1168,17 @@ fn bar_mesh(grid: &Grid, keep: &[bool], bars: &[Bar], blend: f64, res: f64, hole
 fn index(tris: &[[[f64; 3]; 3]]) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
     let mut at: HashMap<[u64; 3], u32> = HashMap::new();
     let mut pos = Vec::new();
-    let tri = tris.iter().map(|t| t.map(|p| *at.entry(p.map(f64::to_bits)).or_insert_with(|| { pos.push(p); pos.len() as u32 - 1 }))).collect();
+    let tri = tris
+        .iter()
+        .map(|t| {
+            t.map(|p| {
+                *at.entry(p.map(f64::to_bits)).or_insert_with(|| {
+                    pos.push(p);
+                    pos.len() as u32 - 1
+                })
+            })
+        })
+        .collect();
     (pos, tri)
 }
 
@@ -1133,7 +1249,9 @@ fn text(img: &mut [u8], w: usize, x: usize, y: usize, s: &str, k: usize) {
                 if bits >> (2 - col) & 1 == 1 {
                     for (dx, dy) in (0..k).flat_map(|dx| (0..k).map(move |dy| (dx, dy))) {
                         let (px, py) = (x + n * 4 * k + col * k + dx, y + row * k + dy);
-                        if px < w && let Some(p) = img.get_mut(3 * (py * w + px)..3 * (py * w + px) + 3) {
+                        if px < w
+                            && let Some(p) = img.get_mut(3 * (py * w + px)..3 * (py * w + px) + 3)
+                        {
                             p.copy_from_slice(&[255; 3]);
                         }
                     }
@@ -1146,7 +1264,10 @@ fn text(img: &mut [u8], w: usize, x: usize, y: usize, s: &str, k: usize) {
 /// A picture of the coloured mesh looking along `look` (orthographic, lit from the eye, z-buffered), with the
 /// colour scale (blue = 0, red = `max` MPa) along the bottom, labelled in MPa.
 fn render(pos: &[[f64; 3]], tri: &[[u32; 3]], rgb: &[[u8; 3]], look: [f64; 3], w: usize, h: usize, max: f64) -> Vec<u8> {
-    let unit = |v: [f64; 3]| { let l = dot(v, v).sqrt(); v.map(|x| x / l) };
+    let unit = |v: [f64; 3]| {
+        let l = dot(v, v).sqrt();
+        v.map(|x| x / l)
+    };
     let f = unit(look);
     let right = unit(cross(f, if f[2].abs() > 0.99 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] }));
     let up = cross(right, f);
@@ -1232,7 +1353,12 @@ fn disp_at(g: &Grid, u: &[f64], on: &[bool], p: [f64; 3]) -> [f64; 3] {
         let d = [q / 4, (q / 2) % 2, q % 2];
         let n = g.node_index(c[0] + d[0], c[1] + d[1], c[2] + d[2]);
         if on[n] {
-            let w: f64 = (0..3).map(|a| { let t = f[a] - c[a] as f64; if d[a] == 1 { t } else { 1.0 - t } }).product();
+            let w: f64 = (0..3)
+                .map(|a| {
+                    let t = f[a] - c[a] as f64;
+                    if d[a] == 1 { t } else { 1.0 - t }
+                })
+                .product();
             for a in 0..3 {
                 acc[a] += w * u[3 * n + a];
             }
@@ -1258,17 +1384,30 @@ fn stress_pictures(out: &str, pos: &[[f64; 3]], tri: &[[u32; 3]], g: &Grid, an: 
     let hi = [0, 1, 2].map(|a| pos.iter().map(|p| p[a]).fold(f64::NEG_INFINITY, f64::max));
     let size = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
     let most = an.cases.iter().map(|c| c.max_disp).fold(0.0, f64::max);
-    let k = if deform > 0.0 { deform } else if most > 0.0 { round_down_125(0.08 * size / most) } else { 1.0 };
+    let k = if deform > 0.0 {
+        deform
+    } else if most > 0.0 {
+        round_down_125(0.08 * size / most)
+    } else {
+        1.0
+    };
     let on = an.cases.first().map(|c| material_nodes(g, &c.vm)).unwrap_or_default();
     let mut legend = String::new();
     for c in &an.cases {
         let rgb: Vec<[u8; 3]> = pos.iter().map(|p| heat(stress_at(g, &c.vm, *p) / max)).collect();
         // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::write(format!("{out}/{}-stress.ply", c.name), ply(pos, tri, &rgb)).map_err(|e| e.to_string())?;
-        let moved: Vec<[f64; 3]> = pos.iter().map(|p| { let d = disp_at(g, &c.u, &on, *p); [0, 1, 2].map(|a| p[a] + k * d[a]) }).collect();
+        let moved: Vec<[f64; 3]> = pos
+            .iter()
+            .map(|p| {
+                let d = disp_at(g, &c.u, &on, *p);
+                [0, 1, 2].map(|a| p[a] + k * d[a])
+            })
+            .collect();
         for (view, look) in views {
             // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
-            std::fs::write(format!("{out}/{}-stress-{view}.png", c.name), png(1200, 900, &render(pos, tri, &rgb, look, 1200, 900, max))).map_err(|e| e.to_string())?;
+            std::fs::write(format!("{out}/{}-stress-{view}.png", c.name), png(1200, 900, &render(pos, tri, &rgb, look, 1200, 900, max)))
+                .map_err(|e| e.to_string())?;
             // unloaded shape pushed straight back along the line of sight: same place on the picture, always behind
             let l = dot(look, look).sqrt();
             let back = 10.0 * size;
@@ -1277,9 +1416,13 @@ fn stress_pictures(out: &str, pos: &[[f64; 3]], tri: &[[u32; 3]], g: &Grid, an: 
             let tris: Vec<[u32; 3]> = tri.iter().copied().chain(tri.iter().map(|t| t.map(|i| i + n))).collect();
             let cols: Vec<[u8; 3]> = rgb.iter().copied().chain(std::iter::repeat_n([90, 90, 90], pos.len())).collect();
             // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
-            std::fs::write(format!("{out}/{}-deformed-{view}.png", c.name), png(1200, 900, &render(&both, &tris, &cols, look, 1200, 900, max))).map_err(|e| e.to_string())?;
+            std::fs::write(format!("{out}/{}-deformed-{view}.png", c.name), png(1200, 900, &render(&both, &tris, &cols, look, 1200, 900, max)))
+                .map_err(|e| e.to_string())?;
         }
-        legend += &format!("{}: blue 0 MPa -> green -> yellow -> red {max:.2} MPa and above (common scale; peak away from load and supports {:.2} MPa)\n", c.name, c.max_vm_away);
+        legend += &format!(
+            "{}: blue 0 MPa -> green -> yellow -> red {max:.2} MPa and above (common scale; peak away from load and supports {:.2} MPa)\n",
+            c.name, c.max_vm_away
+        );
     }
     legend += &format!("deformed pictures: movement shown {k} times (largest {most:.2} mm shows as {:.0} mm), grey = unloaded shape\n", k * most);
     Ok(legend)
@@ -1355,14 +1498,20 @@ fn solver_ok(an: &Analysis, what: &str) -> bool {
 }
 
 fn creep_line(ks: f64, km: f64) -> String {
-    format!("Creep: the \"constant\" case is the down force alone, as it hangs for years; its stress is shown / {ks} (long-term strength = {ks} x short-term) and its tip sag / {km} (long-term modulus = {km} x short-term); both factors given by hand\n")
+    format!(
+        "Creep: the \"constant\" case is the down force alone, as it hangs for years; its stress is shown / {ks} (long-term strength = {ks} x short-term) and its tip sag / {km} (long-term modulus = {km} x short-term); both factors given by hand\n"
+    )
 }
 
 const AXES: [&str; 3] = ["x (wall plate on the bed)", "y (on its side)", "z (upright, as mounted)"];
 
 fn print_line(print: Option<usize>, strength: f64, z_mpa: f64) -> String {
     match print {
-        Some(a) => format!("Printed: layers stacked along {}; {strength} MPa along the layers, {z_mpa} MPa across them (the stress shown and sized is the larger of von Mises and the across-layer demand x {:.2})", AXES[a], strength / z_mpa),
+        Some(a) => format!(
+            "Printed: layers stacked along {}; {strength} MPa along the layers, {z_mpa} MPa across them (the stress shown and sized is the larger of von Mises and the across-layer demand x {:.2})",
+            AXES[a],
+            strength / z_mpa
+        ),
         None => "Material taken as equally strong in every direction (print= not set)".into(),
     }
 }
@@ -1370,11 +1519,14 @@ fn print_line(print: Option<usize>, strength: f64, z_mpa: f64) -> String {
 /// Bar length (mm) that overhangs by more than 45 degrees when the layers stack along `axis`: the parts of the
 /// bar that run within 45 degrees of the bed need support (or bridge).
 fn overhang_mm(bar: &Bar, axis: usize) -> f64 {
-    bar.pts.windows(2).map(|w| {
-        let d = sub(w[1], w[0]);
-        let l = dot(d, d).sqrt();
-        if l > 0.0 && d[axis].abs() < l * std::f64::consts::FRAC_1_SQRT_2 { l } else { 0.0 }
-    }).sum()
+    bar.pts
+        .windows(2)
+        .map(|w| {
+            let d = sub(w[1], w[0]);
+            let l = dot(d, d).sqrt();
+            if l > 0.0 && d[axis].abs() < l * std::f64::consts::FRAC_1_SQRT_2 { l } else { 0.0 }
+        })
+        .sum()
 }
 
 /// One solve serves every print direction (the material model is the same in all directions): the safety
@@ -1382,10 +1534,23 @@ fn overhang_mm(bar: &Bar, axis: usize) -> f64 {
 fn orientations(an: &Analysis, bars: &[Bar], strength: f64, ratio: f64, chosen: Option<usize>) -> String {
     let mut t = String::from("Print orientation (same design, same solve; peak away from load and supports):\n");
     for (axis, name) in AXES.iter().enumerate() {
-        let peak = an.cases.iter().flat_map(|c| c.stress.iter().zip(&c.near).filter(|(st, near)| st[0].is_finite() && !**near).map(|(st, _)| printed_stress(st, axis, ratio))).fold(0.0, f64::max);
+        let peak = an
+            .cases
+            .iter()
+            .flat_map(|c| {
+                c.stress.iter().zip(&c.near).filter(|(st, near)| st[0].is_finite() && !**near).map(|(st, _)| printed_stress(st, axis, ratio))
+            })
+            .fold(0.0, f64::max);
         let over: Vec<(usize, f64)> = bars.iter().enumerate().map(|(i, b)| (i, overhang_mm(b, axis))).filter(|(_, l)| *l > 1.0).collect();
         let list = over.iter().map(|(i, l)| format!("{i} ({l:.0} mm)")).collect::<Vec<_>>().join(", ");
-        t += &format!("  layers along {name}: peak {peak:.2} MPa, SF {:.1}; {} of {} bars need support{}{}\n", strength / peak.max(1e-12), over.len(), bars.len(), if list.is_empty() { String::new() } else { format!(": {list}") }, if chosen == Some(axis) { "  <- this run" } else { "" });
+        t += &format!(
+            "  layers along {name}: peak {peak:.2} MPa, SF {:.1}; {} of {} bars need support{}{}\n",
+            strength / peak.max(1e-12),
+            over.len(),
+            bars.len(),
+            if list.is_empty() { String::new() } else { format!(": {list}") },
+            if chosen == Some(axis) { "  <- this run" } else { "" }
+        );
     }
     t
 }
@@ -1413,16 +1578,60 @@ fn case_list(cases: &[Case]) -> String {
 
 /// "y:z,y:z" (mm on the wall face) -> hole centres; empty -> none.
 fn parse_holes(s: &str) -> Result<Vec<[f64; 2]>, String> {
-    s.split(',').filter(|t| !t.is_empty()).map(|t| {
-        let (y, z) = t.split_once(':').ok_or(format!("holes: {t}: use y:z"))?;
-        let n = |v: &str| v.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or(format!("holes: {t}: numbers"));
-        Ok([n(y)?, n(z)?])
-    }).collect()
+    s.split(',')
+        .filter(|t| !t.is_empty())
+        .map(|t| {
+            let (y, z) = t.split_once(':').ok_or(format!("holes: {t}: use y:z"))?;
+            let n = |v: &str| v.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or(format!("holes: {t}: numbers"));
+            Ok([n(y)?, n(z)?])
+        })
+        .collect()
 }
 
 /// Every key eso3d takes (the list in the header).
 const KEYS: &[&str] = &[
-    "back", "bar_res", "bars", "base_y", "base_z", "blend", "blur", "buckle_k", "check", "check_voxel", "creep", "creep_modulus", "creep_strength", "deform", "force", "from", "hold", "hole", "holes", "knock", "knot", "loads", "material", "min_member", "out", "pad", "plate", "print", "reach", "rounds", "sf", "side", "sink", "size", "step", "stress_max", "strip", "taper", "target", "tip", "voxel", "z_mpa",
+    "back",
+    "bar_res",
+    "bars",
+    "base_y",
+    "base_z",
+    "blend",
+    "blur",
+    "buckle_k",
+    "check",
+    "check_voxel",
+    "creep",
+    "creep_modulus",
+    "creep_strength",
+    "deform",
+    "force",
+    "from",
+    "hold",
+    "hole",
+    "holes",
+    "knock",
+    "knot",
+    "loads",
+    "material",
+    "min_member",
+    "out",
+    "pad",
+    "plate",
+    "print",
+    "reach",
+    "rounds",
+    "sf",
+    "side",
+    "sink",
+    "size",
+    "step",
+    "stress_max",
+    "strip",
+    "taper",
+    "target",
+    "tip",
+    "voxel",
+    "z_mpa",
 ];
 
 /// The grid as written next to mask.bin: cells per axis and voxel size.
@@ -1490,7 +1699,14 @@ fn run() -> Result<(), String> {
     }
     let start = solid.iter().filter(|v| **v).count();
     let cell_cm3 = h.powi(3) / 1000.0;
-    eprintln!("frustum {}x{}x{} voxels of {h} mm: {start} cells = {:.0} cm3, kept solid {}", n[0], n[1], n[2], start as f64 * cell_cm3, keep.iter().filter(|v| **v).count());
+    eprintln!(
+        "frustum {}x{}x{} voxels of {h} mm: {start} cells = {:.0} cm3, kept solid {}",
+        n[0],
+        n[1],
+        n[2],
+        start as f64 * cell_cm3,
+        keep.iter().filter(|v| **v).count()
+    );
 
     let fixed = Region::Side { axis: 0, max: false, depth: 0.5 * h };
     let load = Region::Side { axis: 0, max: true, depth: 0.5 * h };
@@ -1542,8 +1758,28 @@ fn run() -> Result<(), String> {
     // wall = the wall face pushes back where the plate presses on it (lifts off where it pulls away)
     let analyse_mesh = |pos: &[[f64; 3]], tri: &[[u32; 3]], fixed: &Region, wall: bool| -> Result<(Grid, Vec<bool>, Analysis), String> {
         let (g, sol) = voxelize(pos, tri, cv)?;
-        let setup = Setup { grid: &g, solid: &sol, e_mpa: e_gpa * 1000.0, nu, fixed, load: &Region::Side { axis: 0, max: true, depth: 0.5 * cv }, cg_tol: 1e-8, cg_max: 50_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: wall.then_some(Contact { region: &wall_face, axis: 0, push: 1.0 }) };
-        let an = layered(analyse(&setup, &cases, |m| if m.contains("wall contact") { eprintln!("  {m}") })?, &g);
+        let setup = Setup {
+            grid: &g,
+            solid: &sol,
+            e_mpa: e_gpa * 1000.0,
+            nu,
+            fixed,
+            load: &Region::Side { axis: 0, max: true, depth: 0.5 * cv },
+            cg_tol: 1e-8,
+            cg_max: 50_000,
+            exclude_layers: 2,
+            cell_scale: None,
+            multigrid: true,
+            contact: wall.then_some(Contact { region: &wall_face, axis: 0, push: 1.0 }),
+        };
+        let an = layered(
+            analyse(&setup, &cases, |m| {
+                if m.contains("wall contact") {
+                    eprintln!("  {m}")
+                }
+            })?,
+            &g,
+        );
         Ok((g, sol, an))
     };
     if let Some(file) = o.get("check") {
@@ -1593,7 +1829,17 @@ fn run() -> Result<(), String> {
                 // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
                 std::fs::write(format!("{out}/{}-along-{name}.png", c.name), png(w, hh, &rgb)).map_err(|e| e.to_string())?;
             }
-            println!("{}: peak {:.2} MPa, away from load/support {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm, CG {} converged {}", c.name, c.max_vm, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.p99_vm, c.max_disp, c.cg_iterations, c.converged());
+            println!(
+                "{}: peak {:.2} MPa, away from load/support {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm, CG {} converged {}",
+                c.name,
+                c.max_vm,
+                c.max_vm_away,
+                strength / c.max_vm_away.max(1e-12),
+                c.p99_vm,
+                c.max_disp,
+                c.cg_iterations,
+                c.converged()
+            );
         }
         for w in &fin.warnings {
             println!("warning: {w}");
@@ -1614,71 +1860,104 @@ fn run() -> Result<(), String> {
         }
         // the grid it was made on (runs before 22 Nov 2026 have no mask-grid.txt: only the cell count is checked)
         match std::fs::read_to_string(format!("{dir}/mask-grid.txt")) {
-            Ok(saved) if saved.trim() != grid_line(&grid) => return Err(format!("{dir}/mask.bin was made on grid {}, this run is {}: same reach/base/tip/voxel needed", saved.trim(), grid_line(&grid))),
+            Ok(saved) if saved.trim() != grid_line(&grid) => {
+                return Err(format!(
+                    "{dir}/mask.bin was made on grid {}, this run is {}: same reach/base/tip/voxel needed",
+                    saved.trim(),
+                    grid_line(&grid)
+                ));
+            }
             Ok(_) => {}
             Err(_) => eprintln!("{dir}: no mask-grid.txt (an older run): only the cell count is checked; use the same reach/base_y/base_z/voxel"),
         }
         solid = bytes.iter().map(|b| *b != 0).collect();
         "smoothing only".to_string()
-    } else { loop {
-        let setup = Setup { grid: &grid, solid: &solid, e_mpa: e_gpa * 1000.0, nu, fixed: &fixed, load: &load, cg_tol: 1e-6, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
-        let r = layered(analyse(&setup, &cases, |_| {})?, &grid);
-        let away = r.cases.iter().map(|c| c.max_vm_away).fold(0.0, f64::max);
-        let count = r.cases[0].vm.iter().filter(|v| !v.is_nan()).count();
-        // no cell far enough from the load and the supports to judge (a coarse grid): the SF would read as infinite
-        if (away.is_nan() || away <= 0.0) && count > 0 {
-            return Err(format!("round {round}: no material cell is more than 2 voxel layers away from the load and the supports, so the stress cannot be judged; use a smaller voxel= or a longer reach="));
-        }
-        let found = if away > 0.0 { strength / away } else { f64::INFINITY };
-        let disp = r.cases.iter().map(|c| c.max_disp).fold(0.0, f64::max);
-        eprintln!("round {round:>3}: {:.1} cm3 ({:.0} %), away peak {away:.2} MPa (SF {found:.1}), tip {disp:.3} mm, CG {}, {:.0} s", count as f64 * cell_cm3, 100.0 * count as f64 / start as f64, r.cases[0].cg_iterations, t0.elapsed().as_secs_f64());
-        if !solver_ok(&r, &format!("round {round}")) {
-            if round == 0 {
-                return Err("round 0: the solver did not converge on the starting block; nothing was removed (raise check_voxel= or voxel=)".into());
+    } else {
+        loop {
+            let setup = Setup {
+                grid: &grid,
+                solid: &solid,
+                e_mpa: e_gpa * 1000.0,
+                nu,
+                fixed: &fixed,
+                load: &load,
+                cg_tol: 1e-6,
+                cg_max: 20_000,
+                exclude_layers: 2,
+                cell_scale: None,
+                multigrid: true,
+                contact: None,
+            };
+            let r = layered(analyse(&setup, &cases, |_| {})?, &grid);
+            let away = r.cases.iter().map(|c| c.max_vm_away).fold(0.0, f64::max);
+            let count = r.cases[0].vm.iter().filter(|v| !v.is_nan()).count();
+            // no cell far enough from the load and the supports to judge (a coarse grid): the SF would read as infinite
+            if (away.is_nan() || away <= 0.0) && count > 0 {
+                return Err(format!(
+                    "round {round}: no material cell is more than 2 voxel layers away from the load and the supports, so the stress cannot be judged; use a smaller voxel= or a longer reach="
+                ));
             }
-            solid = prev;
-            break format!("stopped: round {round} did not converge, kept the one before");
-        }
-        if found < sf && round == 0 {
-            return Err(format!("round 0: the starting block already has SF {found:.1} < {sf}; nothing can be removed (a larger base_y/base_z, a stronger material or a lower sf=)"));
-        }
-        if found < sf {
-            solid = prev;
-            break format!("stopped: this round had SF {found:.1} < {sf}, kept the one before");
-        }
-        // What the solver kept (loose voxels are NaN) is the new design; this round's result is its analysis.
-        for (c, v) in solid.iter_mut().enumerate() {
-            *v = !r.cases[0].vm[c].is_nan();
-        }
-        if round > 0 && count >= last_count {
-            break "no progress: every member is at the minimum size".to_string();
-        }
-        last_count = count;
-        if count as f64 / start as f64 <= target {
-            break format!("reached the target share {target}");
-        }
-        let score: Vec<f64> = (0..grid.cells()).map(|c| r.cases.iter().map(|k| k.vm[c]).filter(|v| !v.is_nan()).fold(0.0, f64::max)).collect();
-        let mut cand: Vec<usize> = (0..grid.cells()).filter(|c| solid[*c] && !keep[*c]).collect();
-        cand.sort_by(|a, b| score[*a].total_cmp(&score[*b]));
-        let remove = ((count as f64 * step).ceil() as usize).min(((count as f64 - target * start as f64).max(1.0)) as usize).min(cand.len());
-        if remove == 0 {
-            break "nothing left to remove".into();
-        }
-        prev = solid.clone();
-        for c in &cand[..remove] {
-            solid[*c] = false;
-        }
-        if kmin > 1 {
-            solid = open(&grid, &solid, kmin);
-            for (v, kp) in solid.iter_mut().zip(&keep) {
-                *v |= *kp;
+            let found = if away > 0.0 { strength / away } else { f64::INFINITY };
+            let disp = r.cases.iter().map(|c| c.max_disp).fold(0.0, f64::max);
+            eprintln!(
+                "round {round:>3}: {:.1} cm3 ({:.0} %), away peak {away:.2} MPa (SF {found:.1}), tip {disp:.3} mm, CG {}, {:.0} s",
+                count as f64 * cell_cm3,
+                100.0 * count as f64 / start as f64,
+                r.cases[0].cg_iterations,
+                t0.elapsed().as_secs_f64()
+            );
+            if !solver_ok(&r, &format!("round {round}")) {
+                if round == 0 {
+                    return Err(
+                        "round 0: the solver did not converge on the starting block; nothing was removed (raise check_voxel= or voxel=)".into()
+                    );
+                }
+                solid = prev;
+                break format!("stopped: round {round} did not converge, kept the one before");
+            }
+            if found < sf && round == 0 {
+                return Err(format!(
+                    "round 0: the starting block already has SF {found:.1} < {sf}; nothing can be removed (a larger base_y/base_z, a stronger material or a lower sf=)"
+                ));
+            }
+            if found < sf {
+                solid = prev;
+                break format!("stopped: this round had SF {found:.1} < {sf}, kept the one before");
+            }
+            // What the solver kept (loose voxels are NaN) is the new design; this round's result is its analysis.
+            for (c, v) in solid.iter_mut().enumerate() {
+                *v = !r.cases[0].vm[c].is_nan();
+            }
+            if round > 0 && count >= last_count {
+                break "no progress: every member is at the minimum size".to_string();
+            }
+            last_count = count;
+            if count as f64 / start as f64 <= target {
+                break format!("reached the target share {target}");
+            }
+            let score: Vec<f64> = (0..grid.cells()).map(|c| r.cases.iter().map(|k| k.vm[c]).filter(|v| !v.is_nan()).fold(0.0, f64::max)).collect();
+            let mut cand: Vec<usize> = (0..grid.cells()).filter(|c| solid[*c] && !keep[*c]).collect();
+            cand.sort_by(|a, b| score[*a].total_cmp(&score[*b]));
+            let remove = ((count as f64 * step).ceil() as usize).min(((count as f64 - target * start as f64).max(1.0)) as usize).min(cand.len());
+            if remove == 0 {
+                break "nothing left to remove".into();
+            }
+            prev = solid.clone();
+            for c in &cand[..remove] {
+                solid[*c] = false;
+            }
+            if kmin > 1 {
+                solid = open(&grid, &solid, kmin);
+                for (v, kp) in solid.iter_mut().zip(&keep) {
+                    *v |= *kp;
+                }
+            }
+            round += 1;
+            if round > 200 {
+                break "round limit".into();
             }
         }
-        round += 1;
-        if round > 200 {
-            break "round limit".into();
-        }
-    } };
+    };
     let count = solid.iter().filter(|v| **v).count();
     // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
@@ -1709,7 +1988,11 @@ fn run() -> Result<(), String> {
         }
     }
     if !holes.is_empty() {
-        let mut txt = format!("Screw pull-out (rigid plate tipping about the edge that presses on the wall; load {} at x = {:.0} mm):\n", case_list(&cases), n[0] as f64 * h);
+        let mut txt = format!(
+            "Screw pull-out (rigid plate tipping about the edge that presses on the wall; load {} at x = {:.0} mm):\n",
+            case_list(&cases),
+            n[0] as f64 * h
+        );
         // split cases are added as if they came together (on the safe side); real cases already are together
         let split = cases.iter().any(|c| c.name == "side");
         let (fd, fs) = (cases.iter().map(|c| -c.force[2]).fold(0.0, f64::max), cases.iter().map(|c| c.force[1].abs()).fold(0.0, f64::max));
@@ -1717,14 +2000,26 @@ fn run() -> Result<(), String> {
         let per_case: Vec<Vec<[f64; 2]>> = if split {
             vec![screw_tension(&holes, 0.5 * n[1] as f64 * h, 0.5 * n[2] as f64 * h, n[0] as f64 * h, fd, fs)]
         } else {
-            cases.iter().map(|c| screw_tension(&holes, 0.5 * n[1] as f64 * h, 0.5 * n[2] as f64 * h, n[0] as f64 * h, -c.force[2], c.force[1])).collect()
+            cases
+                .iter()
+                .map(|c| screw_tension(&holes, 0.5 * n[1] as f64 * h, 0.5 * n[2] as f64 * h, n[0] as f64 * h, -c.force[2], c.force[1]))
+                .collect()
         };
-        let worst: Vec<[f64; 2]> = (0..holes.len()).map(|i| per_case.iter().map(|t| t[i]).max_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1]))).unwrap_or([0.0; 2])).collect();
+        let worst: Vec<[f64; 2]> = (0..holes.len())
+            .map(|i| per_case.iter().map(|t| t[i]).max_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1]))).unwrap_or([0.0; 2]))
+            .collect();
         for (t, [y, z]) in worst.iter().zip(&holes) {
             let both = t[0] + t[1];
             // the head bears on the countersink cone; it would punch a plug its own size through the plate
             let (bear, punch) = (both / (std::f64::consts::PI * (sr * sr - hr * hr)), both / (std::f64::consts::PI * 2.0 * sr * xb));
-            txt += &format!("  hole {y}:{z}: pull {:.1} N from the down load, {:.1} N from the side load, {both:.1} N together = {:.1} kg on the wall plug; shear {shear:.1} N; head on the plate: bearing {bear:.1} MPa, punching shear {punch:.2} MPa (SF {:.0} / {:.0} on {strength} MPa)\n", t[0], t[1], both / 9.81, strength / bear, 0.577 * strength / punch);
+            txt += &format!(
+                "  hole {y}:{z}: pull {:.1} N from the down load, {:.1} N from the side load, {both:.1} N together = {:.1} kg on the wall plug; shear {shear:.1} N; head on the plate: bearing {bear:.1} MPa, punching shear {punch:.2} MPa (SF {:.0} / {:.0} on {strength} MPa)\n",
+                t[0],
+                t[1],
+                both / 9.81,
+                strength / bear,
+                0.577 * strength / punch
+            );
         }
         print!("{txt}");
         // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
@@ -1745,13 +2040,19 @@ fn run() -> Result<(), String> {
             return Err(format!("bar_res 0.2-{h} (the voxel), blend 0-20 mm"));
         }
         // the kept pad starts here; plate and pad are not bars, their peaks are where the load and supports go in
-        let pad_from = (0..grid.cells()).filter(|c| keep[*c] && grid.cell_centre(*c)[0] > 0.5 * reach).map(|c| grid.cell_centre(c)[0] - 0.5 * h).fold(reach, f64::min);
+        let pad_from = (0..grid.cells())
+            .filter(|c| keep[*c] && grid.cell_centre(*c)[0] > 0.5 * reach)
+            .map(|c| grid.cell_centre(c)[0] - 0.5 * h)
+            .fold(reach, f64::min);
         let knot = num("knot", 0.0)?;
         if knot > 0.0 {
             let before = list.len();
             let (tidied, [merged, dropped, joined]) = tidy(std::mem::take(&mut list), knot, xb + h, pad_from - h);
             list = tidied;
-            eprintln!("knot={knot}: {merged} knots merged, {dropped} bars inside them dropped, {joined} parallel bars joined: {before} -> {} bars", list.len());
+            eprintln!(
+                "knot={knot}: {merged} knots merged, {dropped} bars inside them dropped, {joined} parallel bars joined: {before} -> {} bars",
+                list.len()
+            );
         }
         let r0: Vec<f64> = list.iter().map(|b| b.r.first().copied().unwrap_or(0.0)).collect();
         let two_way = o.flag("size", /* default = */ false)?;
@@ -1766,7 +2067,9 @@ fn run() -> Result<(), String> {
         let fixed_bars = match hold {
             "wall" => Region::Side { axis: 0, max: false, depth: 0.5 * cv }, // the check voxel: 0.5 * h held more than one node layer when h > cv
             // the material each screw clamps: round its axis out to the countersink plus 1.5 mm, through the plate
-            "screws" | "contact" if !holes.is_empty() => Region::Union(holes.iter().map(|[y, z]| Region::Cylinder { point: [0.0, *y, *z], dir: [1.0, 0.0, 0.0], r: sr + 1.5, len: xb }).collect()),
+            "screws" | "contact" if !holes.is_empty() => Region::Union(
+                holes.iter().map(|[y, z]| Region::Cylinder { point: [0.0, *y, *z], dir: [1.0, 0.0, 0.0], r: sr + 1.5, len: xb }).collect(),
+            ),
             _ => return Err("hold: wall, screws or contact (both need holes=)".into()),
         };
         if strip > 0.0 && (holes.is_empty() || !(4.0..=40.0).contains(&strip)) {
@@ -1797,7 +2100,8 @@ fn run() -> Result<(), String> {
                         }
                         continue;
                     }
-                    let held = if hold == "wall" { p[0] < 2.0 * cv } else { holes.iter().any(|[y, z]| (p[1] - y).hypot(p[2] - z) < sr + 1.5 + 2.0 * cv) };
+                    let held =
+                        if hold == "wall" { p[0] < 2.0 * cv } else { holes.iter().any(|[y, z]| (p[1] - y).hypot(p[2] - z) < sr + 1.5 + 2.0 * cv) };
                     if !held {
                         plate_peak = plate_peak.max(worst);
                     }
@@ -1807,7 +2111,9 @@ fn run() -> Result<(), String> {
                     continue;
                 }
                 let near = list.iter().enumerate().map(|(i, b)| (i, b.near(p))).min_by(|a, b| a.1.0.total_cmp(&b.1.0));
-                if let Some((i, (d, k))) = near && d < cv {
+                if let Some((i, (d, k))) = near
+                    && d < cv
+                {
                     // the same cells as the away peak: next to a screw or where the wall pushes, the peak is the
                     // clamping spike (it grows with every finer grid), and growing the bar cannot lower it
                     let free = an.cases.iter().filter(|k| !k.near[c]).map(|k| k.vm[c]).filter(|v| v.is_finite()).fold(0.0, f64::max);
@@ -1823,23 +2129,35 @@ fn run() -> Result<(), String> {
             let unmeasured: Vec<usize> = (0..list.len()).filter(|i| peak[*i].is_nan() || peak[*i] <= 0.0).collect();
             let plate_unmeasured = plate_peak.is_nan() || plate_peak <= 0.0;
             if !unmeasured.is_empty() || plate_unmeasured {
-                eprintln!("  bars round {round}: no stress measured on {}{}; this round cannot pass (a smaller check_voxel= gives more cells away from the screws and the wall)", if unmeasured.is_empty() { String::new() } else { format!("bar(s) {unmeasured:?}") }, if plate_unmeasured { if unmeasured.is_empty() { "the plate" } else { " and the plate" } } else { "" });
+                eprintln!(
+                    "  bars round {round}: no stress measured on {}{}; this round cannot pass (a smaller check_voxel= gives more cells away from the screws and the wall)",
+                    if unmeasured.is_empty() { String::new() } else { format!("bar(s) {unmeasured:?}") },
+                    if plate_unmeasured { if unmeasured.is_empty() { "the plate" } else { " and the plate" } } else { "" }
+                );
             }
             let measured = unmeasured.is_empty() && !plate_unmeasured;
             // well above: the worst point (whole bar), or any point (tapered) with room to get thinner
-            let slack = (0..list.len()).filter(|i| {
-                let b = &list[*i];
-                if buck[*i].2 < 1.3 * sf {
-                    return false; // buckling holds it at this size
-                }
-                if taper {
-                    station[*i].iter().zip(&b.r).any(|(pk, r)| *pk > 0.0 && sf_of(*pk) > 1.3 * sf && *r > r_min + 1e-9)
-                } else {
-                    sf_of(peak[*i]) > 1.3 * sf && b.rmax() > r_min + 1e-9
-                }
-            }).count();
+            let slack = (0..list.len())
+                .filter(|i| {
+                    let b = &list[*i];
+                    if buck[*i].2 < 1.3 * sf {
+                        return false; // buckling holds it at this size
+                    }
+                    if taper {
+                        station[*i].iter().zip(&b.r).any(|(pk, r)| *pk > 0.0 && sf_of(*pk) > 1.3 * sf && *r > r_min + 1e-9)
+                    } else {
+                        sf_of(peak[*i]) > 1.3 * sf && b.rmax() > r_min + 1e-9
+                    }
+                })
+                .count();
             let vol = volume(&tris);
-            eprintln!("bars round {round}: {:.1} cm3, {}; plate SF {:.1} (strips {strip:.1} mm); {weak} bars below SF {sf}, {slack} well above, {:.0} s", vol / 1000.0, sfs.join("; "), sf_of(plate_peak), t0.elapsed().as_secs_f64());
+            eprintln!(
+                "bars round {round}: {:.1} cm3, {}; plate SF {:.1} (strips {strip:.1} mm); {weak} bars below SF {sf}, {slack} well above, {:.0} s",
+                vol / 1000.0,
+                sfs.join("; "),
+                sf_of(plate_peak),
+                t0.elapsed().as_secs_f64()
+            );
             // the frame's strips are sized too: plate bending stress goes with 1 / width
             let plate_sf = sf_of(plate_peak);
             let plate_off = strip > 0.0 && (plate_sf < sf || (two_way && plate_sf > 1.3 * sf && strip > 8.0));
@@ -1848,10 +2166,15 @@ fn run() -> Result<(), String> {
             // strips change at most -10 % / +20 % per round: bigger steps made run 13b swing
             let next_strip = if plate_off { (strip * (1.1 * sf / plate_sf).clamp(0.9, 1.2)).clamp(8.0, 40.0) } else { strip };
             // buckling: Euler load goes with d^4, so a bar below sf grows by (sf / SF)^1/4, and no bar is thinned below that
-            let next: Vec<Vec<f64>> = list.iter().zip(&station).zip(&buck).map(|((b, st), bk)| {
-                let floor = if bk.2.is_finite() { (sf / bk.2).powf(0.25).min(1.5) } else { 0.0 };
-                resize(b, st, sf, strength, two_way, taper, r_min).iter().zip(&b.r).map(|(n, r)| n.max(r * floor)).collect()
-            }).collect();
+            let next: Vec<Vec<f64>> = list
+                .iter()
+                .zip(&station)
+                .zip(&buck)
+                .map(|((b, st), bk)| {
+                    let floor = if bk.2.is_finite() { (sf / bk.2).powf(0.25).min(1.5) } else { 0.0 };
+                    resize(b, st, sf, strength, two_way, taper, r_min).iter().zip(&b.r).map(|(n, r)| n.max(r * floor)).collect()
+                })
+                .collect();
             let w = if solved && measured { weakest(&peak, &buck, plate_peak, strength) } else { 0.0 };
             let state = (tris, pos, tri, g, an, peak, plate_peak, list.clone(), round, strip, buck);
             // a round whose solve did not converge (or whose wall contact did not settle) never counts as passing
@@ -1880,39 +2203,111 @@ fn run() -> Result<(), String> {
         // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
         std::fs::write(format!("{out}/bars.stl"), tris_stl(&tris)).map_err(|e| e.to_string())?;
         let v = volume(&tris);
-        let mut rep = format!("Round bars from {}: {} pillars, each a round bar of its own voxel volume between its ends (fillets {blend} mm); sizing {} to SF {sf}, {round} rounds, kept round {used}{}\n", from.as_deref().unwrap_or("this run"), list.len(), match (two_way, taper) { (true, true) => "both ways, point by point along each bar (tapered)", (true, false) => "both ways (thinner and thicker)", (false, true) => "only thicker, point by point (tapered)", _ => "only thicker" }, if passed { " (the lightest that passes)".to_string() } else { format!(" (NONE PASSED: the closest one, weakest SF {closest_sf:.1})") });
-        rep += &format!("Wall plate: {}, {xb} mm thick; held {}\n", if strip > 0.0 { format!("frame (pads round screws and bar roots, {strip:.1} mm strips)") } else { "full box".into() }, match hold { "wall" => "on the whole wall face", "contact" => "at the screws (the material each screw clamps), and the wall pushes back where the plate presses on it (no friction)", _ => "only at the screws (the material each screw clamps; no wall contact, so on the safe side)" });
+        let mut rep = format!(
+            "Round bars from {}: {} pillars, each a round bar of its own voxel volume between its ends (fillets {blend} mm); sizing {} to SF {sf}, {round} rounds, kept round {used}{}\n",
+            from.as_deref().unwrap_or("this run"),
+            list.len(),
+            match (two_way, taper) {
+                (true, true) => "both ways, point by point along each bar (tapered)",
+                (true, false) => "both ways (thinner and thicker)",
+                (false, true) => "only thicker, point by point (tapered)",
+                _ => "only thicker",
+            },
+            if passed { " (the lightest that passes)".to_string() } else { format!(" (NONE PASSED: the closest one, weakest SF {closest_sf:.1})") }
+        );
+        rep += &format!(
+            "Wall plate: {}, {xb} mm thick; held {}\n",
+            if strip > 0.0 { format!("frame (pads round screws and bar roots, {strip:.1} mm strips)") } else { "full box".into() },
+            match hold {
+                "wall" => "on the whole wall face",
+                "contact" => "at the screws (the material each screw clamps), and the wall pushes back where the plate presses on it (no friction)",
+                _ => "only at the screws (the material each screw clamps; no wall contact, so on the safe side)",
+            }
+        );
         rep += &format!("Loads at the tip: {}\n{}\n", case_list(&cases), print_line(print, strength, z_mpa));
         if creep {
             rep += &creep_line(ks, km);
         }
         for (i, b) in list.iter().enumerate() {
             let (a, z) = (b.pts.first().copied().unwrap_or_default(), b.pts.last().copied().unwrap_or_default());
-            rep += &format!("  bar {i:>2}: ({:.0}, {:.0}, {:.0}) -> ({:.0}, {:.0}, {:.0}), {:.0} mm long, pillar {:.2} cm3 -> diameter {:.1} mm; now {:.1} mm at the start, {:.1} at the end, {:.1} thinnest ({:.2} cm3), peak {:.2} MPa (SF {:.1})\n", a[0], a[1], a[2], z[0], z[1], z[2], b.length(), b.vol / 1000.0, 2.0 * r0[i], 2.0 * b.r.first().copied().unwrap_or(0.0), 2.0 * b.r.last().copied().unwrap_or(0.0), 2.0 * b.r.iter().copied().fold(f64::INFINITY, f64::min), b.volume() / 1000.0, peak[i], strength / peak[i].max(1e-12));
+            rep += &format!(
+                "  bar {i:>2}: ({:.0}, {:.0}, {:.0}) -> ({:.0}, {:.0}, {:.0}), {:.0} mm long, pillar {:.2} cm3 -> diameter {:.1} mm; now {:.1} mm at the start, {:.1} at the end, {:.1} thinnest ({:.2} cm3), peak {:.2} MPa (SF {:.1})\n",
+                a[0],
+                a[1],
+                a[2],
+                z[0],
+                z[1],
+                z[2],
+                b.length(),
+                b.vol / 1000.0,
+                2.0 * r0[i],
+                2.0 * b.r.first().copied().unwrap_or(0.0),
+                2.0 * b.r.last().copied().unwrap_or(0.0),
+                2.0 * b.r.iter().copied().fold(f64::INFINITY, f64::min),
+                b.volume() / 1000.0,
+                peak[i],
+                strength / peak[i].max(1e-12)
+            );
             let (f, p, bs) = buck[i];
-            rep += &if f < 0.0 { format!("          pushed {:.1} N along the bar, buckles at {:.0} N (SF {:.1})\n", -f, p, bs) } else { format!("          pulled {f:.1} N along the bar (no buckling)\n") };
+            rep += &if f < 0.0 {
+                format!("          pushed {:.1} N along the bar, buckles at {:.0} N (SF {:.1})\n", -f, p, bs)
+            } else {
+                format!("          pulled {f:.1} N along the bar (no buckling)\n")
+            };
         }
         rep += &format!("  plate: peak {plate_peak:.2} MPa (SF {:.1}) away from where it is held\n", strength / plate_peak.max(1e-12));
         for c in &an.cases {
-            rep += &format!("{}: away peak {:.2} MPa (SF {:.1} on {strength} MPa), tip moves {:.3} mm (check on {cv} mm voxels){}\n", c.name, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.max_disp, if hold == "contact" { format!("; wall pushes on {} nodes (settled in {} solves)", c.contact_nodes, c.contact_rounds) } else { String::new() });
+            rep += &format!(
+                "{}: away peak {:.2} MPa (SF {:.1} on {strength} MPa), tip moves {:.3} mm (check on {cv} mm voxels){}\n",
+                c.name,
+                c.max_vm_away,
+                strength / c.max_vm_away.max(1e-12),
+                c.max_disp,
+                if hold == "contact" {
+                    format!("; wall pushes on {} nodes (settled in {} solves)", c.contact_nodes, c.contact_rounds)
+                } else {
+                    String::new()
+                }
+            );
         }
         rep += "  (a bar's peak counts only material outside the plate and the tip pad; the away peak also counts inside them)\n";
-        rep += &format!("bars.stl: {} triangles, {:.1} cm3 = {:.1} g (voxel design {:.1} cm3; arms {:.1} cm3, of which {:.2} in no pillar)\n", tris.len(), v / 1000.0, v / 1000.0 * m.strengths().density_kg_m3.unwrap_or(1270.0) / 1000.0, count as f64 * cell_cm3, arms / 1000.0, lost / 1000.0);
+        rep += &format!(
+            "bars.stl: {} triangles, {:.1} cm3 = {:.1} g (voxel design {:.1} cm3; arms {:.1} cm3, of which {:.2} in no pillar)\n",
+            tris.len(),
+            v / 1000.0,
+            v / 1000.0 * m.strengths().density_kg_m3.unwrap_or(1270.0) / 1000.0,
+            count as f64 * cell_cm3,
+            arms / 1000.0,
+            lost / 1000.0
+        );
         if z_mpa.is_finite() {
             rep += &orientations(&an, &list, strength, ratio, print);
         }
         rep += &stress_pictures(&out, &pos, &tri, &g, &an, stress_max, deform)?;
         // the same design as editable SolidCraft features
-        let boxes: Vec<([f64; 3], [f64; 3])> = [false, true].iter().filter_map(|tip| {
-            let cells: Vec<usize> = (0..grid.cells()).filter(|c| keep[*c] && (grid.cell_centre(*c)[0] > 0.5 * reach) == *tip).collect();
-            let lo = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] - 0.5 * h).fold(f64::INFINITY, f64::min));
-            let hi = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] + 0.5 * h).fold(f64::NEG_INFINITY, f64::max));
-            (!cells.is_empty()).then_some((lo, hi))
-        }).collect();
+        let boxes: Vec<([f64; 3], [f64; 3])> = [false, true]
+            .iter()
+            .filter_map(|tip| {
+                let cells: Vec<usize> = (0..grid.cells()).filter(|c| keep[*c] && (grid.cell_centre(*c)[0] > 0.5 * reach) == *tip).collect();
+                let lo = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] - 0.5 * h).fold(f64::INFINITY, f64::min));
+                let hi = [0, 1, 2].map(|a| cells.iter().map(|c| grid.cell_centre(*c)[a] + 0.5 * h).fold(f64::NEG_INFINITY, f64::max));
+                (!cells.is_empty()).then_some((lo, hi))
+            })
+            .collect();
         if let [plate_box, pad_box] = boxes[..] {
-            let script = sweep_script(&list, &plate_frame(&list, &holes, [hr, sr], xb, strip), (strip <= 0.0).then_some(plate_box), pad_box, &holes, [hr, sr], xb, strip);
+            let script = sweep_script(
+                &list,
+                &plate_frame(&list, &holes, [hr, sr], xb, strip),
+                (strip <= 0.0).then_some(plate_box),
+                pad_box,
+                &holes,
+                [hr, sr],
+                xb,
+                strip,
+            );
             // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
-            std::fs::write(format!("{out}/bars-solidcraft.json"), serde_json::to_string_pretty(&script).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            std::fs::write(format!("{out}/bars-solidcraft.json"), serde_json::to_string_pretty(&script).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
             rep += "bars-solidcraft.json: the same design as editable SolidCraft features (no fillets): solidcraft-cli run bars-solidcraft.json --save bracket.sc\n";
         }
         // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
@@ -1924,7 +2319,20 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     // final analysis of exactly what was written
-    let setup = Setup { grid: &grid, solid: &solid, e_mpa: e_gpa * 1000.0, nu, fixed: &fixed, load: &load, cg_tol: 1e-8, cg_max: 50_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
+    let setup = Setup {
+        grid: &grid,
+        solid: &solid,
+        e_mpa: e_gpa * 1000.0,
+        nu,
+        fixed: &fixed,
+        load: &load,
+        cg_tol: 1e-8,
+        cg_max: 50_000,
+        exclude_layers: 2,
+        cell_scale: None,
+        multigrid: true,
+        contact: None,
+    };
     let fin = layered(analyse(&setup, &cases, |_| {})?, &grid);
     let mut rep = String::new();
     if !solver_ok(&fin, "final check") {
@@ -1936,9 +2344,23 @@ fn run() -> Result<(), String> {
             // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
             std::fs::write(format!("{out}/{}-along-{name}.png", c.name), png(w, hh, &rgb)).map_err(|e| e.to_string())?;
         }
-        rep += &format!("{}: away peak {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm\n", c.name, c.max_vm_away, strength / c.max_vm_away.max(1e-12), c.p99_vm, c.max_disp);
+        rep += &format!(
+            "{}: away peak {:.2} MPa (SF {:.1} on {strength} MPa), p99 {:.2}, tip moves {:.3} mm\n",
+            c.name,
+            c.max_vm_away,
+            strength / c.max_vm_away.max(1e-12),
+            c.p99_vm,
+            c.max_disp
+        );
     }
-    rep += &format!("{} cells = {:.1} cm3 = {:.1} g ({:.0} % of the frustum), {reason}, {:.0} s\n", count, count as f64 * cell_cm3, count as f64 * cell_cm3 * m.strengths().density_kg_m3.unwrap_or(1270.0) / 1000.0, 100.0 * count as f64 / start as f64, t0.elapsed().as_secs_f64());
+    rep += &format!(
+        "{} cells = {:.1} cm3 = {:.1} g ({:.0} % of the frustum), {reason}, {:.0} s\n",
+        count,
+        count as f64 * cell_cm3,
+        count as f64 * cell_cm3 * m.strengths().density_kg_m3.unwrap_or(1270.0) / 1000.0,
+        100.0 * count as f64 / start as f64,
+        t0.elapsed().as_secs_f64()
+    );
     // lint-allow(flattened-error): this command line tool reports errors as plain text for the user
     std::fs::write(format!("{out}/report.txt"), &rep).map_err(|e| e.to_string())?;
     print!("{rep}");
@@ -1992,7 +2414,10 @@ mod tests {
     fn bends_become_arcs_and_the_ends_stay() {
         let p = round_bends(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]], 3);
         assert_eq!((p[0], p[p.len() - 1]), ([0.0; 3], [10.0, 10.0, 0.0]));
-        let turn = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| { let (u, v) = (sub(b, a), sub(c, b)); (dot(u, v) / (dot(u, u) * dot(v, v)).sqrt()).acos().to_degrees() };
+        let turn = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+            let (u, v) = (sub(b, a), sub(c, b));
+            (dot(u, v) / (dot(u, u) * dot(v, v)).sqrt()).acos().to_degrees()
+        };
         let sharpest = p.windows(3).map(|w| turn(w[0], w[1], w[2])).fold(0.0, f64::max);
         assert!(sharpest < 20.0, "a 90 degree bend in steps of at most {sharpest:.1} degrees");
         assert_eq!(round_bends(&[[0.0; 3], [1.0, 0.0, 0.0]], 3).len(), 2);
@@ -2084,9 +2509,22 @@ mod tests {
     fn one_pillar_becomes_one_bar_of_its_volume() {
         // plate x 0-2, pad x 18-20, a 4 x 4 arm between them, on a 1 mm grid
         let g = Grid { origin: [0.0, -5.0, -5.0], h: 1.0, n: [20, 10, 10] };
-        let at = |c: usize| { let p = g.cell_centre(c); (p[0], p[1].abs(), p[2].abs()) };
-        let keep: Vec<bool> = (0..g.cells()).map(|c| { let (x, y, z) = at(c); (x < 2.0 || x > 18.0) && y < 3.0 && z < 3.0 }).collect();
-        let solid: Vec<bool> = (0..g.cells()).map(|c| { let (_, y, z) = at(c); keep[c] || (y < 2.0 && z < 2.0) }).collect();
+        let at = |c: usize| {
+            let p = g.cell_centre(c);
+            (p[0], p[1].abs(), p[2].abs())
+        };
+        let keep: Vec<bool> = (0..g.cells())
+            .map(|c| {
+                let (x, y, z) = at(c);
+                (x < 2.0 || x > 18.0) && y < 3.0 && z < 3.0
+            })
+            .collect();
+        let solid: Vec<bool> = (0..g.cells())
+            .map(|c| {
+                let (_, y, z) = at(c);
+                keep[c] || (y < 2.0 && z < 2.0)
+            })
+            .collect();
         let (list, lost) = bars(&g, &solid, &keep);
         assert_eq!(list.len(), 1, "{list:?}");
         assert!(lost.abs() < 1e-9);
@@ -2105,7 +2543,13 @@ mod tests {
         let edges: std::collections::HashSet<(u32, u32)> = tri.iter().flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).collect();
         assert_eq!(edges.len(), 3 * tri.len(), "an edge is used twice the same way");
         assert!(edges.iter().all(|(a, b)| edges.contains(&(*b, *a))), "the mesh has an open edge");
-        let tiny = tris.iter().filter(|t| { let c = cross(sub(t[1], t[0]), sub(t[2], t[0])); dot(c, c).sqrt() / 2.0 < 1e-4 }).count();
+        let tiny = tris
+            .iter()
+            .filter(|t| {
+                let c = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                dot(c, c).sqrt() / 2.0 < 1e-4
+            })
+            .count();
         assert_eq!(tiny, 0, "slivers");
     }
 
@@ -2143,7 +2587,10 @@ mod tests {
     fn sweep_script_has_every_feature() {
         // two bars from the plate to the pad (one tapered), a frame with two screws
         let bar = |a: [f64; 3], m: [f64; 3], b: [f64; 3], r0: f64, r1: f64| Bar { pts: vec![a, m, b], r: vec![r0, 0.5 * (r0 + r1), r1], vol: 0.0 };
-        let bars = vec![bar([3.0, -26.0, 30.0], [60.0, -15.0, 20.0], [143.0, -5.0, 5.0], 3.0, 3.0), bar([3.0, 20.0, -30.0], [70.0, 10.0, -10.0], [143.0, 5.0, -5.0], 4.0, 3.0)];
+        let bars = vec![
+            bar([3.0, -26.0, 30.0], [60.0, -15.0, 20.0], [143.0, -5.0, 5.0], 3.0, 3.0),
+            bar([3.0, 20.0, -30.0], [70.0, 10.0, -10.0], [143.0, 5.0, -5.0], 4.0, 3.0),
+        ];
         let holes = [[-6.5, 41.0], [-6.5, -41.0]];
         let frame = plate_frame(&bars, &holes, [2.75, 5.2], 5.0, 12.0);
         let s = sweep_script(&bars, &frame, None, ([142.5, -10.0, -10.0], [150.0, 10.0, 10.0]), &holes, [2.75, 5.2], 5.0, 12.0);
@@ -2163,7 +2610,12 @@ mod tests {
     #[test]
     fn sweep_points_stay_apart_and_keep_the_ends() {
         // run 13c's bar 0: 42 unevenly spaced points along a 120 mm bend, radius 4.35
-        let pts: Vec<[f64; 3]> = (0..42).map(|k| { let t = (k as f64 / 41.0).powf(1.3); [120.0 * t, 20.0 * (3.0 * t).sin(), 0.0] }).collect();
+        let pts: Vec<[f64; 3]> = (0..42)
+            .map(|k| {
+                let t = (k as f64 / 41.0).powf(1.3);
+                [120.0 * t, 20.0 * (3.0 * t).sin(), 0.0]
+            })
+            .collect();
         let fit = spline_points(&pts, 4.35);
         assert_eq!((fit[0], *fit.last().unwrap()), (pts[0], pts[41]));
         assert!(fit.len() >= 4 && fit.len() < 42, "{}", fit.len());
@@ -2177,10 +2629,21 @@ mod tests {
 
     #[test]
     fn tidy_merges_the_knot_and_keeps_the_roots() {
-        let bar = |a: [f64; 3], b: [f64; 3], vol: f64| Bar { pts: vec![a, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0], b], r: vec![1.0; 3], vol };
+        let bar = |a: [f64; 3], b: [f64; 3], vol: f64| Bar {
+            pts: vec![a, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0], b],
+            r: vec![1.0; 3],
+            vol,
+        };
         // run 11's knot: roots on the plate (x = 4) and three junctions 9-18 mm apart, one arm to the pad (x = 144)
         let (j1, j2, j3) = ([26.0, 11.0, 41.0], [32.0, 20.0, 36.0], [41.0, 19.0, 34.0]);
-        let list = vec![bar([4.0, 9.0, 44.0], j1, 990.0), bar([4.0, 29.0, 44.0], j2, 1470.0), bar(j1, j2, 300.0), bar(j1, j3, 1230.0), bar(j2, j3, 330.0), bar(j3, [144.0, 4.0, 11.0], 7430.0)];
+        let list = vec![
+            bar([4.0, 9.0, 44.0], j1, 990.0),
+            bar([4.0, 29.0, 44.0], j2, 1470.0),
+            bar(j1, j2, 300.0),
+            bar(j1, j3, 1230.0),
+            bar(j2, j3, 330.0),
+            bar(j3, [144.0, 4.0, 11.0], 7430.0),
+        ];
         let (out, [merged, dropped, joined]) = tidy(list, 15.0, 9.0, 139.0);
         assert_eq!((out.len(), merged, dropped, joined), (3, 1, 3, 0));
         let mid = [33.0, 50.0 / 3.0, 37.0];
@@ -2204,8 +2667,24 @@ mod tests {
         let (p, t) = box_stl([0.0, -5.0, -5.0], [100.0, 5.0, 5.0]);
         let (g, sol) = voxelize(&p, &t, 1.0).unwrap();
         let (fixed, load) = (Region::Side { axis: 0, max: false, depth: 0.01 }, Region::Side { axis: 0, max: true, depth: 0.01 });
-        let setup = Setup { grid: &g, solid: &sol, e_mpa: 1500.0, nu: 0.38, fixed: &fixed, load: &load, cg_tol: 1e-9, cg_max: 20_000, exclude_layers: 2, cell_scale: None, multigrid: true, contact: None };
-        let cases = [Case { name: "push".into(), force: [-100.0, 0.0, 0.0], moment: [0.0; 3] }, Case { name: "constant".into(), force: [-100.0, 0.0, 0.0], moment: [0.0; 3] }];
+        let setup = Setup {
+            grid: &g,
+            solid: &sol,
+            e_mpa: 1500.0,
+            nu: 0.38,
+            fixed: &fixed,
+            load: &load,
+            cg_tol: 1e-9,
+            cg_max: 20_000,
+            exclude_layers: 2,
+            cell_scale: None,
+            multigrid: true,
+            contact: None,
+        };
+        let cases = [
+            Case { name: "push".into(), force: [-100.0, 0.0, 0.0], moment: [0.0; 3] },
+            Case { name: "constant".into(), force: [-100.0, 0.0, 0.0], moment: [0.0; 3] },
+        ];
         let an = analyse(&setup, &cases, |_| {}).unwrap();
         // the tool takes the rod as a round bar of radius 5 (area 78.5 mm2 instead of 100): force = -1 MPa x 78.5
         let bar = Bar { pts: vec![[0.0, 0.0, 0.0], [50.0, 0.0, 0.0], [100.0, 0.0, 0.0]], r: vec![5.0; 3], vol: 0.0 };
@@ -2257,10 +2736,20 @@ mod tests {
     #[test]
     fn load_cases_split_real_and_knock() {
         let split = load_cases("split", 50.0, 15.0, 1.0).unwrap();
-        assert_eq!(split.iter().map(|c| (c.name.as_str(), c.force)).collect::<Vec<_>>(), vec![("down", [0.0, 0.0, -50.0]), ("side", [0.0, 15.0, 0.0])]);
+        assert_eq!(
+            split.iter().map(|c| (c.name.as_str(), c.force)).collect::<Vec<_>>(),
+            vec![("down", [0.0, 0.0, -50.0]), ("side", [0.0, 15.0, 0.0])]
+        );
         let real = load_cases("real", 50.0, 15.0, 2.0).unwrap();
-        assert_eq!(real.iter().map(|c| (c.name.as_str(), c.force)).collect::<Vec<_>>(), vec![("down+side", [0.0, 30.0, -100.0]), ("down-side", [0.0, -30.0, -100.0])]);
-        assert!(load_cases("both", 50.0, 15.0, 1.0).is_err() && load_cases("real", 50.0, 15.0, 0.5).is_err() && load_cases("real", -1.0, 15.0, 1.0).is_err());
+        assert_eq!(
+            real.iter().map(|c| (c.name.as_str(), c.force)).collect::<Vec<_>>(),
+            vec![("down+side", [0.0, 30.0, -100.0]), ("down-side", [0.0, -30.0, -100.0])]
+        );
+        assert!(
+            load_cases("both", 50.0, 15.0, 1.0).is_err()
+                && load_cases("real", 50.0, 15.0, 0.5).is_err()
+                && load_cases("real", -1.0, 15.0, 1.0).is_err()
+        );
     }
 
     #[test]

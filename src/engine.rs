@@ -13,8 +13,6 @@ use std::collections::BTreeSet;
 /// The largest number of bodies one call takes (SolidCraft's own commands cap lists at 10 000).
 pub const MAX_BODIES: usize = 10_000;
 
-
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Debug,
@@ -27,7 +25,12 @@ pub enum Level {
 #[derive(Debug, PartialEq)]
 pub enum Failure<E> {
     /// The input was refused: the field, a stable code, what was wrong, and how to fix it.
-    Input { field: String, code: Code, reason: String, repair: String },
+    Input {
+        field: String,
+        code: Code,
+        reason: String,
+        repair: String,
+    },
     Host(E),
     Cancelled,
     Internal(String),
@@ -116,7 +119,14 @@ pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<Strin
         "bar-bracket" => bar_bracket(host, &library, parse(params)?)?,
         "optimise-block" => optimise_block(host, &library, parse(params)?)?,
         "quick-design" => quick_design(host, &library, parse(params)?)?,
-        other => return Err(Failure::refuse("entry", Code::BadRequest, format!("unknown entry {:?}", truncate(other, 64)), "use an entry listed in plugin.json")),
+        other => {
+            return Err(Failure::refuse(
+                "entry",
+                Code::BadRequest,
+                format!("unknown entry {:?}", truncate(other, 64)),
+                "use an entry listed in plugin.json",
+            ));
+        }
     };
     // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
     serde_json::to_string(&result).map_err(|e| Failure::Internal(format!("could not encode the result: {e}")))
@@ -125,12 +135,15 @@ pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<Strin
 fn parse<T: for<'de> Deserialize<'de>, E>(params: &str) -> Result<T, Failure<E>> {
     let text = if params.trim().is_empty() { "{}" } else { params };
     // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
-    let value: Value = serde_json::from_str(text).map_err(|e| Failure::refuse("params", Code::BadRequest, format!("not JSON: {e}"), "send a JSON object"))?;
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| Failure::refuse("params", Code::BadRequest, format!("not JSON: {e}"), "send a JSON object"))?;
     if !value.is_object() {
         return Err(Failure::refuse("params", Code::BadRequest, "not a JSON object", "send a JSON object of this entry's fields"));
     }
     // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
-    serde_json::from_value(value).map_err(|e| Failure::refuse("params", Code::BadRequest, e.to_string(), "use only the fields plugin.json lists for this entry, with their types"))
+    serde_json::from_value(value).map_err(|e| {
+        Failure::refuse("params", Code::BadRequest, e.to_string(), "use only the fields plugin.json lists for this entry, with their types")
+    })
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -183,7 +196,11 @@ fn integer<E>(entry: &str, name: &str, v: usize, within: Option<(usize, usize)>)
             (lo as usize, hi as usize)
         }
     };
-    if (lo..=hi).contains(&v) { Ok(v) } else { Err(Failure::refuse(name, Code::OutOfRange, format!("{name} is {v}, outside {lo} to {hi}"), format!("set {name} from {lo} to {hi}"))) }
+    if (lo..=hi).contains(&v) {
+        Ok(v)
+    } else {
+        Err(Failure::refuse(name, Code::OutOfRange, format!("{name} is {v}, outside {lo} to {hi}"), format!("set {name} from {lo} to {hi}")))
+    }
 }
 
 /// A choice field: one of its declared words.
@@ -200,7 +217,12 @@ fn choice<E>(entry: &str, name: &str, v: &str) -> Result<&'static str, Failure<E
 fn library_material<'l, E>(library: &'l Library, id: &str) -> Result<&'l Material, Failure<E>> {
     library.find(id.trim()).ok_or_else(|| {
         let ids: Vec<&str> = library.materials.iter().map(|m| m.id.as_str()).collect();
-        Failure::refuse("material", Code::NotInLibrary, format!("{:?} is not in the library", truncate(id.trim(), 64)), format!("use one of: {}", ids.join(", ")))
+        Failure::refuse(
+            "material",
+            Code::NotInLibrary,
+            format!("{:?} is not in the library", truncate(id.trim(), 64)),
+            format!("use one of: {}", ids.join(", ")),
+        )
     })
 }
 
@@ -215,11 +237,21 @@ fn one_of(words: &[&str]) -> String {
 
 fn check_bodies<E>(bodies: &[String]) -> Result<(), Failure<E>> {
     if bodies.len() > MAX_BODIES {
-        return Err(Failure::refuse("bodies", Code::TooMuch, format!("more than {MAX_BODIES} bodies"), format!("name at most {MAX_BODIES} bodies per call")));
+        return Err(Failure::refuse(
+            "bodies",
+            Code::TooMuch,
+            format!("more than {MAX_BODIES} bodies"),
+            format!("name at most {MAX_BODIES} bodies per call"),
+        ));
     }
     for b in bodies {
         if b.trim().is_empty() || b.chars().count() > 256 || b.chars().any(char::is_control) {
-            return Err(Failure::refuse("bodies", Code::BadText, "a body name is empty, too long or has control characters", "give each body name as 1-256 printable characters"));
+            return Err(Failure::refuse(
+                "bodies",
+                Code::BadText,
+                "a body name is empty, too long or has control characters",
+                "give each body name as 1-256 printable characters",
+            ));
         }
     }
     let unique: BTreeSet<_> = bodies.iter().collect();
@@ -259,12 +291,8 @@ struct MaterialsParams {
 fn materials<E>(library: &Library, p: MaterialsParams) -> Result<Value, Failure<E>> {
     let sf = number("materials", "safety_factor", p.safety_factor.unwrap_or(2.0))?;
     let family = choice("materials", "family", p.family.as_deref().unwrap_or("any"))?;
-    let rows: Vec<Value> = library
-        .materials
-        .iter()
-        .filter(|m| family == "any" || m.family.as_str() == family)
-        .map(|m| material_row(library, m, sf))
-        .collect();
+    let rows: Vec<Value> =
+        library.materials.iter().filter(|m| family == "any" || m.family.as_str() == family).map(|m| material_row(library, m, sf)).collect();
     Ok(json!({ "safety_factor": sf, "count": rows.len(), "materials": rows }))
 }
 
@@ -272,9 +300,7 @@ fn material_row(library: &Library, m: &Material, sf: f64) -> Value {
     let s = m.strengths();
     let allowable = s.allowable_mpa(sf);
     let sources: BTreeSet<&str> = m.properties.iter().map(|p| p.source_id.as_str()).collect();
-    let illustrative = sources
-        .iter()
-        .any(|id| library.sources.get(*id).is_some_and(|src| src.kind == crate::library::SourceKind::Illustrative));
+    let illustrative = sources.iter().any(|id| library.sources.get(*id).is_some_and(|src| src.kind == crate::library::SourceKind::Illustrative));
     json!({
         "id": m.id,
         "name": m.name,
@@ -323,14 +349,24 @@ fn apply_material<H: Host>(host: &mut H, library: &Library, mut p: ApplyParams) 
     }
     let bodies = if p.bodies.is_empty() {
         if existing_bodies.len() > MAX_BODIES {
-            return Err(Failure::refuse("bodies", Code::TooMuch, format!("the design has {} bodies, more than the {MAX_BODIES} one call handles", existing_bodies.len()), "name the bodies to use"));
+            return Err(Failure::refuse(
+                "bodies",
+                Code::TooMuch,
+                format!("the design has {} bodies, more than the {MAX_BODIES} one call handles", existing_bodies.len()),
+                "name the bodies to use",
+            ));
         }
         existing_bodies
     } else {
         let known: BTreeSet<&String> = existing_bodies.iter().collect();
         let missing: Vec<&str> = p.bodies.iter().filter(|b| !known.contains(b)).map(String::as_str).take(10).collect();
         if !missing.is_empty() {
-            return Err(Failure::refuse("bodies", Code::NoSuchBody, format!("no body named {}", missing.join(", ")), "use the names the design's body list shows"));
+            return Err(Failure::refuse(
+                "bodies",
+                Code::NoSuchBody,
+                format!("no body named {}", missing.join(", ")),
+                "use the names the design's body list shows",
+            ));
         }
         p.bodies
     };
@@ -436,10 +472,7 @@ fn material_report<H: Host>(host: &mut H, library: &Library, mut p: ReportParams
     check_bodies(&p.bodies)?;
     let args = if p.bodies.is_empty() { json!({}) } else { json!({ "bodies": p.bodies }) };
     let measured = host.run("inspect.measure", &args)?;
-    let rows = measured
-        .get("bodies")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Failure::Internal("inspect.measure gave no body list".into()))?;
+    let rows = measured.get("bodies").and_then(Value::as_array).ok_or_else(|| Failure::Internal("inspect.measure gave no body list".into()))?;
 
     let mut total_mass = 0.0;
     let mut report = Vec::with_capacity(rows.len());
@@ -515,7 +548,20 @@ pub struct BenchParams {
 
 impl Default for BenchParams {
     fn default() -> Self {
-        Self { nx: 60, ny: 30, iterations: 50, load: "cantilever".into(), volfrac: 0.5, rmin: 1.5, cg_tol: 1e-6, cg_max: 20_000, picture: true, solver: "multigrid".into(), part: String::new(), repeat: 1 }
+        Self {
+            nx: 60,
+            ny: 30,
+            iterations: 50,
+            load: "cantilever".into(),
+            volfrac: 0.5,
+            rmin: 1.5,
+            cg_tol: 1e-6,
+            cg_max: 20_000,
+            picture: true,
+            solver: "multigrid".into(),
+            part: String::new(),
+            repeat: 1,
+        }
     }
 }
 
@@ -601,16 +647,32 @@ fn solver_benchmark<H: Host>(host: &mut H, b: BenchParams) -> Result<Value, Fail
     let cells = p.nx * p.ny;
     if !b.part.is_empty() {
         if !(1..=10_000).contains(&b.repeat) {
-            return Err(Failure::refuse("repeat", Code::OutOfRange, format!("repeat is {}, outside 1 to 10000", b.repeat), "set repeat from 1 to 10000"));
+            return Err(Failure::refuse(
+                "repeat",
+                Code::OutOfRange,
+                format!("repeat is {}, outside 1 to 10000", b.repeat),
+                "set repeat from 1 to 10000",
+            ));
         }
         if cells.saturating_mul(b.repeat) > MAX_BENCH_PART_WORK {
-            return Err(Failure::refuse("repeat", Code::TooMuch, format!("nx x ny x repeat is over {MAX_BENCH_PART_WORK}, more than the fuel allows"), "lower repeat, nx or ny"));
+            return Err(Failure::refuse(
+                "repeat",
+                Code::TooMuch,
+                format!("nx x ny x repeat is over {MAX_BENCH_PART_WORK}, more than the fuel allows"),
+                "lower repeat, nx or ny",
+            ));
         }
-        return crate::topo2d::profile_part(&p, &b.part, b.repeat).map_err(|reason| Failure::refuse("part", Code::NotAChoice, reason, "use apply, setup or vcycle"));
+        return crate::topo2d::profile_part(&p, &b.part, b.repeat)
+            .map_err(|reason| Failure::refuse("part", Code::NotAChoice, reason, "use apply, setup or vcycle"));
     }
     let max_work = if p.solver == crate::topo2d::Solver::Jacobi { MAX_BENCH_WORK_JACOBI } else { MAX_BENCH_WORK_MULTIGRID };
     if cells.saturating_mul(p.max_iterations) > max_work {
-        return Err(Failure::refuse("iterations", Code::TooMuch, format!("nx x ny x iterations is over {max_work}, more than the fuel allows with this solver"), "lower iterations, nx or ny"));
+        return Err(Failure::refuse(
+            "iterations",
+            Code::TooMuch,
+            format!("nx x ny x iterations is over {max_work}, more than the fuel allows with this solver"),
+            "lower iterations, nx or ny",
+        ));
     }
     if host.cancelled() {
         return Err(Failure::Cancelled);
@@ -746,7 +808,11 @@ fn verify_report(fine: &crate::stress2d::Output, coarse: &crate::stress2d::Outpu
     let reason = if !(fine.converged() && coarse.converged()) {
         Some("a solve did not converge".to_string())
     } else if disp.is_nan() || disp > VERIFY_DISP_TOL {
-        Some(format!("the largest displacement moves {:.1} % between the two resolutions (at most {:.0} % allowed)", 100.0 * disp, 100.0 * VERIFY_DISP_TOL))
+        Some(format!(
+            "the largest displacement moves {:.1} % between the two resolutions (at most {:.0} % allowed)",
+            100.0 * disp,
+            100.0 * VERIFY_DISP_TOL
+        ))
     } else if peak.is_nan() || peak > VERIFY_PEAK_TOL {
         Some(format!(
             "the peak stress moves {:.1} % between the two resolutions (at most {:.0} % allowed): likely a sharp inside corner or the load or support edge; round the corner, or raise the resolution",
@@ -779,7 +845,11 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         return Err(Failure::refuse(
             "resolution",
             Code::OutOfRange,
-            format!("verify solves again at half the cells, so it needs a resolution of at least {} (got {})", 2 * VERIFY_MIN_RESOLUTION, p.resolution),
+            format!(
+                "verify solves again at half the cells, so it needs a resolution of at least {} (got {})",
+                2 * VERIFY_MIN_RESOLUTION,
+                p.resolution
+            ),
             "raise the resolution, or check without verify",
         ));
     }
@@ -791,12 +861,22 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     };
     for (field, value) in [("fixed", &p.fixed), ("load", &p.load)] {
         if value.trim().is_empty() || value.chars().count() > 2048 || value.chars().any(char::is_control) {
-            return Err(Failure::refuse(field, Code::BadText, format!("{field} is empty, too long or has control characters"), "name a face (e.g. F1:-x), its number, or a side such as -x; several with commas"));
+            return Err(Failure::refuse(
+                field,
+                Code::BadText,
+                format!("{field} is empty, too long or has control characters"),
+                "name a face (e.g. F1:-x), its number, or a side such as -x; several with commas",
+            ));
         }
     }
     let force = [number(E, "force_x", p.force_x)?, number(E, "force_y", p.force_y)?, number(E, "force_z", p.force_z)?];
     if p.body.chars().count() > 256 || p.body.chars().any(char::is_control) {
-        return Err(Failure::refuse("body", Code::BadText, "the body name is too long or has control characters", "give the body name as at most 256 printable characters"));
+        return Err(Failure::refuse(
+            "body",
+            Code::BadText,
+            "the body name is too long or has control characters",
+            "give the body name as at most 256 printable characters",
+        ));
     }
 
     let cycling = choice("stress-check", "cycling", &p.cycling)?;
@@ -808,7 +888,14 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     let row = match rows.as_slice() {
         [one] => *one,
         [] if p.body.trim().is_empty() => return Err(Failure::refuse("body", Code::NoSuchBody, "the design has no bodies", "make the part first")),
-        [] => return Err(Failure::refuse("body", Code::NoSuchBody, format!("no body named {}", truncate(p.body.trim(), 64)), "use a name from the design's body list")),
+        [] => {
+            return Err(Failure::refuse(
+                "body",
+                Code::NoSuchBody,
+                format!("no body named {}", truncate(p.body.trim(), 64)),
+                "use a name from the design's body list",
+            ));
+        }
         many => {
             let names: Vec<&str> = many.iter().filter_map(|b| b.get("name").and_then(Value::as_str)).take(10).collect();
             return Err(Failure::refuse("body", Code::NoSuchBody, "the design has several bodies", format!("name one: {}", names.join(", "))));
@@ -819,7 +906,12 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         return Err(Failure::refuse("body", Code::BadGeometry, format!("{body} cannot be measured: {error}"), "repair or rebuild the body"));
     }
     if row.get("closed").and_then(Value::as_bool) == Some(false) {
-        return Err(Failure::refuse("body", Code::BadGeometry, format!("{body} is not closed, so it has no inside to analyse"), "close the body (a solid, not a surface)"));
+        return Err(Failure::refuse(
+            "body",
+            Code::BadGeometry,
+            format!("{body} is not closed, so it has no inside to analyse"),
+            "close the body (a solid, not a surface)",
+        ));
     }
     let body_material = row.get("material").and_then(Value::as_str).unwrap_or("");
     let (material, source) = if p.material == "body" {
@@ -835,7 +927,12 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         let density = row.get("density_g_cm3").and_then(Value::as_f64);
         let matches = matches!((entry.density_kg_m3(), density), (Some(lib), Some(d)) if (d * 1000.0 - lib).abs() <= 1e-6 * lib);
         if !matches {
-            return Err(Failure::refuse("material", Code::MissingValues, format!("{body}'s material is named {} but its values do not match the library's", entry.name), "pick the material here"));
+            return Err(Failure::refuse(
+                "material",
+                Code::MissingValues,
+                format!("{body}'s material is named {} but its values do not match the library's", entry.name),
+                "pick the material here",
+            ));
         }
         (entry, "the body's material")
     } else {
@@ -844,12 +941,24 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     };
     let s = material.strengths();
     let (Some(e_gpa), Some(nu)) = (s.young_modulus_gpa, s.poisson_ratio) else {
-        return Err(Failure::refuse("material", Code::MissingValues, format!("{} has no stiffness values", material.name), "pick a material with a Young's modulus"));
+        return Err(Failure::refuse(
+            "material",
+            Code::MissingValues,
+            format!("{} has no stiffness values", material.name),
+            "pick a material with a Young's modulus",
+        ));
     };
     let (strength, basis) = match (s.yield_mpa, s.tensile_mpa) {
         (Some(y), _) => (y, "yield_strength"),
         (None, Some(t)) => (t, "tensile_strength"),
-        _ => return Err(Failure::refuse("material", Code::MissingValues, format!("{} has no strength values", material.name), "pick a material with a yield or tensile strength")),
+        _ => {
+            return Err(Failure::refuse(
+                "material",
+                Code::MissingValues,
+                format!("{} has no strength values", material.name),
+                "pick a material with a yield or tensile strength",
+            ));
+        }
     };
 
     // Geometry and faces.
@@ -869,7 +978,9 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         // all or nothing: a skipped vertex would shift every later index and give a wrong shape without an error
         .map(|ps| ps.iter().map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?])).collect::<Option<Vec<_>>>())
         .unwrap_or(Some(Vec::new()))
-        .ok_or_else(|| Failure::refuse("body", Code::BadGeometry, format!("{body}'s mesh has a vertex that is not three numbers"), "repair or rebuild the body"))?;
+        .ok_or_else(|| {
+            Failure::refuse("body", Code::BadGeometry, format!("{body}'s mesh has a vertex that is not three numbers"), "repair or rebuild the body")
+        })?;
     let triangles: Vec<[u32; 3]> = mesh
         .get("triangles")
         .and_then(Value::as_array)
@@ -882,9 +993,21 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
                 .collect::<Option<Vec<_>>>()
         })
         .unwrap_or(Some(Vec::new()))
-        .ok_or_else(|| Failure::refuse("body", Code::BadGeometry, format!("{body}'s mesh has a triangle that is not three vertex numbers"), "repair or rebuild the body"))?;
+        .ok_or_else(|| {
+            Failure::refuse(
+                "body",
+                Code::BadGeometry,
+                format!("{body}'s mesh has a triangle that is not three vertex numbers"),
+                "repair or rebuild the body",
+            )
+        })?;
     if triangles.len() > MAX_STRESS_TRIANGLES {
-        return Err(Failure::refuse("body", Code::TooMuch, format!("{body}'s mesh has {} triangles, more than the {MAX_STRESS_TRIANGLES} the stress check handles", triangles.len()), "simplify the body"));
+        return Err(Failure::refuse(
+            "body",
+            Code::TooMuch,
+            format!("{body}'s mesh has {} triangles, more than the {MAX_STRESS_TRIANGLES} the stress check handles", triangles.len()),
+            "simplify the body",
+        ));
     }
     let faces_json = host.run("model.faces", &json!({ "body": body }))?;
     let p3 = |v: Option<&Value>| -> Option<crate::stress2d::P3> {
@@ -931,7 +1054,8 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         e_mpa: e_gpa * 1000.0,
         nu,
     };
-    let out = check(&input).map_err(|reason| Failure::refuse("check", Code::Conflict, reason, "change the faces, the force or the plane the message names"))?;
+    let out = check(&input)
+        .map_err(|reason| Failure::refuse("check", Code::Conflict, reason, "change the faces, the force or the plane the message names"))?;
     // verify: the same case at half the resolution; settled when peak and displacement barely move
     let verification = if p.verify {
         if host.cancelled() {
@@ -941,7 +1065,14 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         let coarse_resolution = p.resolution / 2;
         let coarse = check(&Input { resolution: coarse_resolution, ..input })
             // lint-allow(flattened-error): the failure carries a message text that SolidCraft shows to the user
-            .map_err(|reason| Failure::refuse("verify", Code::NoResult, format!("the check at half the resolution failed: {reason}"), "raise the resolution, or check without verify"))?;
+            .map_err(|reason| {
+                Failure::refuse(
+                    "verify",
+                    Code::NoResult,
+                    format!("the check at half the resolution failed: {reason}"),
+                    "raise the resolution, or check without verify",
+                )
+            })?;
         Some(verify_report(&out, &coarse, coarse_resolution))
     } else {
         None
@@ -987,7 +1118,9 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         found_sf,
         sf
     ) + &match fatigue.as_ref().and_then(|f| f.safety_factor.map(|v| (f, v))) {
-        Some((f, v)) => format!("; fatigue ({}): safety factor {v:.2} against an endurance limit of {:.0} MPa", f.cycling, f.endurance_mpa.unwrap_or(0.0)),
+        Some((f, v)) => {
+            format!("; fatigue ({}): safety factor {v:.2} against an endurance limit of {:.0} MPa", f.cycling, f.endurance_mpa.unwrap_or(0.0))
+        }
         None => String::new(),
     };
     host.log(Level::Info, &verdict);
@@ -1100,7 +1233,14 @@ pub struct PlateLimits {
 }
 
 impl PlateLimits {
-    pub const PLUGIN: PlateLimits = PlateLimits { max_cells: MAX_PLATE_CELLS, max_work: MAX_PLATE_WORK, max_across: 240, max_iterations: 150, max_filter: 4.0, solver: crate::topo2d::Solver::Multigrid };
+    pub const PLUGIN: PlateLimits = PlateLimits {
+        max_cells: MAX_PLATE_CELLS,
+        max_work: MAX_PLATE_WORK,
+        max_across: 240,
+        max_iterations: 150,
+        max_filter: 4.0,
+        solver: crate::topo2d::Solver::Multigrid,
+    };
 }
 
 impl Default for PlateParams {
@@ -1163,11 +1303,19 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
     let mut turning: Vec<bool> = vec![false];
     let node = |i: usize, j: usize| i * (ny + 1) + j;
     let inside = |x: f64, y: f64, what: &str| -> Result<(), Failure<E>> {
-        if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) { Ok(()) } else { Err(bad(format!("{what} at {x}:{y} is outside the {w:.2} x {h:.2} mm plate"))) }
+        if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) {
+            Ok(())
+        } else {
+            Err(bad(format!("{what} at {x}:{y} is outside the {w:.2} x {h:.2} mm plate")))
+        }
     };
     // Cells whose centre passes `test`.
     let cells = |test: &dyn Fn(f64, f64) -> bool| -> Vec<usize> {
-        (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).filter(|&(i, j)| test((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell)).map(|(i, j)| i * ny + j).collect()
+        (0..nx)
+            .flat_map(|i| (0..ny).map(move |j| (i, j)))
+            .filter(|&(i, j)| test((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell))
+            .map(|(i, j)| i * ny + j)
+            .collect()
     };
     let edge_nodes = |name: &str| -> Option<Vec<usize>> {
         Some(match name {
@@ -1184,7 +1332,11 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
         inside(bx, by, what)?;
         let s = 0.5 * cell + 1e-9;
         let (x0, x1, y0, y1) = (ax.min(bx) - s, ax.max(bx) + s, ay.min(by) - s, ay.max(by) + s);
-        let found: Vec<usize> = (0..=nx).flat_map(|i| (0..=ny).map(move |j| (i, j))).filter(|&(i, j)| (x0..=x1).contains(&(i as f64 * cell)) && (y0..=y1).contains(&(j as f64 * cell))).map(|(i, j)| node(i, j)).collect();
+        let found: Vec<usize> = (0..=nx)
+            .flat_map(|i| (0..=ny).map(move |j| (i, j)))
+            .filter(|&(i, j)| (x0..=x1).contains(&(i as f64 * cell)) && (y0..=y1).contains(&(j as f64 * cell)))
+            .map(|(i, j)| node(i, j))
+            .collect();
         if found.is_empty() { Err(bad(format!("{what} {ax}:{ay}:{bx}:{by} holds no grid node"))) } else { Ok(found) }
     };
     // A hole (diameter d, centre x:y): its empty cells, its ring of kept cells and the nodes on its rim
@@ -1201,14 +1353,23 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
         let mut rim = Vec::new();
         for i in 0..=nx {
             for j in 0..=ny {
-                let around: Vec<usize> = [(i.wrapping_sub(1), j.wrapping_sub(1)), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j), (i, j)].iter().filter(|&&(a, b)| a < nx && b < ny).map(|&(a, b)| a * ny + b).collect();
+                let around: Vec<usize> = [(i.wrapping_sub(1), j.wrapping_sub(1)), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j), (i, j)]
+                    .iter()
+                    .filter(|&&(a, b)| a < nx && b < ny)
+                    .map(|&(a, b)| a * ny + b)
+                    .collect();
                 if around.iter().any(|e| set.contains(e)) && around.iter().any(|e| !set.contains(e)) {
                     rim.push(node(i, j));
                 }
             }
         }
         if empty.is_empty() || rim.is_empty() {
-            return Err(Failure::refuse("setup", Code::BadText, format!("{what} at {hx}:{hy} of {d} mm is smaller than the grid can show (cells of {cell:.2} mm)"), "make the hole at least two cells across, or raise cells"));
+            return Err(Failure::refuse(
+                "setup",
+                Code::BadText,
+                format!("{what} at {hx}:{hy} of {d} mm is smaller than the grid can show (cells of {cell:.2} mm)"),
+                "make the hole at least two cells across, or raise cells",
+            ));
         }
         Ok((empty, kept, rim))
     };
@@ -1225,7 +1386,8 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
         if groups.len() > crate::topo2d::MAX_CASES {
             return Err(bad(format!("{key}: at most {} load cases", crate::topo2d::MAX_CASES)));
         }
-        let items: Vec<(usize, &str)> = groups.iter().enumerate().flat_map(|(g, l)| l.split(',').map(str::trim).filter(|i| !i.is_empty()).map(move |i| (g, i))).collect();
+        let items: Vec<(usize, &str)> =
+            groups.iter().enumerate().flat_map(|(g, l)| l.split(',').map(str::trim).filter(|i| !i.is_empty()).map(move |i| (g, i))).collect();
         if items.len() > MAX_SETUP_ITEMS {
             return Err(bad(format!("{key}: at most {MAX_SETUP_ITEMS} items")));
         }
@@ -1253,7 +1415,9 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
                         "bottom" | "top" => (edge_nodes(item).unwrap_or_default(), 1),
                         "left" | "right" => (edge_nodes(item).unwrap_or_default(), 0),
                         _ => {
-                            let Some((nums, axis)) = item.rsplit_once(':') else { return Err(bad(format!("roller: {item:?} is not an edge or x0:y0:x1:y1:x|y"))) };
+                            let Some((nums, axis)) = item.rsplit_once(':') else {
+                                return Err(bad(format!("roller: {item:?} is not an edge or x0:y0:x1:y1:x|y")));
+                            };
                             let axis = match axis.trim() {
                                 "x" => 0,
                                 "y" => 1,
@@ -1303,7 +1467,8 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
                     let mut bounds: Vec<f64> = vec![0.0];
                     bounds.extend(on.windows(2).map(|p| 0.5 * (p.first().map_or(0.0, |a| a.0) + p.get(1).map_or(0.0, |b| b.0))));
                     bounds.push(len);
-                    let mut weights: Vec<f64> = bounds.windows(2).map(|b| (b.get(1).copied().unwrap_or(0.0) - b.first().copied().unwrap_or(0.0)).max(0.0)).collect();
+                    let mut weights: Vec<f64> =
+                        bounds.windows(2).map(|b| (b.get(1).copied().unwrap_or(0.0) - b.first().copied().unwrap_or(0.0)).max(0.0)).collect();
                     let sum: f64 = weights.iter().sum();
                     if sum <= 0.0 {
                         weights = vec![1.0; on.len()];
@@ -1313,7 +1478,12 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
                         forces.push((nd, fx * wgt / sum, fy * wgt / sum));
                         // the cells at a line load stay solid (a load pad): the load needs material to act on
                         let (i, j) = (nd / (ny + 1), nd % (ny + 1));
-                        c.keep.extend([(i.wrapping_sub(1), j.wrapping_sub(1)), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j), (i, j)].iter().filter(|&&(a, b)| a < nx && b < ny).map(|&(a, b)| a * ny + b));
+                        c.keep.extend(
+                            [(i.wrapping_sub(1), j.wrapping_sub(1)), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j), (i, j)]
+                                .iter()
+                                .filter(|&&(a, b)| a < nx && b < ny)
+                                .map(|&(a, b)| a * ny + b),
+                        );
                     }
                     total = fx.hypot(fy);
                 }
@@ -1326,12 +1496,15 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
                     c.keep.extend(kept);
                     let f = fx.hypot(fy);
                     if f > 0.0 {
-                        let weights: Vec<f64> = rim.iter().map(|&nd| {
-                            let (px, py) = at(nd);
-                            let (dx, dy) = (px - hx, py - hy);
-                            let r = dx.hypot(dy).max(f64::MIN_POSITIVE);
-                            ((dx * fx + dy * fy) / (r * f)).max(0.0)
-                        }).collect();
+                        let weights: Vec<f64> = rim
+                            .iter()
+                            .map(|&nd| {
+                                let (px, py) = at(nd);
+                                let (dx, dy) = (px - hx, py - hy);
+                                let r = dx.hypot(dy).max(f64::MIN_POSITIVE);
+                                ((dx * fx + dy * fy) / (r * f)).max(0.0)
+                            })
+                            .collect();
                         let sum: f64 = weights.iter().sum();
                         for (&nd, wgt) in rim.iter().zip(&weights) {
                             let share = if sum > 0.0 { wgt / sum } else { 1.0 / rim.len() as f64 };
@@ -1420,7 +1593,12 @@ fn plate_setup<E>(text: &str, nx: usize, ny: usize, cell: f64) -> Result<(crate:
     all.sort_unstable();
     all.dedup();
     if held_x.is_empty() || held_y.is_empty() || all.len() < 2 {
-        return Err(Failure::refuse("setup", Code::Conflict, "the supports leave the plate free to slide or turn: rollers hold one direction only", "add a fixed edge or box, a pin, or rollers that hold both x and y at two places or more"));
+        return Err(Failure::refuse(
+            "setup",
+            Code::Conflict,
+            "the supports leave the plate free to slide or turn: rollers hold one direction only",
+            "add a fixed edge or box, a pin, or rollers that hold both x and y at two places or more",
+        ));
     }
     if totals.len() > crate::topo2d::MAX_CASES {
         return Err(bad(format!("load: at most {} load cases", crate::topo2d::MAX_CASES)));
@@ -1436,7 +1614,15 @@ fn plate_grid(width: f64, height: f64, cells: usize, max_cells: usize) -> (usize
     let ratio = height / width;
     let max_nx = (max_cells as f64 / ratio).sqrt().floor() as usize;
     let nx0 = cells.min(max_nx.max(1));
-    let unit = |n: f64| if n <= 160.0 { 4.0 } else if n <= 320.0 { 8.0 } else { 16.0 };
+    let unit = |n: f64| {
+        if n <= 160.0 {
+            4.0
+        } else if n <= 320.0 {
+            8.0
+        } else {
+            16.0
+        }
+    };
     let snap = |v: f64, u: f64| ((u * (v / u).round()) as usize).max(u as usize);
     let rows = height / (width / nx0 as f64);
     let u = unit(rows.max(nx0 as f64));
@@ -1454,7 +1640,16 @@ fn plate_grid(width: f64, height: f64, cells: usize, max_cells: usize) -> (usize
 /// factor (plane stress with loads given in N does not depend on the modulus). The lightest that holds
 /// `needed_sf` first, then the others by mass.
 #[allow(clippy::too_many_arguments)]
-fn material_options(library: &Library, current: &crate::library::Material, volume_mm3: f64, deflection_mm: f64, max_deflection: f64, peak_mpa: f64, needed_sf: f64, thickness: f64) -> Value {
+fn material_options(
+    library: &Library,
+    current: &crate::library::Material,
+    volume_mm3: f64,
+    deflection_mm: f64,
+    max_deflection: f64,
+    peak_mpa: f64,
+    needed_sf: f64,
+    thickness: f64,
+) -> Value {
     let e_now = current.strengths().young_modulus_gpa.unwrap_or(0.0);
     let mut rows: Vec<(bool, f64, Value)> = library
         .materials
@@ -1467,19 +1662,23 @@ fn material_options(library: &Library, current: &crate::library::Material, volum
             let deflection = if e > 0.0 && e_now > 0.0 { deflection_mm * e_now / e } else { 0.0 };
             let stiff_enough = max_deflection <= 0.0 || deflection <= max_deflection;
             let passes = sf >= needed_sf && stiff_enough;
-            Some((passes, mass, json!({
-                "material": m.id,
-                "name": m.name,
-                "mass_g": round(mass, 2),
-                "deflection_mm": round(deflection, 4),
-                "safety_factor": if sf.is_finite() { json!(round(sf, 2)) } else { Value::Null },
-                "passes": passes,
-                "deflection_passes": (max_deflection > 0.0).then_some(stiff_enough),
-                "based_on": based_on,
-                // in-plane stress goes with 1 / thickness
-                "thickness_for_sf_mm": (sf.is_finite() && sf > 0.0).then(|| round(thickness * needed_sf / sf, 2)),
-                "current": m.id == current.id,
-            })))
+            Some((
+                passes,
+                mass,
+                json!({
+                    "material": m.id,
+                    "name": m.name,
+                    "mass_g": round(mass, 2),
+                    "deflection_mm": round(deflection, 4),
+                    "safety_factor": if sf.is_finite() { json!(round(sf, 2)) } else { Value::Null },
+                    "passes": passes,
+                    "deflection_passes": (max_deflection > 0.0).then_some(stiff_enough),
+                    "based_on": based_on,
+                    // in-plane stress goes with 1 / thickness
+                    "thickness_for_sf_mm": (sf.is_finite() && sf > 0.0).then(|| round(thickness * needed_sf / sf, 2)),
+                    "current": m.id == current.id,
+                }),
+            ))
         })
         .collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
@@ -1520,19 +1719,34 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let build = crate::overhang::Build::parse(choice(E, "build_direction", &p.build_direction)?)
         .ok_or_else(|| Failure::Internal(format!("build direction {:?} is in plugin.json but not known", p.build_direction)))?;
     if (build.along_y() && mirror_y) || (build.along_x() && mirror_x) {
-        return Err(Failure::refuse("build_direction", Code::Conflict, "a mirror plane across the build direction cannot be printed", "pick another symmetry, or a build direction along the mirror plane"));
+        return Err(Failure::refuse(
+            "build_direction",
+            Code::Conflict,
+            "a mirror plane across the build direction cannot be printed",
+            "pick another symmetry, or a build direction along the mirror plane",
+        ));
     }
     let max_deflection = number(E, "max_deflection_mm", p.max_deflection_mm)?;
     let repeat_x = integer(E, "repeat_x", p.repeat_x, None)?;
     let repeat_y = integer(E, "repeat_y", p.repeat_y, None)?;
     if (build.along_y() && repeat_y > 1) || (build.along_x() && repeat_x > 1) {
-        return Err(Failure::refuse("build_direction", Code::Conflict, "a pattern along the build direction cannot be printed as equal sections", "repeat across the build direction only, or pick another build direction"));
+        return Err(Failure::refuse(
+            "build_direction",
+            Code::Conflict,
+            "a pattern along the build direction cannot be printed as equal sections",
+            "repeat across the build direction only, or pick another build direction",
+        ));
     }
     integer(E, "cells", p.cells, Some((bounds(E, "cells")?.0 as usize, limits.max_across)))?;
     integer(E, "iterations", p.iterations, Some((bounds(E, "iterations")?.0 as usize, limits.max_iterations)))?;
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(Failure::refuse("name", Code::BadText, "the body name is empty, too long or has control characters", "give the body name as 1 to 64 printable characters"));
+        return Err(Failure::refuse(
+            "name",
+            Code::BadText,
+            "the body name is empty, too long or has control characters",
+            "give the body name as 1 to 64 printable characters",
+        ));
     }
     let load = match choice(E, "load_case", &p.load_case)? {
         "mbb" => LoadCase::Mbb,
@@ -1540,7 +1754,12 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         _ => LoadCase::Cantilever,
     };
     if load != LoadCase::Custom && !p.setup.trim().is_empty() {
-        return Err(Failure::refuse("setup", Code::Conflict, "setup is only read with load_case custom", "set load_case to custom, or leave setup empty"));
+        return Err(Failure::refuse(
+            "setup",
+            Code::Conflict,
+            "setup is only read with load_case custom",
+            "set load_case to custom, or leave setup empty",
+        ));
     }
     let material = library_material(library, &p.material)?;
     let strengths = material.strengths();
@@ -1561,20 +1780,40 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             .flatten()
             .filter(|c| (lo..=limits.max_across).contains(c))
             .find(|&c| fits(c))
-            .ok_or_else(|| Failure::refuse("repeat_x", Code::Conflict, format!("no grid of this plate divides into {repeat_x} x {repeat_y} equal sections of at least 4 cells"), "use fewer sections, or a plate whose sides fit them"))?;
+            .ok_or_else(|| {
+                Failure::refuse(
+                    "repeat_x",
+                    Code::Conflict,
+                    format!("no grid of this plate divides into {repeat_x} x {repeat_y} equal sections of at least 4 cells"),
+                    "use fewer sections, or a plate whose sides fit them",
+                )
+            })?;
     }
     let (nx, ny, cell) = plate_grid(width, height, cells_used, limits.max_cells);
     if height / cell < 3.5 {
-        return Err(Failure::refuse("height_mm", Code::Conflict, "too thin for the grid: the plate needs at least 4 cells across its height", "raise cells, or make the plate taller"));
+        return Err(Failure::refuse(
+            "height_mm",
+            Code::Conflict,
+            "too thin for the grid: the plate needs at least 4 cells across its height",
+            "raise cells, or make the plate taller",
+        ));
     }
     if !crate::mg2d::coarsest_is_direct_for(nx, ny) {
-        return Err(Failure::refuse("height_mm", Code::Conflict, "too tall and narrow for the solver", "make the plate wider compared with its height, or lower the cells"));
+        return Err(Failure::refuse(
+            "height_mm",
+            Code::Conflict,
+            "too tall and narrow for the solver",
+            "make the plate wider compared with its height, or lower the cells",
+        ));
     }
     if lightest && p.iterations < MIN_LIGHTEST_ITERATIONS {
         return Err(Failure::refuse(
             "iterations",
             Code::OutOfRange,
-            format!("goal lightest needs at least {MIN_LIGHTEST_ITERATIONS} iterations (given {}): the stress limit is reached step by step", p.iterations),
+            format!(
+                "goal lightest needs at least {MIN_LIGHTEST_ITERATIONS} iterations (given {}): the stress limit is reached step by step",
+                p.iterations
+            ),
             format!("set iterations to {MIN_LIGHTEST_ITERATIONS} or more, with fewer cells if the work limit stops it"),
         ));
     }
@@ -1641,31 +1880,46 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
                 },
                 limits.max_work,
             ),
-            format!(
-                "lower the iterations or the cells{}",
-                if weight > 1 { ", or drop the build direction" } else { "" }
-            ),
+            format!("lower the iterations or the cells{}", if weight > 1 { ", or drop the build direction" } else { "" }),
         ));
     }
     // Cells the cleanup keeps everything joined to: the fixed edge (left, or the custom held nodes).
     let seeds: Vec<usize> = if load == LoadCase::Custom {
-        custom.fixed_nodes.iter().copied().chain(custom.fixed_dofs.iter().map(|d| d / 2)).flat_map(|n| {
-            let (i, j) = (n / (ny + 1), n % (ny + 1));
-            [(i, j), (i.wrapping_sub(1), j), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j.wrapping_sub(1))]
-        }).filter(|&(i, j)| i < nx && j < ny).map(|(i, j)| i * ny + j).collect()
+        custom
+            .fixed_nodes
+            .iter()
+            .copied()
+            .chain(custom.fixed_dofs.iter().map(|d| d / 2))
+            .flat_map(|n| {
+                let (i, j) = (n / (ny + 1), n % (ny + 1));
+                [(i, j), (i.wrapping_sub(1), j), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j.wrapping_sub(1))]
+            })
+            .filter(|&(i, j)| i < nx && j < ny)
+            .map(|(i, j)| i * ny + j)
+            .collect()
     } else {
         (0..ny).collect()
     };
 
     // Everything is checked before the first edit.
     if body_names(host)?.iter().any(|b| b == &name) {
-        return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
+        return Err(Failure::refuse(
+            "name",
+            Code::Conflict,
+            format!("the design already has a body named {name:?}"),
+            "give the new body another name",
+        ));
     }
     // custom loads are in N already; the built-in cases use a unit force
     let to_mpa = if load == LoadCase::Custom { 1.0 } else { force } / (thickness * cell);
     let goal = if lightest {
         let Some((allowed_mpa, _)) = strengths.allowable_mpa(needed_sf) else {
-            return Err(Failure::refuse("material", Code::MissingValues, format!("{} has no yield or tensile strength for a stress limit", material.name), "pick a material with a strength"));
+            return Err(Failure::refuse(
+                "material",
+                Code::MissingValues,
+                format!("{} has no yield or tensile strength for a stress limit", material.name),
+                "pick a material with a strength",
+            ));
         };
         crate::topo2d::Goal::Lightest { limit: allowed_mpa / to_mpa, p_norm: 8.0, compliance_limits }
     } else {
@@ -1709,7 +1963,11 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
 
     let total = problem.max_iterations;
     let out = optimise(&problem, |it, i| {
-        let what = if lightest { format!("material {:.0} %, peak stress {:.0} % of the limit", 100.0 * i.volume, 100.0 * i.stress_ratio) } else { format!("compliance {:.3}", i.compliance) };
+        let what = if lightest {
+            format!("material {:.0} %, peak stress {:.0} % of the limit", 100.0 * i.volume, 100.0 * i.stress_ratio)
+        } else {
+            format!("compliance {:.3}", i.compliance)
+        };
         host.progress(0.05 + 0.65 * (it + 1) as f32 / total as f32, &format!("Iteration {} of {total}, {what}", it + 1));
         !host.cancelled()
     });
@@ -1760,7 +2018,9 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         let mut v: Vec<usize> = problem
             .load_vectors()
             .iter()
-            .flat_map(|f| (0..f.len() / 2).filter(move |&nd| f.get(2 * nd).copied().unwrap_or(0.0) != 0.0 || f.get(2 * nd + 1).copied().unwrap_or(0.0) != 0.0))
+            .flat_map(|f| {
+                (0..f.len() / 2).filter(move |&nd| f.get(2 * nd).copied().unwrap_or(0.0) != 0.0 || f.get(2 * nd + 1).copied().unwrap_or(0.0) != 0.0)
+            })
             .collect();
         v.sort_unstable();
         v.dedup();
@@ -1771,7 +2031,9 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
             .iter()
             .filter(|&&nd| {
                 let (i, j) = ((nd / (ny + 1)) as i64, (nd % (ny + 1)) as i64);
-                ![(i, j), (i - 1, j), (i, j - 1), (i - 1, j - 1)].iter().any(|&(a, b)| a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < ny && m.get(a, b))
+                ![(i, j), (i - 1, j), (i, j - 1), (i - 1, j - 1)]
+                    .iter()
+                    .any(|&(a, b)| a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < ny && m.get(a, b))
             })
             .count()
     };
@@ -1839,7 +2101,12 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let dropped = mask.keep_connected_to(&seeds);
     let kept_lost = problem.custom.keep.iter().filter(|&&c| !mask.get((c / ny) as i64, (c % ny) as i64)).count();
     if mask.count() == 0 {
-        return Err(Failure::refuse("params", Code::NoResult, "the optimiser left no material at the fixed edge", "raise volume_share or iterations"));
+        return Err(Failure::refuse(
+            "params",
+            Code::NoResult,
+            "the optimiser left no material at the fixed edge",
+            "raise volume_share or iterations",
+        ));
     }
     let rounded = mask.round_inside_corners(round_mm / cell);
     // the rounding only adds material, so it fills holes narrower than the fillet: the setup's own holes stay empty
@@ -1882,59 +2149,62 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let at_mm = |at: usize| json!([round(((at / ny) as f64 + 0.5) * cell, 2), round(((at % ny) as f64 + 0.5) * cell, 2)]);
     let strength = strengths.allowable_mpa(1.0);
     let estimate = |solved: &crate::topo2d::Analysis| {
-
-    // Strength estimate on the grid: stress at the cell centres of the result, the peak taken away from
-    // point loads and point supports (there a grid stress only grows with refinement).
-    let vm = crate::topo2d::cell_von_mises(&problem, &solved.u, &solid);
-    // Cells away from the points (the estimate) and the cells left out next to them: their peak grows
-    // as the cells shrink (a point force has no finite stress), so it is reported beside the estimate,
-    // with the cell size, not hidden.
-    let (mut counted, mut near): (Vec<_>, Vec<_>) = vm
-        .iter()
-        .enumerate()
-        .filter(|&(e, _)| solid.get(e).copied().unwrap_or(false))
-        .map(|(e, v)| (v * to_mpa, e))
-        .partition(|&(_, e)| !singular.get(e).copied().unwrap_or(false));
-    counted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // every solid cell next to a point: the near-point peak is all there is, and it says so
-    let near_only = counted.is_empty() && !near.is_empty();
-    if near_only {
-        std::mem::swap(&mut counted, &mut near);
-    }
-    match (counted.last().copied(), strength) {
-        (Some((peak, at)), Some((strength_mpa, based_on))) if peak > 0.0 && solved.converged() => {
-            let p99 = counted.get((counted.len() * 99 / 100).min(counted.len() - 1)).map_or(peak, |c| c.0);
-            let sf = strength_mpa / peak;
-            let near_peak = near.last().copied();
-            let near_sf = near_peak.map(|(v, _)| strength_mpa / v);
-            Some((json!({
-                "peak_von_mises_mpa": round(peak, 3),
-                "p99_von_mises_mpa": round(p99, 3),
-                "at_mm": at_mm(at),
-                "peak_read": if near_only { "near_points_only" } else { "away_from_points" },
-                "cell_mm": round(cell, 3),
-                "strength_mpa": round(strength_mpa, 1),
-                "based_on": based_on,
-                "safety_factor": round(sf, 2),
-                "needed": needed_sf,
-                "passes": sf >= needed_sf,
-                "near_points": near_peak.zip(near_sf).map(|((v, at), nsf)| json!({
-                    "peak_von_mises_mpa": round(v, 3),
-                    "at_mm": at_mm(at),
-                    "safety_factor": round(nsf, 2),
-                    "passes": nsf >= needed_sf,
-                    "note": "The largest stress in the cells within 2.5 cells of a point load or point support. A force on one point has no finite stress, so this grows on finer grids and is not a real value: it shows how much the part depends on the load or support being spread.",
-                })),
-                "note": if near_only {
-                    "Every solid cell lies within 2.5 cells of a point load or point support, so this peak is read there: it grows on finer grids and is not a real value. Spread the loads (a pad or hole ring in the setup) or use more cells, and rely on stress-check on the drawn body."
-                } else {
-                    "Plane stress at the cell centres of the optimiser's grid, read away from the cells within 2.5 cells of a point load or point support; the peak in those cells is in near_points. A quick estimate: it can differ from stress-check on its finer grid, which reads round edges at the surface and extrapolates the peak to the corners of a held edge (120 x 60 cantilever, 500 N: peak 16.6 MPa here, 13.9 MPa in stress-check; 99th percentile 10.0 and 9.8 MPa), so rely on stress-check on the drawn body."
-                },
-            }), sf, near_peak.zip(near_sf)))
+        // Strength estimate on the grid: stress at the cell centres of the result, the peak taken away from
+        // point loads and point supports (there a grid stress only grows with refinement).
+        let vm = crate::topo2d::cell_von_mises(&problem, &solved.u, &solid);
+        // Cells away from the points (the estimate) and the cells left out next to them: their peak grows
+        // as the cells shrink (a point force has no finite stress), so it is reported beside the estimate,
+        // with the cell size, not hidden.
+        let (mut counted, mut near): (Vec<_>, Vec<_>) = vm
+            .iter()
+            .enumerate()
+            .filter(|&(e, _)| solid.get(e).copied().unwrap_or(false))
+            .map(|(e, v)| (v * to_mpa, e))
+            .partition(|&(_, e)| !singular.get(e).copied().unwrap_or(false));
+        counted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // every solid cell next to a point: the near-point peak is all there is, and it says so
+        let near_only = counted.is_empty() && !near.is_empty();
+        if near_only {
+            std::mem::swap(&mut counted, &mut near);
         }
-        _ => None,
-    }
+        match (counted.last().copied(), strength) {
+            (Some((peak, at)), Some((strength_mpa, based_on))) if peak > 0.0 && solved.converged() => {
+                let p99 = counted.get((counted.len() * 99 / 100).min(counted.len() - 1)).map_or(peak, |c| c.0);
+                let sf = strength_mpa / peak;
+                let near_peak = near.last().copied();
+                let near_sf = near_peak.map(|(v, _)| strength_mpa / v);
+                Some((
+                    json!({
+                        "peak_von_mises_mpa": round(peak, 3),
+                        "p99_von_mises_mpa": round(p99, 3),
+                        "at_mm": at_mm(at),
+                        "peak_read": if near_only { "near_points_only" } else { "away_from_points" },
+                        "cell_mm": round(cell, 3),
+                        "strength_mpa": round(strength_mpa, 1),
+                        "based_on": based_on,
+                        "safety_factor": round(sf, 2),
+                        "needed": needed_sf,
+                        "passes": sf >= needed_sf,
+                        "near_points": near_peak.zip(near_sf).map(|((v, at), nsf)| json!({
+                            "peak_von_mises_mpa": round(v, 3),
+                            "at_mm": at_mm(at),
+                            "safety_factor": round(nsf, 2),
+                            "passes": nsf >= needed_sf,
+                            "note": "The largest stress in the cells within 2.5 cells of a point load or point support. A force on one point has no finite stress, so this grows on finer grids and is not a real value: it shows how much the part depends on the load or support being spread.",
+                        })),
+                        "note": if near_only {
+                            "Every solid cell lies within 2.5 cells of a point load or point support, so this peak is read there: it grows on finer grids and is not a real value. Spread the loads (a pad or hole ring in the setup) or use more cells, and rely on stress-check on the drawn body."
+                        } else {
+                            "Plane stress at the cell centres of the optimiser's grid, read away from the cells within 2.5 cells of a point load or point support; the peak in those cells is in near_points. A quick estimate: it can differ from stress-check on its finer grid, which reads round edges at the surface and extrapolates the peak to the corners of a held edge (120 x 60 cantilever, 500 N: peak 16.6 MPa here, 13.9 MPa in stress-check; 99th percentile 10.0 and 9.8 MPa), so rely on stress-check on the drawn body."
+                        },
+                    }),
+                    sf,
+                    near_peak.zip(near_sf),
+                ))
+            }
+            _ => None,
+        }
     };
     let mut per_case = Vec::with_capacity(cases);
     for (k, f) in problem.load_vectors().iter().enumerate() {
@@ -1957,10 +2227,13 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     let too_bent: Vec<(usize, f64)> = per_case
         .iter()
         .enumerate()
-        .filter(|(k, c)| max_deflection > 0.0 && (load != LoadCase::Custom || case_totals.get(*k).copied().unwrap_or(0.0) > 0.0) && c.1 > max_deflection)
+        .filter(|(k, c)| {
+            max_deflection > 0.0 && (load != LoadCase::Custom || case_totals.get(*k).copied().unwrap_or(0.0) > 0.0) && c.1 > max_deflection
+        })
         .map(|(k, c)| (k + 1, c.1))
         .collect();
-    let peak_mpa = per_case.iter().filter_map(|c| c.2.as_ref()).filter_map(|e| e.0.get("peak_von_mises_mpa").and_then(Value::as_f64)).fold(0.0, f64::max);
+    let peak_mpa =
+        per_case.iter().filter_map(|c| c.2.as_ref()).filter_map(|e| e.0.get("peak_von_mises_mpa").and_then(Value::as_f64)).fold(0.0, f64::max);
     let deflection_max = per_case.iter().map(|c| c.1).fold(0.0, f64::max);
     let case_rows: Vec<Value> = per_case
         .iter()
@@ -2048,11 +2321,17 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         warnings.push(format!("{unsolved} of the optimiser's {} stiffness solves did not converge{why}; the shape may be off.", out.history.len()));
     }
     if !all_converged {
-        warnings.push("The stiffness check of the result did not converge; its deflection and strength estimate are unreliable (no strength estimate given).".into());
+        warnings.push(
+            "The stiffness check of the result did not converge; its deflection and strength estimate are unreliable (no strength estimate given)."
+                .into(),
+        );
     }
     let last_ratio = out.history.last().map_or(0.0, |i| i.stress_ratio);
     if cells_used != p.cells {
-        warnings.push(format!("Used {cells_used} cells across (not {}) so that the grid divides into the {repeat_x} x {repeat_y} equal sections of the pattern.", p.cells));
+        warnings.push(format!(
+            "Used {cells_used} cells across (not {}) so that the grid divides into the {repeat_x} x {repeat_y} equal sections of the pattern.",
+            p.cells
+        ));
     }
     // the setup's keep areas and holes repeat only when the user put them in every section
     let repeats = |cells: &[usize]| -> bool {
@@ -2067,7 +2346,14 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         warnings.push("The pattern repeats the optimised shape, not the setup's keep areas, holes and rings: put those in every section yourself if they should repeat.".into());
     }
     for (k, d) in &too_bent {
-        warnings.push(format!("Load case {k} deflects {d:.3} mm, more than the {max_deflection} mm limit{}.", if lightest { " on the drawn part: give it more iterations or cells, or a thicker plate" } else { ": goal lightest keeps to the limit, or raise the material share or the thickness" }));
+        warnings.push(format!(
+            "Load case {k} deflects {d:.3} mm, more than the {max_deflection} mm limit{}.",
+            if lightest {
+                " on the drawn part: give it more iterations or cells, or a thicker plate"
+            } else {
+                ": goal lightest keeps to the limit, or raise the material share or the thickness"
+            }
+        ));
     }
     if max_deflection > 0.0 && load == LoadCase::Custom && case_totals.iter().any(|t| *t <= 0.0) {
         warnings.push("A load case with only a moment has no force to weigh a deflection with: the deflection limit does not apply to it.".into());
@@ -2096,7 +2382,8 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
     }
     // Printing check of the finished shape: solid cells with nothing solid under them (45 degrees, as
     // the optimiser limited it). The outline smoothing and the fillets can still leave a few.
-    let unsupported = (build != crate::overhang::Build::None).then(|| crate::overhang::Overhang::new(nx, ny, build, vec![crate::overhang::Kind::Free; nx * ny]).unsupported(&solid));
+    let unsupported = (build != crate::overhang::Build::None)
+        .then(|| crate::overhang::Overhang::new(nx, ny, build, vec![crate::overhang::Kind::Free; nx * ny]).unsupported(&solid));
     if let Some(u) = unsupported
         && u > 0
     {
@@ -2122,8 +2409,12 @@ pub fn optimise_plate<H: Host>(host: &mut H, library: &Library, p: PlateParams, 
         warnings.push(format!("Dropped {dropped} cells that were not connected to the fixed edge."));
     }
     let load_note = match p.load_case.as_str() {
-        "mbb" => "MBB half beam: the left edge is a symmetry plane (cannot move sideways), the bottom-right corner rolls, the force acts down at the top-left corner",
-        "custom" => "Custom: the setup's edges are held, its loads act on the nearest grid nodes, its keep areas and hole rings stay solid and its holes stay empty",
+        "mbb" => {
+            "MBB half beam: the left edge is a symmetry plane (cannot move sideways), the bottom-right corner rolls, the force acts down at the top-left corner"
+        }
+        "custom" => {
+            "Custom: the setup's edges are held, its loads act on the nearest grid nodes, its keep areas and hole rings stay solid and its holes stay empty"
+        }
         _ => "Cantilever: the left edge is fixed, the force acts down at the middle of the right edge",
     };
     host.log(Level::Info, &format!("{name}: {} outlines, {mass_g:.1} g, {deflection_mm:.3} mm deflection (estimate)", loops.len()));
@@ -2268,10 +2559,22 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     use crate::truss::{Spec, design};
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(Failure::refuse("name", Code::BadText, "the body name is empty, too long or has control characters", "give the body name as 1 to 64 printable characters"));
+        return Err(Failure::refuse(
+            "name",
+            Code::BadText,
+            "the body name is empty, too long or has control characters",
+            "give the body name as 1 to 64 printable characters",
+        ));
     }
     const E: &str = "bar-bracket";
-    for (field, v) in [("reach_mm", p.reach_mm), ("plate_width_mm", p.plate_width_mm), ("plate_height_mm", p.plate_height_mm), ("plate_thickness_mm", p.plate_thickness_mm), ("pad_mm", p.pad_mm), ("min_diameter_mm", p.min_diameter_mm)] {
+    for (field, v) in [
+        ("reach_mm", p.reach_mm),
+        ("plate_width_mm", p.plate_width_mm),
+        ("plate_height_mm", p.plate_height_mm),
+        ("plate_thickness_mm", p.plate_thickness_mm),
+        ("pad_mm", p.pad_mm),
+        ("min_diameter_mm", p.min_diameter_mm),
+    ] {
         number(E, field, v)?;
     }
     integer(E, "grid", p.grid, None)?;
@@ -2279,11 +2582,21 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     // rules across fields (truss::check holds the same as a net under the native callers)
     let plate_side = p.plate_width_mm.min(p.plate_height_mm);
     if p.pad_mm > plate_side {
-        return Err(Failure::refuse("pad_mm", Code::Conflict, format!("the {} mm pad is larger than the plate's {plate_side} mm side", p.pad_mm), "a smaller pad_mm or a larger plate"));
+        return Err(Failure::refuse(
+            "pad_mm",
+            Code::Conflict,
+            format!("the {} mm pad is larger than the plate's {plate_side} mm side", p.pad_mm),
+            "a smaller pad_mm or a larger plate",
+        ));
     }
     let gap = p.reach_mm - p.pad_mm - p.plate_thickness_mm;
     if gap < 10.0 {
-        return Err(Failure::refuse("reach_mm", Code::Conflict, format!("{gap} mm between plate and pad, at least 10 needed"), "a longer reach_mm, or a smaller pad_mm or plate_thickness_mm"));
+        return Err(Failure::refuse(
+            "reach_mm",
+            Code::Conflict,
+            format!("{gap} mm between plate and pad, at least 10 needed"),
+            "a longer reach_mm, or a smaller pad_mm or plate_thickness_mm",
+        ));
     }
     let down = number(E, "force_down_n", p.force_down_n)?;
     let side = number(E, "force_side_n", p.force_side_n)?;
@@ -2292,12 +2605,22 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     let hole = number(E, "hole_mm", p.hole_mm)?;
     let sink = number(E, "sink_mm", p.sink_mm)?;
     if sink < hole {
-        return Err(Failure::refuse("sink_mm", Code::Conflict, format!("the countersink ({sink} mm) is narrower than the hole ({hole} mm)"), "make sink_mm at least hole_mm"));
+        return Err(Failure::refuse(
+            "sink_mm",
+            Code::Conflict,
+            format!("the countersink ({sink} mm) is narrower than the hole ({hole} mm)"),
+            "make sink_mm at least hole_mm",
+        ));
     }
     // a 90 degree countersink is (sink - hole) / 2 deep: deeper than the plate, the head cannot sit flush
     let sink_depth = 0.5 * (sink - hole);
     if p.plate_thickness_mm.is_finite() && sink_depth >= p.plate_thickness_mm {
-        return Err(Failure::refuse("sink_mm", Code::Conflict, format!("the countersink is {sink_depth:.2} mm deep, not less than the {} mm plate", p.plate_thickness_mm), "a smaller sink_mm or a thicker plate"));
+        return Err(Failure::refuse(
+            "sink_mm",
+            Code::Conflict,
+            format!("the countersink is {sink_depth:.2} mm deep, not less than the {} mm plate", p.plate_thickness_mm),
+            "a smaller sink_mm or a thicker plate",
+        ));
     }
     if down + side <= 0.0 {
         return Err(Failure::refuse("force_down_n", Code::Conflict, "both forces are 0 N", "give a down or a side force"));
@@ -2307,7 +2630,14 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         let parsed = t.split_once(':').and_then(|(y, z)| Some([y.trim().parse::<f64>().ok()?, z.trim().parse::<f64>().ok()?]));
         match parsed {
             Some(h) if h.iter().all(|v| v.is_finite()) => holes.push(h),
-            _ => return Err(Failure::refuse("holes", Code::BadText, format!("{:?} is not a hole position", truncate(t, 32)), "write each hole as y:z in mm, several with commas")),
+            _ => {
+                return Err(Failure::refuse(
+                    "holes",
+                    Code::BadText,
+                    format!("{:?} is not a hole position", truncate(t, 32)),
+                    "write each hole as y:z in mm, several with commas",
+                ));
+            }
         }
     }
     let material = library_material(library, &p.material)?;
@@ -2320,12 +2650,19 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     let layers = match choice(E, "print", &p.print)? {
         "none" => None,
         print => {
-            let axis = match print { "x" => 0, "y" => 1, _ => 2 };
+            let axis = match print {
+                "x" => 0,
+                "y" => 1,
+                _ => 2,
+            };
             match st.z_tensile_mpa {
                 Some(z) => Some((axis, (strength / z).max(1.0))),
                 // metals, wrought or powder bed: no across-layer value in the library, so no layer check
                 None => {
-                    warnings.push(format!("{} has no strength across the layers in the library, so the print layers are not checked (as print none).", material.name));
+                    warnings.push(format!(
+                        "{} has no strength across the layers in the library, so the print layers are not checked (as print none).",
+                        material.name
+                    ));
                     None
                 }
             }
@@ -2364,10 +2701,20 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
         return Err(Failure::Cancelled);
     }
     if holes.iter().any(|h| h[0].abs() > 0.5 * spec.plate_w - 0.5 * sink || h[1].abs() > 0.5 * spec.plate_h - 0.5 * sink) {
-        return Err(Failure::refuse("holes", Code::Conflict, "a hole or its countersink is not on the plate", "move the hole inside the plate, or make the plate larger"));
+        return Err(Failure::refuse(
+            "holes",
+            Code::Conflict,
+            "a hole or its countersink is not on the plate",
+            "move the hole inside the plate, or make the plate larger",
+        ));
     }
     if body_names(host)?.iter().any(|b| b == &name) {
-        return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
+        return Err(Failure::refuse(
+            "name",
+            Code::Conflict,
+            format!("the design already has a body named {name:?}"),
+            "give the new body another name",
+        ));
     }
     host.progress(0.05, "Choosing and sizing the bars");
     let d = design(&spec).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "change the loads, the material or the sizes"))?;
@@ -2485,7 +2832,6 @@ pub fn bar_bracket<H: Host>(host: &mut H, library: &Library, p: BarBracketParams
     }))
 }
 
-
 /// Above this much join time the remaining bar-bracket pieces become separate bodies (of the 30 s limit).
 const JOIN_BUDGET_MS: f64 = 10_000.0;
 /// At most this many joins in one call, whatever the host reports.
@@ -2545,7 +2891,11 @@ fn bar_bracket_pieces(d: &crate::truss::Design, plate_t: f64, pad: f64) -> Vec<P
     }
     for (k, (n, dj)) in d.nodes.iter().zip(&thickest).enumerate() {
         if *dj > 0.0 && !held(k) && k != d.tip {
-            out.push(Piece { command: "solid.sphere", args: json!({"diameter": round(1.2 * dj, 3), "center": n.map(|v| round(v, 4))}), label: format!("joint {k}") });
+            out.push(Piece {
+                command: "solid.sphere",
+                args: json!({"diameter": round(1.2 * dj, 3), "center": n.map(|v| round(v, 4))}),
+                label: format!("joint {k}"),
+            });
         }
     }
     out
@@ -2651,7 +3001,10 @@ fn topo3d_command(spec: &crate::topo3d::Spec, more: &str, material: &str, name: 
     }
     words.push(shell_word(&format!("name={name}")));
     words.push("out=block".into());
-    format!("{}, then solidcraft-cli run block/script.json --save block.sc and open block.sc (build topo3d once with cargo build --release in the plugin's repository)", words.join(" "))
+    format!(
+        "{}, then solidcraft-cli run block/script.json --save block.sc and open block.sc (build topo3d once with cargo build --release in the plugin's repository)",
+        words.join(" ")
+    )
 }
 
 /// Optimises a box with [`crate::topo3d`] and builds the cells it keeps: one sketch and extrude per run of
@@ -2661,7 +3014,12 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     const E: &str = "optimise-block";
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(Failure::refuse("name", Code::BadText, "the body name is empty, too long or has control characters", "give the body name as 1 to 64 printable characters"));
+        return Err(Failure::refuse(
+            "name",
+            Code::BadText,
+            "the body name is empty, too long or has control characters",
+            "give the body name as 1 to 64 printable characters",
+        ));
     }
     let size = [number(E, "width_mm", p.width_mm)?, number(E, "depth_mm", p.depth_mm)?, number(E, "height_mm", p.height_mm)?];
     let force = [number(E, "force_x_n", p.force_x_n)?, number(E, "force_y_n", p.force_y_n)?, number(E, "force_z_n", p.force_z_n)?];
@@ -2673,16 +3031,24 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     let cells = integer(E, "cells", p.cells, None)?;
     let iterations = integer(E, "iterations", p.iterations, None)?;
     let side = choice(E, "fixed_side", &p.fixed_side)?;
-    let (_, axis, max) = SIDES.iter().find(|s| s.0 == side).copied().ok_or_else(|| Failure::Internal(format!("side {side} is in plugin.json but not known")))?;
+    let (_, axis, max) =
+        SIDES.iter().find(|s| s.0 == side).copied().ok_or_else(|| Failure::Internal(format!("side {side} is in plugin.json but not known")))?;
     // checked even when hidden (load_at opposite), as every declared field is
     let given = [number(E, "load_x_mm", p.load_x_mm)?, number(E, "load_y_mm", p.load_y_mm)?, number(E, "load_z_mm", p.load_z_mm)?];
     let load_point = match choice(E, "load_at", &p.load_at)? {
         "point" => given,
         // the middle of the face opposite the held one
-        _ => std::array::from_fn(|k| if k == axis { if max { 0.0 } else { size.get(k).copied().unwrap_or(0.0) } } else { 0.5 * size.get(k).copied().unwrap_or(0.0) }),
+        _ => std::array::from_fn(|k| {
+            if k == axis { if max { 0.0 } else { size.get(k).copied().unwrap_or(0.0) } } else { 0.5 * size.get(k).copied().unwrap_or(0.0) }
+        }),
     };
     if load_point.iter().zip(&size).any(|(l, s)| *l > *s) {
-        return Err(Failure::refuse("load_x_mm", Code::Conflict, "the load point lies outside the box", "give a load point inside the box (0 to width, depth, height)"));
+        return Err(Failure::refuse(
+            "load_x_mm",
+            Code::Conflict,
+            "the load point lies outside the box",
+            "give a load point inside the box (0 to width, depth, height)",
+        ));
     }
     let material = library_material(library, &p.material)?;
     let st = material.strengths();
@@ -2691,37 +3057,79 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     };
     let strength = st.yield_mpa.or(st.tensile_mpa).ok_or_else(|| Failure::Internal(format!("{} has no strength", material.id)))?;
     if p.more_loads.chars().count() > 400 || p.more_loads.chars().any(char::is_control) {
-        return Err(Failure::refuse("more_loads", Code::BadText, "the further loads are too long or have control characters", "give each load as X:Y:Z:FX:FY:FZ, loads split by ;"));
+        return Err(Failure::refuse(
+            "more_loads",
+            Code::BadText,
+            "the further loads are too long or have control characters",
+            "give each load as X:Y:Z:FX:FY:FZ, loads split by ;",
+        ));
     }
-    let extra = more_loads(&p.more_loads).map_err(|reason| Failure::refuse("more_loads", Code::BadText, reason, "give each load as X:Y:Z:FX:FY:FZ (mm, N), at most 3, split by ;"))?;
+    let extra = more_loads(&p.more_loads)
+        .map_err(|reason| Failure::refuse("more_loads", Code::BadText, reason, "give each load as X:Y:Z:FX:FY:FZ (mm, N), at most 3, split by ;"))?;
     if extra.iter().any(|(_, f)| f.iter().all(|v| *v == 0.0)) {
-        return Err(Failure::refuse("more_loads", Code::Conflict, "a further load has no force", "give each further load a force along at least one axis"));
+        return Err(Failure::refuse(
+            "more_loads",
+            Code::Conflict,
+            "a further load has no force",
+            "give each further load a force along at least one axis",
+        ));
     }
     if extra.iter().any(|(at, _)| at.iter().zip(&size).any(|(l, s)| *l < 0.0 || *l > *s)) {
-        return Err(Failure::refuse("more_loads", Code::Conflict, "a further load point lies outside the box", "give load points inside the box (0 to width, depth, height)"));
+        return Err(Failure::refuse(
+            "more_loads",
+            Code::Conflict,
+            "a further load point lies outside the box",
+            "give load points inside the box (0 to width, depth, height)",
+        ));
     }
     let loads: Vec<([f64; 3], [f64; 3])> = std::iter::once((load_point, force)).chain(extra).collect();
     let plate = choice(E, "build_plate", &p.build_plate)?;
-    let spec = Spec { size, cells, fixed_side: side.to_string(), loads: loads.clone(), share, e_mpa: e_gpa * 1000.0, nu: st.poisson_ratio.unwrap_or(0.33), iterations, build_plate: plate.to_string() };
-    let problem = spec.problem().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the box, the held face or the load point"))?;
+    let spec = Spec {
+        size,
+        cells,
+        fixed_side: side.to_string(),
+        loads: loads.clone(),
+        share,
+        e_mpa: e_gpa * 1000.0,
+        nu: st.poisson_ratio.unwrap_or(0.33),
+        iterations,
+        build_plate: plate.to_string(),
+    };
+    let problem =
+        spec.problem().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the box, the held face or the load point"))?;
     // shortcut: an estimate, not SolidCraft's own count; read craft:host/limits fuel-left once the plugin needs SolidCraft 0.63+
     let fuel = block_fuel(problem.grid.cells(), iterations, loads.len());
     if p.outside || fuel > MAX_BLOCK_FUEL {
         let command = topo3d_command(&spec, &p.more_loads, &p.material, &name);
         return Err(if p.outside {
-            Failure::refuse("outside", Code::NoResult, "Calculate outside SolidCraft is ticked, so nothing was calculated here", format!("run {command}"))
+            Failure::refuse(
+                "outside",
+                Code::NoResult,
+                "Calculate outside SolidCraft is ticked, so nothing was calculated here",
+                format!("run {command}"),
+            )
         } else {
             Failure::refuse(
                 "cells",
                 Code::TooMuch,
-                format!("{} cells x {iterations} iterations x {} load case(s) needs about {:.0} billion fuel, more than the 100 billion one plugin call gets", problem.grid.cells(), loads.len(), fuel / 1e9),
+                format!(
+                    "{} cells x {iterations} iterations x {} load case(s) needs about {:.0} billion fuel, more than the 100 billion one plugin call gets",
+                    problem.grid.cells(),
+                    loads.len(),
+                    fuel / 1e9
+                ),
                 format!("lower Cells or Design iterations, or calculate it outside SolidCraft: {command}"),
             )
         });
     }
     let before = body_names(host)?;
     if before.iter().any(|b| b == &name) {
-        return Err(Failure::refuse("name", Code::Conflict, format!("the design already has a body named {name:?}"), "give the new body another name"));
+        return Err(Failure::refuse(
+            "name",
+            Code::Conflict,
+            format!("the design already has a body named {name:?}"),
+            "give the new body another name",
+        ));
     }
     if host.cancelled() {
         return Err(Failure::Cancelled);
@@ -2730,7 +3138,10 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     host.progress(0.02, &format!("Optimising {nx} x {ny} x {nz} cells"));
     let mut stopped = false;
     let outcome = optimise(&problem, |i, row| {
-        host.progress(0.02 + 0.8 * (i + 1) as f32 / iterations.max(1) as f32, &format!("Iteration {} of {iterations}, material share {:.2}", i + 1, row.volume));
+        host.progress(
+            0.02 + 0.8 * (i + 1) as f32 / iterations.max(1) as f32,
+            &format!("Iteration {} of {iterations}, material share {:.2}", i + 1, row.volume),
+        );
         stopped = host.cancelled();
         !stopped
     })
@@ -2741,14 +3152,20 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     let (solid, added) = solid_cells(&problem, &outcome);
     let loose = unsupported(&problem, &solid);
     host.progress(0.84, "Checking the design as built");
-    let checks = check_solid(&problem, &solid).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
+    let checks =
+        check_solid(&problem, &solid).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
     let cases: Vec<&crate::stress3d::CaseResult> = checks.iter().filter_map(|a| a.cases.first()).collect();
     if cases.len() != loads.len() {
         return Err(Failure::Internal("the check returned no result".into()));
     }
     // the worst load case
-    let case = cases.iter().copied().max_by(|a, b| a.max_vm_away.total_cmp(&b.max_vm_away)).ok_or_else(|| Failure::Internal("the check returned no result".into()))?;
-    let (commands, _) = build_commands(&problem.grid, &solid, &outcome.density, &name).map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
+    let case = cases
+        .iter()
+        .copied()
+        .max_by(|a, b| a.max_vm_away.total_cmp(&b.max_vm_away))
+        .ok_or_else(|| Failure::Internal("the check returned no result".into()))?;
+    let (commands, _) = build_commands(&problem.grid, &solid, &outcome.density, &name)
+        .map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "a larger material share or more cells"))?;
     if host.cancelled() {
         return Err(Failure::Cancelled);
     }
@@ -2795,7 +3212,11 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
         warnings.push(format!("{n} cells have nothing under them when printed on the {plate} face (often cells kept at the load, or added where pieces met at an edge); they need support."));
     }
     if !extra.is_empty() {
-        warnings.push(format!("The design is {} separate pieces that meet only at the held face: {name} and {}. Mass and volume are for {name} alone.", extra.len() + 1, extra.join(", ")));
+        warnings.push(format!(
+            "The design is {} separate pieces that meet only at the held face: {name} and {}. Mass and volume are for {name} alone.",
+            extra.len() + 1,
+            extra.join(", ")
+        ));
     }
     host.log(Level::Info, &format!("{name}: {built} of {} cells", problem.grid.cells()));
     Ok(json!({
@@ -2862,7 +3283,11 @@ pub fn quick_design<H: Host>(host: &mut H, library: &Library, p: QuickParams) ->
     let material = library_material(library, &p.material)?;
     use crate::library::Family;
     let plastic = material.family == Family::Polymer;
-    let sf = match material.family { Family::Polymer => 4.0, Family::Metal => 2.0, _ => 3.0 };
+    let sf = match material.family {
+        Family::Polymer => 4.0,
+        Family::Metal => 2.0,
+        _ => 3.0,
+    };
     let newtons = kg * 9.81;
     let base = if kind == "shelf" { "Shelf bracket" } else { "Wall bracket" };
     let taken = body_names(host)?;
@@ -2877,32 +3302,75 @@ pub fn quick_design<H: Host>(host: &mut H, library: &Library, p: QuickParams) ->
         let cell = size / 64.0;
         let height = 52.0 * cell;
         let force = newtons * QUICK_KNOCK;
-        let strength = material.strengths().allowable_mpa(1.0).map(|a| a.0)
-            .ok_or_else(|| Failure::refuse("material", Code::MissingValues, format!("{} has no strength in the library", material.name), "choose a material with a yield or tensile strength"))?;
+        let strength = material.strengths().allowable_mpa(1.0).map(|a| a.0).ok_or_else(|| {
+            Failure::refuse(
+                "material",
+                Code::MissingValues,
+                format!("{} has no strength in the library", material.name),
+                "choose a material with a yield or tensile strength",
+            )
+        })?;
         let thickness = round((SHELF_STRESS * 1.05 * force * sf / (strength * size)).max(3.0), 1);
         let setup = format!("fixed=left; keep=0:{}:{size}:{height}; line=0:{height}:{size}:{height}:0:{}", height - cell, -force);
-        let r = optimise_plate(host, library, PlateParams {
-            width_mm: size, height_mm: height, thickness_mm: thickness, material: material.id.clone(),
-            load_case: "custom".into(), setup, goal: "stiffness".into(), volume_share: 0.3, safety_factor: sf,
-            cells: 64, iterations: 150, round_mm: (0.02 * size).max(2.0), name: name.clone(), ..PlateParams::default()
-        }, PlateLimits::PLUGIN)?;
+        let r = optimise_plate(
+            host,
+            library,
+            PlateParams {
+                width_mm: size,
+                height_mm: height,
+                thickness_mm: thickness,
+                material: material.id.clone(),
+                load_case: "custom".into(),
+                setup,
+                goal: "stiffness".into(),
+                volume_share: 0.3,
+                safety_factor: sf,
+                cells: 64,
+                iterations: 150,
+                round_mm: (0.02 * size).max(2.0),
+                name: name.clone(),
+                ..PlateParams::default()
+            },
+            PlateLimits::PLUGIN,
+        )?;
         let mass = r.pointer("/design/mass_g").and_then(Value::as_f64);
         let sf_found = r.pointer("/strength_estimate/safety_factor").and_then(Value::as_f64);
         (r, mass, sf_found)
     } else {
-        let r = bar_bracket(host, library, BarBracketParams {
-            reach_mm: size, force_down_n: newtons, force_side_n: 0.3 * newtons, knock: QUICK_KNOCK,
-            material: material.id.clone(), safety_factor: sf, print: if plastic { "x".into() } else { "none".into() },
-            name: name.clone(), ..BarBracketParams::default()
-        })?;
+        let r = bar_bracket(
+            host,
+            library,
+            BarBracketParams {
+                reach_mm: size,
+                force_down_n: newtons,
+                force_side_n: 0.3 * newtons,
+                knock: QUICK_KNOCK,
+                material: material.id.clone(),
+                safety_factor: sf,
+                print: if plastic { "x".into() } else { "none".into() },
+                name: name.clone(),
+                ..BarBracketParams::default()
+            },
+        )?;
         let mass = r.pointer("/summary/mass_g").and_then(Value::as_f64);
-        let sf_found = r.pointer("/summary/lowest_sf_strength").and_then(Value::as_f64).zip(r.pointer("/summary/lowest_sf_buckling").and_then(Value::as_f64)).map(|(a, b)| a.min(b));
+        let sf_found = r
+            .pointer("/summary/lowest_sf_strength")
+            .and_then(Value::as_f64)
+            .zip(r.pointer("/summary/lowest_sf_buckling").and_then(Value::as_f64))
+            .map(|(a, b)| a.min(b));
         (r, mass, sf_found)
     };
     let strong = match sf_found {
-        Some(f) if f > 20.0 => format!("more than 20 times stronger than {kg} kg needs, because it is built at the thinnest size allowed ({})", if kind == "shelf" { "3 mm plate" } else { "5 mm bars" }),
-        Some(f) if f >= sf => format!("{} times stronger than {kg} kg needs (asked for {sf}x, the weight already times {QUICK_KNOCK} for knocks)", round(f, 1)),
-        Some(f) => format!("only {} times stronger than {kg} kg needs, under the {sf}x asked for: choose a stronger material or less weight", round(f, 1)),
+        Some(f) if f > 20.0 => format!(
+            "more than 20 times stronger than {kg} kg needs, because it is built at the thinnest size allowed ({})",
+            if kind == "shelf" { "3 mm plate" } else { "5 mm bars" }
+        ),
+        Some(f) if f >= sf => {
+            format!("{} times stronger than {kg} kg needs (asked for {sf}x, the weight already times {QUICK_KNOCK} for knocks)", round(f, 1))
+        }
+        Some(f) => {
+            format!("only {} times stronger than {kg} kg needs, under the {sf}x asked for: choose a stronger material or less weight", round(f, 1))
+        }
         None => "its strength could not be estimated".into(),
     };
     let weighs = mass.map_or(String::new(), |m| format!(", weighs {} g", round(m, 0)));
@@ -2944,12 +3412,7 @@ mod tests {
         fn density(&self, material: &str) -> f64 {
             match material {
                 "Default" => 1.29,
-                other => self
-                    .materials
-                    .iter()
-                    .find(|m| m["name"] == other)
-                    .and_then(|m| m["density_g_cm3"].as_f64())
-                    .unwrap_or(1.0),
+                other => self.materials.iter().find(|m| m["name"] == other).and_then(|m| m["density_g_cm3"].as_f64()).unwrap_or(1.0),
             }
         }
     }
@@ -2959,7 +3422,10 @@ mod tests {
         fn run(&mut self, command: &str, args: &Value) -> Result<Value, Failure<String>> {
             // SolidCraft refuses a command the manifest does not declare
             let declared: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
-            assert!(declared["runtime"]["commands"].as_array().unwrap().iter().any(|c| c == command), "{command} is not in plugin.json runtime.commands");
+            assert!(
+                declared["runtime"]["commands"].as_array().unwrap().iter().any(|c| c == command),
+                "{command} is not in plugin.json runtime.commands"
+            );
             self.calls.push(command.to_string());
             match command {
                 "document.inspect" => Ok(json!({ "bodies": self.bodies.iter().map(|b| b.0.clone()).collect::<Vec<_>>() })),
@@ -3037,7 +3503,9 @@ mod tests {
                     if args["operation"] == "join" {
                         match args["targets"].as_array() {
                             Some(t) => assert!(t.iter().all(|t| self.bodies.iter().any(|b| b.0 == *t)), "join into a body that does not exist"),
-                            None => assert!(args["all_bodies_touched"] == true && !self.bodies.is_empty(), "a join needs targets or all_bodies_touched"),
+                            None => {
+                                assert!(args["all_bodies_touched"] == true && !self.bodies.is_empty(), "a join needs targets or all_bodies_touched")
+                            }
                         }
                         return Ok(json!({ "created_bodies": [] }));
                     }
@@ -3062,14 +3530,29 @@ mod tests {
     #[test]
     fn optimise_block_fuel_estimate_matches_what_solidcraft_ran() {
         // (cells, iterations, load cases, ran in SolidCraft 0.62 on 13 Dec)
-        for (cells, its, cases, ran) in [(640, 60, 1, true), (640, 40, 1, true), (640, 30, 2, true), (288, 300, 1, true), (2304, 60, 1, false), (2304, 30, 1, false), (1400, 40, 1, false), (490, 60, 3, false)] {
+        for (cells, its, cases, ran) in [
+            (640, 60, 1, true),
+            (640, 40, 1, true),
+            (640, 30, 2, true),
+            (288, 300, 1, true),
+            (2304, 60, 1, false),
+            (2304, 30, 1, false),
+            (1400, 40, 1, false),
+            (490, 60, 3, false),
+        ] {
             assert_eq!(block_fuel(cells, its, cases) <= MAX_BLOCK_FUEL, ran, "{cells} cells x {its} x {cases}");
         }
         // too much, or ticked: refused before any work, with the topo3d command for the same settings
-        let Err(Failure::Input { code, repair, .. }) = run(&mut Fake::default(), "optimise-block", json!({})) else { panic!("the defaults should be over the fuel") };
+        let Err(Failure::Input { code, repair, .. }) = run(&mut Fake::default(), "optimise-block", json!({})) else {
+            panic!("the defaults should be over the fuel")
+        };
         assert_eq!(code, Code::TooMuch);
         assert!(repair.contains("topo3d size=120:40:60 cells=24 iterations=60 fixed=left load=120:20:30 force=0:0:-500 share=0.3 material=aluminium-6061-t6 plate=none 'name=Block design' out=block"), "{repair}");
-        let Err(Failure::Input { code, repair, .. }) = run(&mut Fake::default(), "optimise-block", json!({"cells": 12, "outside": true, "more_loads": "60:0:60:0:200:0", "name": "it's"})) else { panic!("outside should not calculate") };
+        let Err(Failure::Input { code, repair, .. }) =
+            run(&mut Fake::default(), "optimise-block", json!({"cells": 12, "outside": true, "more_loads": "60:0:60:0:200:0", "name": "it's"}))
+        else {
+            panic!("outside should not calculate")
+        };
         assert_eq!(code, Code::NoResult);
         assert!(repair.contains("cells=12") && repair.contains("more=60:0:60:0:200:0") && repair.contains("'name=it'\\''s'"), "{repair}");
     }
@@ -3082,7 +3565,8 @@ mod tests {
         assert!(out["summary"]["stiffness_gain"].as_f64().unwrap() > 2.0, "{out}");
         assert!(out["summary"]["check_converged"].as_bool().unwrap());
         assert!(out["overhang"].is_null(), "no build plate, no report");
-        let printed = run(&mut Fake::default(), "optimise-block", json!({"cells": 12, "iterations": 30, "build_plate": "bottom", "name": "P"})).unwrap();
+        let printed =
+            run(&mut Fake::default(), "optimise-block", json!({"cells": 12, "iterations": 30, "build_plate": "bottom", "name": "P"})).unwrap();
         assert_eq!(printed["overhang"]["limit_deg"], 45);
         assert_eq!(printed["overhang"]["unsupported_cells"], 0, "{}", printed["overhang"]);
         // one new body, every later layer joined into it, each sketch at its own height
@@ -3096,7 +3580,10 @@ mod tests {
         assert!(matches!(run(&mut again, "optimise-block", json!({"cells": 6, "iterations": 10})), Err(Failure::Input { .. })));
         assert!(!again.calls.iter().any(|c| c.starts_with("sketch.") || c.starts_with("solid.")));
         // a load point on the held face is refused
-        assert!(matches!(run(&mut Fake::default(), "optimise-block", json!({"load_at": "point", "load_x_mm": 0, "cells": 6})), Err(Failure::Input { .. })));
+        assert!(matches!(
+            run(&mut Fake::default(), "optimise-block", json!({"load_at": "point", "load_x_mm": 0, "cells": 6})),
+            Err(Failure::Input { .. })
+        ));
         // a second load case: both reported, the check is the worse of the two
         let two = run(&mut Fake::default(), "optimise-block", json!({"cells": 12, "iterations": 20, "more_loads": "60:0:60:0:300:0"})).unwrap();
         let cases = two["summary"]["load_cases"].as_array().unwrap();
@@ -3104,7 +3591,13 @@ mod tests {
         let worst = cases.iter().map(|c| c["peak_mpa_away"].as_f64().unwrap()).fold(0.0, f64::max);
         assert_eq!(two["summary"]["peak_mpa_away"].as_f64().unwrap(), worst);
         for bad in ["1:2:3", "60:0:60:0:0:0", "500:0:60:0:1:0", "0:20:30:0:0:1", "x"] {
-            assert!(matches!(run(&mut Fake::default(), "optimise-block", json!({"cells": 6, "iterations": 10, "more_loads": bad})), Err(Failure::Input { .. })), "{bad}");
+            assert!(
+                matches!(
+                    run(&mut Fake::default(), "optimise-block", json!({"cells": 6, "iterations": 10, "more_loads": bad})),
+                    Err(Failure::Input { .. })
+                ),
+                "{bad}"
+            );
         }
     }
 
@@ -3113,7 +3606,13 @@ mod tests {
     fn read_entries_only_call_read_commands() {
         const READS: [&str; 5] = ["document.inspect", "inspect.measure", "material.list", "model.faces", "model.mesh"];
         let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
-        let reads: Vec<&str> = manifest["runtime"]["entries"].as_array().unwrap().iter().filter(|e| e["effect"] == "read").map(|e| e["name"].as_str().unwrap()).collect();
+        let reads: Vec<&str> = manifest["runtime"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["effect"] == "read")
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
         assert!(reads.len() >= 4, "{reads:?}");
         for entry in reads {
             let params = match entry {
@@ -3141,7 +3640,12 @@ mod tests {
         let again = run(&mut host, "quick-design", json!({"weight_kg": 5})).unwrap();
         assert_eq!(again["details"]["body"], "Wall bracket 2");
         // the thickness comes from SHELF_STRESS: every weight, material and size must reach its safety factor
-        for (kg, mat, size, sf) in [(10.0, "aluminium-6061-t6", 200.0, 2.0), (30.0, "steel-s235jr", 300.0, 2.0), (3.0, "petg-printed", 150.0, 4.0), (50.0, "aluminium-6061-t6", 400.0, 2.0)] {
+        for (kg, mat, size, sf) in [
+            (10.0, "aluminium-6061-t6", 200.0, 2.0),
+            (30.0, "steel-s235jr", 300.0, 2.0),
+            (3.0, "petg-printed", 150.0, 4.0),
+            (50.0, "aluminium-6061-t6", 400.0, 2.0),
+        ] {
             let shelf = run(&mut host, "quick-design", json!({"kind": "shelf", "weight_kg": kg, "material": mat, "size_mm": size})).unwrap();
             println!("{}", shelf["verdict"]);
             assert_eq!(shelf["picked_for_you"]["safety_factor"], sf);
@@ -3188,12 +3692,26 @@ mod tests {
         // a fast host: everything joins, nothing to combine
         let mut fast = Fake { feature_ms: Some(50.0), ..Default::default() };
         let quick = run(&mut fast, "bar-bracket", json!({})).unwrap();
-        assert!(quick["combine"].is_null() && quick["summary"]["separate"] == 0 && quick["summary"]["mass_g"].as_f64().unwrap() > 0.0, "{}", quick["summary"]);
-        assert!(host.bodies.iter().any(|b| b.0 == "Bar bracket" && b.2 == "PETG (3D printed, generic)") || host.bodies.iter().any(|b| b.0 == "Bar bracket"));
+        assert!(
+            quick["combine"].is_null() && quick["summary"]["separate"] == 0 && quick["summary"]["mass_g"].as_f64().unwrap() > 0.0,
+            "{}",
+            quick["summary"]
+        );
+        assert!(
+            host.bodies.iter().any(|b| b.0 == "Bar bracket" && b.2 == "PETG (3D printed, generic)")
+                || host.bodies.iter().any(|b| b.0 == "Bar bracket")
+        );
         assert_eq!(out["printed"]["layers_along"], "x");
         // refused before any edit
         let mut clean = Fake::default();
-        for bad in [json!({"holes": "1:x"}), json!({"print": "w"}), json!({"force_down_n": 0, "force_side_n": 0}), json!({"grid": 9}), json!({"holes": "0:49"}), json!({"bogus": 1})] {
+        for bad in [
+            json!({"holes": "1:x"}),
+            json!({"print": "w"}),
+            json!({"force_down_n": 0, "force_side_n": 0}),
+            json!({"grid": 9}),
+            json!({"holes": "0:49"}),
+            json!({"bogus": 1}),
+        ] {
             assert!(matches!(run(&mut clean, "bar-bracket", bad.clone()), Err(Failure::Input { .. })), "{bad}");
         }
         assert!(clean.features.is_empty() && clean.materials.is_empty());
@@ -3228,12 +3746,36 @@ mod tests {
             Value::Object(obj).to_string()
         };
         let same = |entry: &str, from_schema: String, code: String| assert_eq!(from_schema, code, "{entry}: schema defaults differ from Default");
-        same("bar-bracket", format!("{:?}", parse::<BarBracketParams, String>(&defaults("bar-bracket")).unwrap()), format!("{:?}", BarBracketParams::default()));
-        same("optimise-block", format!("{:?}", parse::<BlockParams, String>(&defaults("optimise-block")).unwrap()), format!("{:?}", BlockParams::default()));
-        same("quick-design", format!("{:?}", parse::<QuickParams, String>(&defaults("quick-design")).unwrap()), format!("{:?}", QuickParams::default()));
-        same("optimise-plate", format!("{:?}", parse::<PlateParams, String>(&defaults("optimise-plate")).unwrap()), format!("{:?}", PlateParams::default()));
-        same("stress-check", format!("{:?}", parse::<StressParams, String>(&defaults("stress-check")).unwrap()), format!("{:?}", StressParams::default()));
-        same("solver-benchmark", format!("{:?}", parse::<BenchParams, String>(&defaults("solver-benchmark")).unwrap()), format!("{:?}", BenchParams::default()));
+        same(
+            "bar-bracket",
+            format!("{:?}", parse::<BarBracketParams, String>(&defaults("bar-bracket")).unwrap()),
+            format!("{:?}", BarBracketParams::default()),
+        );
+        same(
+            "optimise-block",
+            format!("{:?}", parse::<BlockParams, String>(&defaults("optimise-block")).unwrap()),
+            format!("{:?}", BlockParams::default()),
+        );
+        same(
+            "quick-design",
+            format!("{:?}", parse::<QuickParams, String>(&defaults("quick-design")).unwrap()),
+            format!("{:?}", QuickParams::default()),
+        );
+        same(
+            "optimise-plate",
+            format!("{:?}", parse::<PlateParams, String>(&defaults("optimise-plate")).unwrap()),
+            format!("{:?}", PlateParams::default()),
+        );
+        same(
+            "stress-check",
+            format!("{:?}", parse::<StressParams, String>(&defaults("stress-check")).unwrap()),
+            format!("{:?}", StressParams::default()),
+        );
+        same(
+            "solver-benchmark",
+            format!("{:?}", parse::<BenchParams, String>(&defaults("solver-benchmark")).unwrap()),
+            format!("{:?}", BenchParams::default()),
+        );
     }
 
     #[test]
@@ -3447,7 +3989,12 @@ mod tests {
     fn stress_check_with_cycling() {
         let check = |material: &str, cycling: &str| {
             let mut host = Fake::with_bodies(&["Bar"]);
-            run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "force_y": -100, "resolution": 80, "material": material, "cycling": cycling})).unwrap()
+            run(
+                &mut host,
+                "stress-check",
+                json!({"fixed": "-x", "load": "+x", "force_y": -100, "resolution": 80, "material": material, "cycling": cycling}),
+            )
+            .unwrap()
         };
         let stat = check("steel-s235jr", "none");
         assert!(stat["fatigue"].is_null());
@@ -3470,7 +4017,10 @@ mod tests {
         assert!(petg["verdict"].as_str().unwrap().contains("no fatigue data"), "{}", petg["verdict"]);
         // a wrong word is refused before any work
         let mut host = Fake::with_bodies(&["Bar"]);
-        assert!(matches!(run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "cycling": "often"})), Err(Failure::Input { .. })));
+        assert!(matches!(
+            run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "cycling": "often"})),
+            Err(Failure::Input { .. })
+        ));
         assert!(host.calls.is_empty(), "{:?}", host.calls);
     }
 
@@ -3496,7 +4046,10 @@ mod tests {
     fn stress_check_needs_strength_values_and_one_body() {
         let mut host = Fake::with_bodies(&["Bar"]);
         let err = run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x"})).unwrap_err();
-        assert!(matches!(err, Failure::Input { ref field, code: Code::MissingValues, ref repair, .. } if field == "material" && repair.contains("apply a library material")), "{err:?}");
+        assert!(
+            matches!(err, Failure::Input { ref field, code: Code::MissingValues, ref repair, .. } if field == "material" && repair.contains("apply a library material")),
+            "{err:?}"
+        );
         let ok = run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr"})).unwrap();
         assert_eq!(ok["material_source"], "chosen for this check");
 
@@ -3567,7 +4120,12 @@ mod tests {
         let out = run(&mut host, "optimise-plate", small_plate()).unwrap();
         assert_eq!(out["body"], "Optimised plate");
         assert_eq!(out["material"], "Aluminium 6061-T6");
-        let order: Vec<&str> = host.calls.iter().map(String::as_str).filter(|c| c.starts_with("sketch.") || c.starts_with("solid.") || c.starts_with("material.assign")).collect();
+        let order: Vec<&str> = host
+            .calls
+            .iter()
+            .map(String::as_str)
+            .filter(|c| c.starts_with("sketch.") || c.starts_with("solid.") || c.starts_with("material.assign"))
+            .collect();
         assert_eq!(order.first(), Some(&"sketch.create"));
         assert!(order.contains(&"sketch.finish") && order.contains(&"solid.extrude"));
         assert_eq!(order.last(), Some(&"material.assign"));
@@ -3744,7 +4302,12 @@ mod tests {
         assert_eq!(c.fixed_dofs.len(), nx + 1);
         assert!(c.fixed_dofs.iter().all(|d| d % 2 == 1 && (d / 2) % (ny + 1) == 0));
         // the pin holds its rim: nodes about 4 mm from the centre, and the hole inside is empty
-        let rim: Vec<f64> = c.fixed_nodes.iter().filter(|n| *n / (ny + 1) > 5).map(|n| ((n / (ny + 1)) as f64 * cell - 100.0).hypot((n % (ny + 1)) as f64 * cell - 30.0)).collect();
+        let rim: Vec<f64> = c
+            .fixed_nodes
+            .iter()
+            .filter(|n| *n / (ny + 1) > 5)
+            .map(|n| ((n / (ny + 1)) as f64 * cell - 100.0).hypot((n % (ny + 1)) as f64 * cell - 30.0))
+            .collect();
         assert!(!rim.is_empty() && rim.iter().all(|r| (2.0..=6.0).contains(r)), "{rim:?}");
         assert!(!c.void.is_empty() && !c.keep.is_empty());
 
@@ -3804,7 +4367,11 @@ mod tests {
         let nx = out["plate"]["cells_x"].as_u64().unwrap();
         assert_eq!(nx % 3, 0, "{}", out["plate"]);
         assert_eq!(out["pattern"]["repeat_x"], 3);
-        assert!(out["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("equal sections of the pattern")), "{}", out["warnings"]);
+        assert!(
+            out["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("equal sections of the pattern")),
+            "{}",
+            out["warnings"]
+        );
         // refused along the build direction
         let mut up = p.clone();
         up["build_direction"] = json!("left");
@@ -3960,7 +4527,14 @@ mod tests {
             let mut host = Fake::default();
             let err = run(&mut host, "optimise-plate", params.clone());
             assert!(matches!(err, Err(Failure::Input { .. })), "{params}: {err:?}");
-            assert!(!host.calls.iter().any(|c| c.starts_with("sketch.") || c.starts_with("solid.") || c.starts_with("material.assign") || c == "material.create"), "{params}: edited {:?}", host.calls);
+            assert!(
+                !host
+                    .calls
+                    .iter()
+                    .any(|c| c.starts_with("sketch.") || c.starts_with("solid.") || c.starts_with("material.assign") || c == "material.create"),
+                "{params}: edited {:?}",
+                host.calls
+            );
         }
         let mut nan = Fake::default();
         let err = execute(&mut nan, "optimise-plate", r#"{"width_mm": "x"}"#);
@@ -4021,25 +4595,113 @@ mod tests {
         assert_eq!(err, Err(Failure::Host("extrude failed".into())));
     }
 
-
     /// Hostile and random parameters never panic or hang: every entry gives Ok or a clean error,
     /// and an edit entry that fails leaves no sketch or extrude behind unless the host itself failed.
     #[test]
     fn entries_survive_random_and_hostile_params() {
-        let weird_numbers = [json!(0), json!(-1), json!(1), json!(1e308), json!(-1e308), json!(1e-300), json!(24), json!(10), json!(150), json!(9007199254740993_i64), json!(0.5), json!(null)];
+        let weird_numbers = [
+            json!(0),
+            json!(-1),
+            json!(1),
+            json!(1e308),
+            json!(-1e308),
+            json!(1e-300),
+            json!(24),
+            json!(10),
+            json!(150),
+            json!(9007199254740993_i64),
+            json!(0.5),
+            json!(null),
+        ];
         let weird_strings = [
-            json!(""), json!("x"), json!("body"), json!("-x"), json!("F1:-x"), json!("a\u{0}b"), json!("\u{202e}rtl"), json!("\u{1F980}"), json!("x".repeat(5000)),
-            json!("aluminium-6061-t6"), json!("steel-s235jr"), json!("cantilever"), json!("mbb"), json!("auto"), json!("xy"), json!("any"), json!("Box"),
-            json!("none"), json!("-6.5:41"), json!("0:0,1e400:2"), json!("petg-printed"),
+            json!(""),
+            json!("x"),
+            json!("body"),
+            json!("-x"),
+            json!("F1:-x"),
+            json!("a\u{0}b"),
+            json!("\u{202e}rtl"),
+            json!("\u{1F980}"),
+            json!("x".repeat(5000)),
+            json!("aluminium-6061-t6"),
+            json!("steel-s235jr"),
+            json!("cantilever"),
+            json!("mbb"),
+            json!("auto"),
+            json!("xy"),
+            json!("any"),
+            json!("Box"),
+            json!("none"),
+            json!("-6.5:41"),
+            json!("0:0,1e400:2"),
+            json!("petg-printed"),
         ];
         let weird_other = [json!(true), json!([]), json!({}), json!([1, 2]), json!({"a": 1}), json!(["Box"]), json!([null])];
         let fields = [
-            "body", "bodies", "material", "safety_factor", "fixed", "load", "force_x", "force_y", "force_z", "plane", "resolution", "picture", "family", "nx", "ny", "iterations",
-            "volfrac", "rmin", "cg_tol", "cg_max", "solver", "part", "repeat", "width_mm", "height_mm", "thickness_mm", "load_case", "force_n", "volume_share", "cells",
-            "filter_radius", "name", "unknown", "reach_mm", "plate_width_mm", "plate_height_mm", "plate_thickness_mm", "pad_mm", "holes", "hole_mm", "sink_mm",
-            "force_down_n", "force_side_n", "knock", "min_diameter_mm", "print", "grid", "layers", "kind", "weight_kg", "size_mm",
+            "body",
+            "bodies",
+            "material",
+            "safety_factor",
+            "fixed",
+            "load",
+            "force_x",
+            "force_y",
+            "force_z",
+            "plane",
+            "resolution",
+            "picture",
+            "family",
+            "nx",
+            "ny",
+            "iterations",
+            "volfrac",
+            "rmin",
+            "cg_tol",
+            "cg_max",
+            "solver",
+            "part",
+            "repeat",
+            "width_mm",
+            "height_mm",
+            "thickness_mm",
+            "load_case",
+            "force_n",
+            "volume_share",
+            "cells",
+            "filter_radius",
+            "name",
+            "unknown",
+            "reach_mm",
+            "plate_width_mm",
+            "plate_height_mm",
+            "plate_thickness_mm",
+            "pad_mm",
+            "holes",
+            "hole_mm",
+            "sink_mm",
+            "force_down_n",
+            "force_side_n",
+            "knock",
+            "min_diameter_mm",
+            "print",
+            "grid",
+            "layers",
+            "kind",
+            "weight_kg",
+            "size_mm",
         ];
-        let entries = ["materials", "apply-material", "material-report", "stress-check", "optimise-plate", "bar-bracket", "optimise-block", "quick-design", "solver-benchmark", "no-such-entry"];
+        let entries = [
+            "materials",
+            "apply-material",
+            "material-report",
+            "stress-check",
+            "optimise-plate",
+            "bar-bracket",
+            "optimise-block",
+            "quick-design",
+            "solver-benchmark",
+            "no-such-entry",
+        ];
         let mut seed = 0x9E3779B97F4A7C15_u64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -4082,8 +4744,14 @@ mod tests {
             if let Err(Failure::Internal(m)) = &result {
                 panic!("case {case}: {entry} {params} gave an internal error: {m}");
             }
-            if result.is_err() && matches!(entry, "optimise-plate" | "bar-bracket" | "optimise-block" | "quick-design") && !matches!(result, Err(Failure::Host(_))) {
-                assert!(!host.calls.iter().any(|c| c.starts_with("sketch.") || c.starts_with("solid.")), "case {case}: {params} edited before failing");
+            if result.is_err()
+                && matches!(entry, "optimise-plate" | "bar-bracket" | "optimise-block" | "quick-design")
+                && !matches!(result, Err(Failure::Host(_)))
+            {
+                assert!(
+                    !host.calls.iter().any(|c| c.starts_with("sketch.") || c.starts_with("solid.")),
+                    "case {case}: {params} edited before failing"
+                );
             }
         }
         // And the entry parameters as plain garbage text.
@@ -4095,7 +4763,6 @@ mod tests {
             }
         }
     }
-
 
     /// `expected` holds for `actual`: every key of an expected object is there (a missing key counts as
     /// null), arrays match element by element at the same length, numbers within 1e-9 relative.
@@ -4133,7 +4800,12 @@ mod tests {
     fn verify_says_when_the_answer_has_not_settled_with_the_grid() {
         let check = |res: usize| {
             let mut host = Fake::with_bodies(&["Bar"]);
-            run(&mut host, "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": res, "verify": true, "picture": false})).unwrap()
+            run(
+                &mut host,
+                "stress-check",
+                json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": res, "verify": true, "picture": false}),
+            )
+            .unwrap()
         };
         let coarse = check(40);
         let v = &coarse["verification"];
@@ -4154,12 +4826,18 @@ mod tests {
     /// A refusal reaches SolidCraft as "<reason>. Fix: <repair>. [<code>]", the code always last.
     #[test]
     fn a_refusal_carries_its_code_and_repair() {
-        assert_eq!(refusal_text(Code::OutOfRange, "x is 5, outside 1 to 4.", "set x from 1 to 4"), "x is 5, outside 1 to 4. Fix: set x from 1 to 4. [out_of_range]");
+        assert_eq!(
+            refusal_text(Code::OutOfRange, "x is 5, outside 1 to 4.", "set x from 1 to 4"),
+            "x is 5, outside 1 to 4. Fix: set x from 1 to 4. [out_of_range]"
+        );
         let mut host = Fake::default();
         let err = run(&mut host, "optimise-plate", json!({"volume_share": 0.95})).unwrap_err();
         let Failure::Input { field, code, reason, repair } = err else { panic!("{err:?}") };
         assert_eq!((field.as_str(), code), ("volume_share", Code::OutOfRange));
-        assert_eq!(refusal_text(code, &reason, &repair), "volume_share is 0.95, outside 0.1 to 0.9. Fix: set volume_share from 0.1 to 0.9. [out_of_range]");
+        assert_eq!(
+            refusal_text(code, &reason, &repair),
+            "volume_share is 0.95, outside 0.1 to 0.9. Fix: set volume_share from 0.1 to 0.9. [out_of_range]"
+        );
         let err = run(&mut host, "bar-bracket", json!({"print": "sideways"})).unwrap_err();
         assert!(matches!(err, Failure::Input { code: Code::NotAChoice, ref repair, .. } if repair == "use x, y, z or none"), "{err:?}");
         let err = run(&mut host, "bar-bracket", json!({"material": "unobtainium"})).unwrap_err();
@@ -4171,10 +4849,20 @@ mod tests {
     #[test]
     fn verify_needs_a_grid_it_can_halve() {
         for res in [10, 19] {
-            let err = run(&mut Fake::with_bodies(&["Bar"]), "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": res, "verify": true})).unwrap_err();
+            let err = run(
+                &mut Fake::with_bodies(&["Bar"]),
+                "stress-check",
+                json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": res, "verify": true}),
+            )
+            .unwrap_err();
             assert!(matches!(err, Failure::Input { ref field, code: Code::OutOfRange, .. } if field == "resolution"), "{res}: {err:?}");
         }
-        let out = run(&mut Fake::with_bodies(&["Bar"]), "stress-check", json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": 20, "verify": true, "picture": false})).unwrap();
+        let out = run(
+            &mut Fake::with_bodies(&["Bar"]),
+            "stress-check",
+            json!({"fixed": "-x", "load": "+x", "material": "steel-s235jr", "resolution": 20, "verify": true, "picture": false}),
+        )
+        .unwrap();
         assert_eq!(out["verification"]["coarse_resolution"], 10);
     }
 
@@ -4265,7 +4953,11 @@ mod tests {
                     assert!(refusal_of(entry, name, json!("no-such-word")).is_some(), "{entry}.{name} accepts any word");
                 }
                 Kind::Material { .. } => {
-                    assert_eq!(any_refusal_of(entry, name, json!("unobtainium")).map(|r| r.0), Some(Code::NotInLibrary), "{entry}.{name} accepts any material");
+                    assert_eq!(
+                        any_refusal_of(entry, name, json!("unobtainium")).map(|r| r.0),
+                        Some(Code::NotInLibrary),
+                        "{entry}.{name} accepts any material"
+                    );
                 }
                 Kind::Text | Kind::Bool => continue,
             }
@@ -4289,7 +4981,8 @@ mod tests {
     #[test]
     fn shipped_plugin_test_cases_pass_natively() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin-tests");
-        let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        let mut paths: Vec<_> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
         paths.sort();
         assert!(paths.len() >= 12, "{} cases", paths.len());
         let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();

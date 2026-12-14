@@ -80,16 +80,44 @@ fn run() -> Result<(), String> {
     let (positions, triangles) = read_stl(&bytes)?;
     let (grid, solid) = voxelize(&positions, &triangles, voxel)?;
     let material_cells = solid.iter().filter(|v| **v).count();
-    eprintln!("{stl}: {} triangles, {}x{}x{} voxels of {voxel} mm, {material_cells} with material ({:.0} cm3)", triangles.len(), grid.n[0], grid.n[1], grid.n[2], material_cells as f64 * voxel.powi(3) / 1000.0);
+    eprintln!(
+        "{stl}: {} triangles, {}x{}x{} voxels of {voxel} mm, {material_cells} with material ({:.0} cm3)",
+        triangles.len(),
+        grid.n[0],
+        grid.n[1],
+        grid.n[2],
+        material_cells as f64 * voxel.powi(3) / 1000.0
+    );
     let fixed = Region::Side { axis: fix_axis, max: fix_max, depth: 0.5 * voxel };
     let load = Region::Ring { point, dir, r_in: radius - 0.5 * voxel, r_out: radius + voxel };
-    let setup = Setup { grid: &grid, solid: &solid, e_mpa: e_gpa * 1000.0, nu, fixed: &fixed, load: &load, cg_tol: 1e-8, cg_max: 50_000, exclude_layers: 2, cell_scale: None, multigrid, contact: None };
+    let setup = Setup {
+        grid: &grid,
+        solid: &solid,
+        e_mpa: e_gpa * 1000.0,
+        nu,
+        fixed: &fixed,
+        load: &load,
+        cg_tol: 1e-8,
+        cg_max: 50_000,
+        exclude_layers: 2,
+        cell_scale: None,
+        multigrid,
+        contact: None,
+    };
     let result = analyse(&setup, &cases, |msg| eprintln!("  {msg} ..."))?;
     let secs = t0.elapsed().as_secs_f64();
 
     println!("{} with {} (E {e_gpa} GPa, nu {nu}, {basis} {strength} MPa), voxels {voxel} mm, {:.1} s", stl, m.name, secs);
-    println!("held: {fix} ({} nodes), load: pin {pin} ({} nodes){}", result.fixed_nodes, result.load_nodes, if result.cells_dropped > 0 { format!(", {} loose voxels left out", result.cells_dropped) } else { String::new() });
-    println!("{:<8} {:>9} {:>10} {:>9} {:>7} {:>10} {:>6}  away peak at (mm) / overall peak at (mm)", "case", "peak MPa", "away MPa", "p99 MPa", "SF", "max d mm", "CG");
+    println!(
+        "held: {fix} ({} nodes), load: pin {pin} ({} nodes){}",
+        result.fixed_nodes,
+        result.load_nodes,
+        if result.cells_dropped > 0 { format!(", {} loose voxels left out", result.cells_dropped) } else { String::new() }
+    );
+    println!(
+        "{:<8} {:>9} {:>10} {:>9} {:>7} {:>10} {:>6}  away peak at (mm) / overall peak at (mm)",
+        "case", "peak MPa", "away MPa", "p99 MPa", "SF", "max d mm", "CG"
+    );
     let mut cases_json = Vec::new();
     for c in &result.cases {
         // The safety factor uses the peak away from the load and support zones (see the doc).
@@ -107,8 +135,19 @@ fn run() -> Result<(), String> {
         };
         println!(
             "{:<8} {:>9.3} {:>10.3} {:>9.3} {:>7.1} {:>10.4} {:>6}  ({:.1}, {:.1}, {:.1}) / ({:.1}, {:.1}, {:.1}){}",
-            c.name, c.max_vm, c.max_vm_away, c.p99_vm, found, c.max_disp, c.cg_iterations,
-            c.max_vm_away_at[0], c.max_vm_away_at[1], c.max_vm_away_at[2], c.max_vm_at[0], c.max_vm_at[1], c.max_vm_at[2],
+            c.name,
+            c.max_vm,
+            c.max_vm_away,
+            c.p99_vm,
+            found,
+            c.max_disp,
+            c.cg_iterations,
+            c.max_vm_away_at[0],
+            c.max_vm_away_at[1],
+            c.max_vm_away_at[2],
+            c.max_vm_at[0],
+            c.max_vm_at[1],
+            c.max_vm_at[2],
             why
         );
         cases_json.push(json!({

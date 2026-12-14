@@ -6,13 +6,21 @@
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     /// A finite number from `min` to `max` (either may be infinite: no bound).
-    Number { min: f64, max: f64 },
+    Number {
+        min: f64,
+        max: f64,
+    },
     /// A whole number from `min` to `max`.
-    Integer { min: i64, max: i64 },
+    Integer {
+        min: i64,
+        max: i64,
+    },
     /// One of these words.
     Choice(&'static [&'static str]),
     /// A library material id, or one of `extra`.
-    Material { extra: &'static [&'static str] },
+    Material {
+        extra: &'static [&'static str],
+    },
     /// Free text (checked by the entry).
     Text,
     Bool,

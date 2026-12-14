@@ -258,7 +258,8 @@ fn coarsen(src: &Source, settings: &Settings) -> Level {
                     continue;
                 }
                 let corner_dofs = dofs_of(&cn, ci, cj, ck);
-                let touches = corner_dofs.iter().any(|d| fixed[*d]) || present.iter().any(|(_, [fi, fj, fk], _, _)| dofs_of(&n, *fi, *fj, *fk).iter().any(|d| src.fixed(*d)));
+                let touches = corner_dofs.iter().any(|d| fixed[*d])
+                    || present.iter().any(|(_, [fi, fj, fk], _, _)| dofs_of(&n, *fi, *fj, *fk).iter().any(|d| src.fixed(*d)));
                 let mut kc = [[0.0f64; 24]; 24];
                 if let (false, Some(g)) = (touches, &shared) {
                     for (w, _, _, s) in &present {
@@ -829,5 +830,4 @@ mod tests {
         eprintln!("levels {}, jacobi {plain} steps, multigrid {mg} steps", h.depth());
         assert!(mg * 3 < plain, "jacobi {plain}, multigrid {mg}");
     }
-
 }
