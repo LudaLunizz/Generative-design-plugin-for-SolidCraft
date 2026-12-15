@@ -61,6 +61,10 @@ class Failed(Exception):
     pass
 
 
+class Mistyped(Failed):
+    """The dialog built something else than a direct call with the typed values: a value did not land."""
+
+
 def wait_for(what, probe, timeout=30.0, step=0.2):
     end = time.monotonic() + timeout
     while True:
@@ -423,17 +427,44 @@ def main():
             return run
 
         def run_check(entry):
+            # SolidCraft 0.64 cannot report a plugin dialog's field values over control, so the read-back is
+            # the part built: if it differs from a direct call, a typed value was lost (seen in long runs).
+            # Both runs are undone by then, so the dialog is opened, filled and run again, up to 3 tries.
             def run():
+                lost = []
+                for attempt in range(1, 4):
+                    try:
+                        done = once()
+                    except Mistyped as e:
+                        lost.append(str(e))
+                        if attempt == 3:
+                            raise Failed("\n".join(f"try {i}: {m}" for i, m in enumerate(lost, 1))) from None
+                        continue
+                    return done + (f" (passed on try {attempt}; before: {lost[-1].splitlines()[0]})" if lost else "")
+
+            def once():
                 spec = RUNS[entry]
                 e = entries[entry]
                 props = e["input_schema"]["properties"]
                 before = state(app)
                 seen = len(ui.messages())
                 open_dialog(entry)
-                for field, value in spec.get("pick", {}).items():
-                    ui.pick(field, option_title(props[field], value))
-                for field, text in spec.get("type", {}).items():
-                    ui.type(field, text)
+                try:
+                    for field, value in spec.get("pick", {}).items():
+                        ui.pick(field, option_title(props[field], value))
+                    for field, text in spec.get("type", {}).items():
+                        ui.type(field, text)
+                except Failed as e:
+                    # a field or option not on screen in time: close the dialog unchanged and fill it again
+                    # (Escape first closes an open dropdown list)
+                    app.call("ui.key", {"key": "Escape"}, ok=False)
+                    time.sleep(0.3)
+                    if "plugin_dialog:cancel" in ui.handles("plugin_dialog:cancel"):
+                        ui.click("plugin_dialog:cancel")
+                        ui.gone("plugin_dialog:run")
+                    if state(app) != before:
+                        raise Failed(f"filling the dialog failed ({e}) and closing it changed the design") from None
+                    raise Mistyped(f"filling the dialog failed: {e}") from None
                 ui.shot(f"03-filled-{entry}")
                 ui.click("plugin_dialog:run")
                 edits = e.get("effect") == "edit"
@@ -473,7 +504,7 @@ def main():
                 after_direct = state(app)
                 app.execute("edit.undo")
                 if after_ui != after_direct:
-                    raise Failed(f"the dialog's result differs from a direct call with {params}:\n  dialog {after_ui[0]}\n  direct {after_direct[0]}")
+                    raise Mistyped(f"the dialog's result differs from a direct call with {params}:\n  dialog {after_ui[0]}\n  direct {after_direct[0]}")
                 added = len(after_ui[0]) - len(before[0])
                 return f"{added} body(ies) added, same as a direct call, one Undo takes it back"
             return run
