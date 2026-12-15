@@ -247,17 +247,42 @@ class Ui:
     def __init__(self, app: App, shots: Path):
         self.app = app
         self.shots = shots
+        self.reclicks = 0
 
     def handles(self, prefix):
         return {h["name"]: (h["x"], h["y"]) for h in self.app.call("ui.handles", {"prefix": prefix})["result"]}
 
     def at(self, name, timeout=10):
-        return wait_for(f"'{name}' on screen", lambda: self.handles(name).get(name), timeout)
+        # SolidCraft 0.64 now and then reports a tall dialog's handles 28 px off for a frame, and a
+        # click there misses the button: take a position only when two reads agree.
+        def steady():
+            first = self.handles(name).get(name)
+            time.sleep(0.05)
+            return first if first and first == self.handles(name).get(name) else None
+        return wait_for(f"'{name}' on screen", steady, timeout)
 
     def click(self, name, timeout=10):
         x, y = self.at(name, timeout)
         self.app.call("ui.click", {"x": x, "y": y})
         time.sleep(0.25)
+
+    def press(self, button, took, tries=3, wait=3.0):
+        # In long runs SolidCraft 0.64 now and then drops a click on a dialog's Run or Cancel: click
+        # again while nothing shows it landed. A Run click while one runs is ignored, so no double run.
+        for i in range(tries):
+            if i:
+                if button not in self.handles(button):
+                    return
+                self.reclicks += 1
+            self.click(button)
+            try:
+                wait_for(f"'{button}' to take effect", took, wait)
+                return
+            except Failed:
+                pass
+
+    def closed(self):
+        return "plugin_dialog:run" not in self.handles("plugin_dialog:run")
 
     def gone(self, name, timeout=10):
         wait_for(f"'{name}' to go", lambda: name not in self.handles(name), timeout)
@@ -345,8 +370,11 @@ def main():
 
     def check(name, fn):
         t0 = time.monotonic()
+        clicks = ui.reclicks
         try:
             note = fn() or ""
+            if again := ui.reclicks - clicks:
+                note += f"{'; ' if note else ''}{again} button click(s) repeated"
             results.append((name, True))
             print(f"PASS  {name}  ({time.monotonic() - t0:.1f} s){'  ' + note if note else ''}")
         except Failed as e:
@@ -356,7 +384,7 @@ def main():
             for key in ("Escape", "Escape"):  # close a stuck menu or dialog before the next check
                 app.call("ui.key", {"key": key}, ok=False)
             if "plugin_dialog:cancel" in ui.handles("plugin_dialog:cancel"):
-                ui.click("plugin_dialog:cancel")
+                ui.press("plugin_dialog:cancel", ui.closed)
 
     shell = HiddenShell(scratch)
     app = App(scratch, shell.display, args.package)
@@ -419,7 +447,7 @@ def main():
                 ui.shot(f"02-dialog-{entry}")
                 if shown != expected:
                     raise Failed(f"fields shown {shown}, expected {expected}")
-                ui.click("plugin_dialog:cancel")
+                ui.press("plugin_dialog:cancel", ui.closed)
                 ui.gone("plugin_dialog:run")
                 if state(app) != before:
                     raise Failed("Cancel changed the design")
@@ -460,13 +488,21 @@ def main():
                     app.call("ui.key", {"key": "Escape"}, ok=False)
                     time.sleep(0.3)
                     if "plugin_dialog:cancel" in ui.handles("plugin_dialog:cancel"):
-                        ui.click("plugin_dialog:cancel")
+                        ui.press("plugin_dialog:cancel", ui.closed)
                         ui.gone("plugin_dialog:run")
                     if state(app) != before:
                         raise Failed(f"filling the dialog failed ({e}) and closing it changed the design") from None
                     raise Mistyped(f"filling the dialog failed: {e}") from None
                 ui.shot(f"03-filled-{entry}")
-                ui.click("plugin_dialog:run")
+                # A read result adds a Result box above the buttons, so Run moves ~190 px (Close is
+                # always there); more than the 28 px a handle jumps by now and then.
+                run_at = ui.at("plugin_dialog:run")
+
+                def shown():
+                    now = ui.handles("plugin_dialog:run").get("plugin_dialog:run")
+                    return now is None or abs(now[1] - run_at[1]) > 80
+                filled = len(ui.messages())  # filling can post messages too (picking a material creates it)
+                ui.press("plugin_dialog:run", lambda: ui.messages()[filled:] or state(app) != before or shown())
                 edits = e.get("effect") == "edit"
                 job = bool(e.get("job"))
 
@@ -478,18 +514,18 @@ def main():
                         return any("finished" in m["text"] for m in new)
                     if edits:
                         return state(app) != before
-                    return "dialog:Close" in ui.handles("dialog:Close")
+                    return shown()
                 wait_for(f"{entry} to finish", finished, 600, 0.5)
                 time.sleep(0.5)
                 ui.shot(f"04-result-{entry}")
                 if not edits:
-                    ui.click("plugin_dialog:cancel")  # the Close button
+                    ui.press("plugin_dialog:cancel", ui.closed)  # the Close button
                     ui.gone("plugin_dialog:run")
                     if state(app) != before:
                         raise Failed("a read entry changed the design")
                     return "result shown"
                 if "plugin_dialog:cancel" in ui.handles("plugin_dialog:cancel"):
-                    ui.click("plugin_dialog:cancel")
+                    ui.press("plugin_dialog:cancel", ui.closed)
                 after_ui = state(app)
                 if after_ui == before:
                     raise Failed("Run finished but the design did not change")
