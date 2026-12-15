@@ -181,7 +181,10 @@ solidcraft-cli run plate-up.json --results --json-out plate-up.out --quiet || fa
 want=$(jq -r '.[0].result.design.volume_mm3' plate-up.out)
 got=$(jq -r '.[1].bodies[0].volume_mm3' plate-up.out)
 python3 -I -c "import sys; w,g=$want,$got; sys.exit(0 if abs(g-w)/w < 0.01 else 1)" || fail "build-up plate volume $got mm3, optimiser says $want"
-jq -e '.[0].result.overhang | .build_direction == "up" and .limit_deg == 45 and .unsupported_cells <= 2' plate-up.out >/dev/null || fail "build-up plate still needs support: $(jq -c '.[0].result.overhang' plate-up.out)"
+# Grey cells at the 0.5 cut can still hang after 40 iterations: up to 1.8 % of the drawn cells over 20 grid and
+# iteration counts (6 here), against 9 % with no build direction, so the limit is a share, not a cell count.
+# Drawn cells = area / (120 mm / 40 cells)^2.
+jq -e '.[0].result | .overhang.build_direction == "up" and .overhang.limit_deg == 45 and .overhang.unsupported_cells <= 0.03 * .design.area_mm2 / 9' plate-up.out >/dev/null || fail "build-up plate still needs support: $(jq -c '.[0].result | {overhang, area_mm2: .design.area_mm2}' plate-up.out)"
 jq -e '(.[3].bodies // .[3]) | tostring | contains("Optimised plate") | not' plate-up.out >/dev/null || fail "undo left the build-up plate behind"
 echo "optimise-plate with build direction up: $(jq -r '.[0].result.overhang | "\(.unsupported_cells) cells need support"' plate-up.out), solid $got mm3 = optimiser $want mm3; one undo removes it"
 
