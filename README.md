@@ -811,6 +811,11 @@ program:
 Thanks to the Blender project, whose smoothing tools were the model for this step. Blender's code
 is GPL, so none of it is used here; this plugin stays MIT OR Apache-2.0.
 
+[`wit/plugin.wit`](wit/plugin.wit) is SolidCraft's plugin interface (`craft:plugin@0.2.0`), copied
+unchanged from SolidCraft's `crates/craft-plugin/wit/plugin.wit`. Copyright (c) 2026 SolidCraft
+contributors, MIT OR Apache-2.0, the same licences as this plugin (texts in `LICENSE-MIT` and
+`LICENSE-APACHE`).
+
 ## License
 
 Dual-licensed, like SolidCraft itself: **MIT OR Apache-2.0**, at your option. See
