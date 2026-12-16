@@ -7,11 +7,11 @@
 #   tests/run-all.sh            everything (about 5 to 8 minutes)
 #   tests/run-all.sh --quick    skip clippy, the GPU-solver check and the end-to-end stage
 #   tests/run-all.sh --no-e2e   skip the end-to-end and button stages (no SolidCraft needed)
-#   tests/run-all.sh --no-ui    skip only the button stage (tests/ui-test.py)
+#   tests/run-all.sh --no-ui    skip only the button stage (cargo xtask ui-test)
 #   tests/run-all.sh --keep     keep the scratch folders (logs are always kept)
 #
 # What it never does: open or talk to your SolidCraft window, show a window on your desktop,
-# install anything or touch dist/. The button stage (tests/ui-test.py) runs a second SolidCraft
+# install anything or touch dist/. The button stage (cargo xtask ui-test) runs a second SolidCraft
 # with scratch settings inside a hidden headless GNOME Shell and presses the plugin's buttons
 # there. The GPU-solver tests run on Mesa's CPU Vulkan (llvmpipe). It runs at low priority on 10 of
 # the CPU threads. Exit status 0 only when no stage failed.
@@ -129,10 +129,10 @@ fi
 
 # 8. The buttons in the real app: ribbon groups, menus, every dialog's fields, Cancel, Run with typed
 #    values against a direct call, Undo. Hidden display, scratch settings; screenshots in the log folder.
-if [ $ui = 0 ]; then skip "buttons in the SolidCraft app (ui-test.py)" "--quick / --no-e2e / --no-ui"
-elif ! command -v solidcraft >/dev/null || ! command -v gnome-shell >/dev/null; then skip "buttons in the SolidCraft app (ui-test.py)" "solidcraft or gnome-shell not installed"
-elif [ ! -f "$pkg/plugin.wasm" ]; then skip "buttons in the SolidCraft app (ui-test.py)" "no package (build stage failed)"
-else stage "buttons in the SolidCraft app (ui-test.py)" "${runner[@]}" python3 -I tests/ui-test.py --logs "$log/ui-screenshots"; fi
+if [ $ui = 0 ]; then skip "buttons in the SolidCraft app (ui-test)" "--quick / --no-e2e / --no-ui"
+elif ! command -v solidcraft >/dev/null || ! command -v gnome-shell >/dev/null; then skip "buttons in the SolidCraft app (ui-test)" "solidcraft or gnome-shell not installed"
+elif [ ! -f "$pkg/plugin.wasm" ]; then skip "buttons in the SolidCraft app (ui-test)" "no package (build stage failed)"
+else stage "buttons in the SolidCraft app (ui-test)" "${runner[@]}" cargo xtask ui-test --package "$pkg" --logs "$log/ui-screenshots"; fi
 
 # 9. Information only: is the plugin installed in SolidCraft the one just built?
 installed=$HOME/.local/share/solidcraft/plugins/gen-design-engine/plugin.wasm

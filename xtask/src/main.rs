@@ -5,6 +5,7 @@
 //!   cargo xtask build           manifest, tests, clippy, wasm component, notices, dist/*.zip + .sha256
 //!   cargo xtask ci              cargo fmt --check, build, and the generated files are committed
 //!   cargo xtask beam-script DESIGN.json SCRIPT.json [BODY]   beam_opt's design as a command script
+//!   cargo xtask ui-test [--keep] [--only E,E] [--package DIR] [--logs DIR]   the buttons pressed in the real app
 //!
 //! Needs: wasm-tools (`cargo install wasm-tools --locked`), zip, sha256sum. `DIST_DIR=/some/folder`
 //! puts the zip there instead of dist/ (tests/run-all.sh does, so a test run never overwrites a
@@ -14,13 +15,14 @@
 
 mod manifest;
 mod notices;
+mod ui_test;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use serde_json::{Value, json};
 
-const USAGE: &str = "usage: cargo xtask <manifest | notices [OUT] | build | ci | beam-script DESIGN.json SCRIPT.json [BODY]>";
+const USAGE: &str = "usage: cargo xtask <manifest | notices [OUT] | build | ci | beam-script DESIGN.json SCRIPT.json [BODY] | ui-test [OPTIONS]>";
 /// Files the build writes that must be committed (CI fails when they differ).
 const GENERATED: &[&str] = &["plugin.json", "src/schema.rs", "README.md", "THIRD-PARTY-NOTICES.txt"];
 
@@ -36,6 +38,7 @@ fn main() -> ExitCode {
         Some("build") => build(&root),
         Some("ci") => ci(&root),
         Some("beam-script") => beam_script(&args[1..]),
+        Some("ui-test") => ui_test::run(&root, &args[1..]),
         _ => Err(USAGE.to_string()),
     };
     match result {

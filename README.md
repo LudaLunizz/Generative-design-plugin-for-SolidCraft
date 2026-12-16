@@ -705,7 +705,7 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-tools --locked
 cargo xtask build       # tests, clippy -D warnings, wasm build, component, dist/*.zip + .sha256
 tests/cli-test.sh       # end to end in the installed SolidCraft (headless solidcraft-cli)
-tests/ui-test.py        # the buttons pressed in the real SolidCraft app, on a hidden display
+cargo xtask ui-test     # the buttons pressed in the real SolidCraft app, on a hidden display
 ```
 
 The code is a Cargo workspace, split as SolidCraft splits its own: the solver maths is in
@@ -715,7 +715,7 @@ their parameters, defaults and refusals, and the SolidCraft commands they send. 
 `crates/gde-core/src/eso3d/`, and the tool keeps its keys, checks, run order, reports and SolidCraft script.
 
 `tests/run-all.sh` runs every check in one command (9 stages, `--no-ui` skips the button stage).
-`tests/ui-test.py` starts a hidden headless GNOME Shell and a second SolidCraft in it with scratch
+`cargo xtask ui-test` starts a hidden headless GNOME Shell and a second SolidCraft in it with scratch
 settings and the built package, then clicks every ribbon group, menu row, dialog field, dropdown,
 Cancel and Run like a person would. Each result must match a direct call with the same values, and one Undo
 must take it back. It never touches your own SolidCraft or shows a window; screenshots go to its
