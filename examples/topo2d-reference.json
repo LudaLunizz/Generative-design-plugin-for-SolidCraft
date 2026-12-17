@@ -90,9 +90,9 @@
   },
   {
     "case": "cantilever_lightest",
-    "compliance": 55.80012402544374,
+    "compliance": 56.281786093679244,
     "iterations": 150,
-    "stress_ratio": 0.9646979644271966,
-    "volume": 0.6775784992308599
+    "stress_ratio": 0.9661880219865667,
+    "volume": 0.6599337552933906
   }
 ]
