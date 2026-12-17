@@ -168,6 +168,12 @@ opening the old file or the 88/99-line codes. Twelve fixed cases (`examples/refc
 0.4 % of the earlier version, the largest gap 0.15 %. It is also published on its own, MIT, as
 [numericaltopo2d](https://github.com/LudaLunizz/numericaltopo2d).
 
+*So is its MMA:* `crates/gde-core/src/mma.rs` was rewritten the same way (#261), in a separate sandbox
+from the published maths and the clean-room Python referee
+[numericalmma](https://github.com/LudaLunizz/numericalmma), without opening the old file or any
+published MMA code. It solves each subproblem more exactly than the old one, so goal lightest
+now gives a slightly lighter design on the reference cantilever (#262).
+
 ### The full beam
 
 Mirrored in SolidCraft into the full 600 mm beam and rendered with SolidCraft's own path tracer as
@@ -415,8 +421,10 @@ In full:
   the limit, MMA with a move limit of 0.05 (0.02 once the projection is on, or while the peak is
   over 1.2 times the limit, after Norato et al.), and Heaviside projection raised smoothly to 6.
   The cells at a point load or point support are left out of the stress and kept solid (a small
-  load pad). MMA is `crates/gde-core/src/mma.rs`, written from Svanberg's 2007 note (his own code is not used); it
-  reproduces the note's two-sphere example and a min-max case, and the stress gradient (explicit
+  load pad). MMA is `crates/gde-core/src/mma.rs`, a clean-room rewrite (#261) from Svanberg's published maths
+  and the clean-room referee [numericalmma](https://github.com/LudaLunizz/numericalmma) (no published MMA code used): its subproblem
+  is solved through the dual to 1e-14, and its seven cases match numericalmma per call to about 1e-13
+  (`crates/gde-core/examples/refmma.rs`); it reproduces the note's two-sphere example and a min-max case, and the stress gradient (explicit
   and adjoint part) matches finite differences on two load cases.
   **The drawn part is checked, not the optimiser's grey field.** The run keeps its design every 5
   iterations over its second half; each is cut at 0.5, 0.4 and 0.3, cleaned up and rounded exactly as
