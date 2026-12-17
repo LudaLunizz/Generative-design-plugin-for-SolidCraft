@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.2.0`,
-capability `commands@0.2`). Version 0.22.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.2`). Version 0.22.1: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are six command-line tools (3D stress check,
@@ -734,6 +734,7 @@ log folder. Needs `gnome-shell` (Linux, GNOME). Install the result as in
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
+| 0.22.1 | **0.66.0** | Goal lightest and the worst-case combine use a clean-room MMA (#261): it solves each step's subproblem exactly, so goal lightest can come out slightly lighter (the reference cantilever 0.660 instead of 0.678 of the box, #262); everything else is unchanged. |
 | 0.22.0 | **0.66.0** | No change in what the plugin does. The 2D optimiser is a clean-room rewrite, its 31 reference cases within 0.4 % of the old one (#245); the build runs with `cargo xtask` like SolidCraft's, on its current plugin API (craft:plugin@0.2.0), with the solver maths in its own crate `crates/gde-core` (#254); the button test is Rust (`cargo xtask ui-test`, #256). `tests/run-all.sh`: all 9 stages. |
 | 0.21.0 | **0.62.0** | Optimise block checks the fuel first: a run that will not fit in SolidCraft's 1e11 plugin fuel (the defaults) stops at once with the `topo3d` command for the same settings; new tick box **Calculate outside SolidCraft** (#234). README: demo GIFs at the top, screen mount from design to print (#233, #236, #237). `tests/run-all.sh`: all 9 stages. |
 | 0.20.0 | **0.62.0** | Optimise block, round two: smooth layer outlines and `topo3d` smooth all round (#222, #223); **Printed on**, a 45 degree overhang limit for printing without support (#225); **More loads**, up to 3 more load cases, the worst one checked (#227). `tests/run-all.sh`: all 9 stages; `plugin test` 20/20. |
