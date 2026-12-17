@@ -174,6 +174,12 @@ from the published maths and the clean-room Python referee
 published MMA code. It solves each subproblem more exactly than the old one, so goal lightest
 now gives a slightly lighter design on the reference cantilever (#262).
 
+*And its printing limit:* `crates/gde-core/src/overhang.rs`, the layer filter, was rewritten the same way (#266),
+from Langelaar's published maths and the clean-room Python referee
+[numericaloverhang](https://github.com/LudaLunizz/numericaloverhang), without opening the old file,
+`AMfilter.m` or any port of it. Its printed densities and gradients are the same as before
+(`examples/refoverhang.rs` runs the 21 numericaloverhang cases), so no design changes.
+
 ### The full beam
 
 Mirrored in SolidCraft into the full 600 mm beam and rendered with SolidCraft's own path tracer as
