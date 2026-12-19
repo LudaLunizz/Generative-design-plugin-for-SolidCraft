@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.2.0`,
-capability `commands@0.2`). Version 0.22.2: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.2`). Version 0.22.3: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are six command-line tools (3D stress check,
@@ -742,7 +742,7 @@ The newest release; older plugin versions and the SolidCraft versions they were 
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
-| 0.22.2 | **0.66.0** | No change in what the plugin does. The printing limit (`crates/gde-core/src/overhang.rs`) is a clean-room rewrite (#266) that gives exactly the same results as before. |
+| 0.22.3 | **0.68.0** | No change in what the plugin does. `wit/plugin.wit` is now SolidCraft 0.67.0's copy; the full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.68.0. |
 
 Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
 and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran

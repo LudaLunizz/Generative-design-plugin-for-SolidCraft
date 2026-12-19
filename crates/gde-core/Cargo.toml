@@ -1,6 +1,6 @@
 [package]
 name = "gde-core"
-version = "0.22.2"
+version = "0.22.3"
 edition = "2024"
 rust-version = "1.85"
 description = "Generative Design Engine's solver maths: plane-stress and 3D finite elements, multigrid, topology optimisation, trusses"
