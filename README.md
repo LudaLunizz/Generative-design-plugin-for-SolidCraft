@@ -738,35 +738,11 @@ log folder. Needs `gnome-shell` (Linux, GNOME). Install the result as in
 
 ## Tested SolidCraft versions
 
+The newest release; older plugin versions and the SolidCraft versions they were tested on are in the [release notes](https://github.com/LudaLunizz/Generative-design-plugin-for-SolidCraft/releases).
+
 | Plugin | SolidCraft | What was run |
 |---|---|---|
 | 0.22.2 | **0.66.0** | No change in what the plugin does. The printing limit (`crates/gde-core/src/overhang.rs`) is a clean-room rewrite (#266) that gives exactly the same results as before. |
-| 0.22.1 | **0.66.0** | Goal lightest and the worst-case combine use a clean-room MMA (#261): it solves each step's subproblem exactly, so goal lightest can come out slightly lighter (the reference cantilever 0.660 instead of 0.678 of the box, #262); everything else is unchanged. |
-| 0.22.0 | **0.66.0** | No change in what the plugin does. The 2D optimiser is a clean-room rewrite, its 31 reference cases within 0.4 % of the old one (#245); the build runs with `cargo xtask` like SolidCraft's, on its current plugin API (craft:plugin@0.2.0), with the solver maths in its own crate `crates/gde-core` (#254); the button test is Rust (`cargo xtask ui-test`, #256). `tests/run-all.sh`: all 9 stages. |
-| 0.21.0 | **0.62.0** | Optimise block checks the fuel first: a run that will not fit in SolidCraft's 1e11 plugin fuel (the defaults) stops at once with the `topo3d` command for the same settings; new tick box **Calculate outside SolidCraft** (#234). README: demo GIFs at the top, screen mount from design to print (#233, #236, #237). `tests/run-all.sh`: all 9 stages. |
-| 0.20.0 | **0.62.0** | Optimise block, round two: smooth layer outlines and `topo3d` smooth all round (#222, #223); **Printed on**, a 45 degree overhang limit for printing without support (#225); **More loads**, up to 3 more load cases, the worst one checked (#227). `tests/run-all.sh`: all 9 stages; `plugin test` 20/20. |
-| 0.19.1 | **0.62.0** | Licence housekeeping, the plugin itself is unchanged: `docs/showcase/top88.py` replaced by our own reference solver `mbb_reference.py` (#213), `THIRD-PARTY-NOTICES.txt` for the crates and Rust standard library parts in `plugin.wasm` (#211, #218) and a plain `LICENSE` file (#215), both now in the zip. `tests/run-all.sh`: all 9 stages. |
-| 0.19.0 | **0.62.0** | New `optimise-block` entry: coarse 3D topology optimisation of a box (one held side, one load), built as one solid body of stacked layers with the material assigned, plus the native `topo3d` tool that does the same outside SolidCraft and writes a script (#207). `tests/run-all.sh`: all 9 stages (cargo test, clippy, GPU solver, package, `plugin check`, end to end, buttons in the app); `plugin test` 20/20 (new case `optimise-block.json`). |
-| 0.18.1 | **0.59.0** | Dependency update only, no behaviour change: serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650). `tests/run-all.sh`: all 9 stages (cargo test, clippy, GPU solver, package, `plugin check`, end to end, buttons in the app); `plugin test` 19/19. |
-| 0.18.0 | **0.57.0** | New `quick-design` entry: a wall bracket or a shelf from a weight, a material and a size (#198). Proper UI: own icon per entry, ribbon groups Generative design / Check / Materials, titled dialogs with fields in order under foldable sections, fields hidden or greyed where they do not apply, long runs as jobs with progress and Cancel; needs SolidCraft 0.51.0 (#199). `tests/run-all.sh`: all 8 stages; `plugin test` 19/19. |
-| 0.17.1 | **0.55.0** | Internal cleanup only, no behaviour change: `cargo deslopfy` 106 findings to 0 (#194), tests may unwrap/index through `clippy.toml`. `tests/run-all.sh`: all 8 stages; `plugin test` 17/17. |
-| 0.17.0 | **0.51.2** | optimise-plate: custom setups take supports in a box, rollers and bolt pins, and loads spread along a line, bearing loads and moments (`|` in every load list); a deflection limit (kept by goal lightest, checked with goal stiffness); a pattern of equal sections; a comparison of the drawn shape in every library material. `tests/run-all.sh`: all 8 stages; `plugin test` 17/17 (new case `optimise-plate-supports-and-spread-loads.json`). |
-| 0.16.1 | **0.51.2** | Ten review fixes (#175-#184): stress-check `verify` needs 20 cells or more (it compared the grid with itself at 10); goal lightest skips unconverged solves, reads the near-point peak when that is all there is, and ignores `volume_share`; the Force text says what it really does; the share holds with a mirror and one-sided void cells; `stress3d_printed` mass from the library density; `beam_opt` `jobs=` caps every thread and yield defaults to 240 MPa; `plate_refine` checks `--out` first; `cli-test.sh` always runs `plugin test`. `tests/run-all.sh`: all 8 stages. |
-| 0.16.0 | **0.51.1** | optimise-plate: separate load cases in a custom setup (`|` in `load=`; `combine` sum or worst, #171) and `goal` lightest (the least material under yield / safety factor: own MMA, p-norm stress constraint, the drawn part checked, #170). `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 16 cases in `plugin-tests/`. |
-| 0.15.0 | **0.51.1** | optimise-plate's strength estimate also reports the peak next to point loads and point supports, with the cell size (#165); stress-check gets an optional fatigue check (`cycling`: Goodman against the endurance limit of the wrought steels, #166). `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 14 cases in `plugin-tests/`. |
-| 0.14.3 | **0.50.0** | The plugin is unchanged; the README (new layout, pictures, install steps) now ships in the zip (#162). `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`. |
-| 0.14.2 | **0.50.0** | The plugin is unchanged; the manual says how to test a changed version with `tests/run-all.sh`, and the README gets the 3D showcase renders. `tests/run-all.sh`: all 8 stages; `solidcraft-cli plugin test --require-cases` on the 13 cases in `plugin-tests/`. |
-| 0.14.1 | **0.50.0** | The plugin is unchanged; adds `tests/run-all.sh`, one command that runs every check headless. All 8 stages, including `tests/cli-test.sh` and `solidcraft-cli plugin check`; `plugin test --require-cases` on the 13 cases. |
-| 0.14.0 | **0.49.1** | Self-checks, refusal codes, clamped-edge peak. `tests/cli-test.sh`, now also checking the cantilever's extrapolated peak against beam theory; `plugin test --require-cases` on the 13 cases. |
-| 0.13.0 | **0.48.1** | Build direction. `tests/cli-test.sh`, now with a build-direction plate: drawn volume equals the optimiser's, at most 2 cells needing support, one undo removes it; `plugin test --require-cases` on the 12 cases. |
-| 0.12.0 | **0.47.0** | `tests/cli-test.sh`; the bar bracket now sizes its bars by gradient first, and the run passes with it. |
-| 0.11.1 | **0.47.0** | `tests/cli-test.sh`, the bar bracket after its Combine, plus `plugin test --require-cases` on the 11 cases. |
-| 0.11.0 | **0.45.0** | `tests/cli-test.sh`: all 32 materials pass SolidCraft's card check and are kept after reopening; optimise-plate's strength estimate compared with stress-check; the bar bracket builds a closed body, every bar at SF 4, one undo removes it; `solidcraft-cli plugin check`. On 0.47.0 its bar bracket fails (the kernel refuses some bar joins, issue #123). |
-| 0.10.2, 0.10.1, 0.10.0, 0.9.0, 0.8.0 | 0.45.0 | The same. |
-| 0.7.1 | 0.45.0 | The same, without the bar bracket. |
-| 0.6.1 | 0.45.0 | Also with `solidcraft-cli plugin check`: no problems. |
-| 0.6.0 | 0.45.0, 0.44.1 | Also with corner rounding and the `plate_refine` build script. |
-| 0.3.x | 0.43.0 | |
 
 Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
 and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran
@@ -807,12 +783,6 @@ out of fuel, which is why a build direction counts double.
 - The plugin dialog draws numbers, whole numbers, checkboxes, dropdowns and text only; a list
   field (such as `bodies`) switches Run off. Hence the `body` text field.
 - 0.42's `plugin.install` takes only `path`, `replace` and `dry_run`.
-
-## History
-
-0.1.0 (not working): the manifest granted a non-existent command and asked for more than the
-host allows; `plugin.wasm` was SolidCraft's sample box component, not this code; `optimize` and
-`analyze` returned invented numbers. It stays in the git history.
 
 ## Credits
 
