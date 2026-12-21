@@ -1,5 +1,6 @@
 //! Shared numeric helpers for the 2D and 3D solvers: the slice dot product, one preconditioned
-//! conjugate-gradient loop over operator and preconditioner closures, and small 3-vector helpers.
+//! conjugate-gradient loop and one MINRES loop (saddle points) over operator and preconditioner closures,
+//! and small 3-vector helpers.
 //!
 //! The CG returns *why* it stopped ([`Stop`]), so a caller can tell a breakdown (the operator or
 //! the preconditioner is not positive definite on the search direction, or produced NaN) from
@@ -120,6 +121,82 @@ where
     Cg { iterations: max, stop, relative_residual: rel }
 }
 
+/// Preconditioned MINRES for a symmetric, possibly indefinite K x = f (a saddle-point system), from the
+/// start value in `x`: Paige and Saunders' method in the form of Elman, Silvester and Wathen's Algorithm 4.1.
+///
+/// `apply(x, y)` writes y = K x, `precondition(r, z)` writes z = M⁻¹ r with M symmetric positive definite.
+/// Stops when the residual in the M⁻¹ norm falls to `tol` times its start value, after `max` steps, or on a
+/// breakdown (M not positive definite, or a NaN). Same report as [`pcg`], the residual in that norm.
+pub fn minres<A, M>(apply: A, mut precondition: M, f: &[f64], x: &mut [f64], tol: f64, max: usize) -> Cg
+where
+    A: Fn(&[f64], &mut [f64]),
+    M: FnMut(&[f64], &mut [f64]),
+{
+    let n = f.len();
+    let breakdown = |iterations, rel| Cg { iterations, stop: Stop::Breakdown, relative_residual: rel };
+    let mut v = vec![0.0; n];
+    apply(x, &mut v);
+    for (vi, fi) in v.iter_mut().zip(f) {
+        *vi = fi - *vi;
+    }
+    let (mut z, mut z_next) = (vec![0.0; n], vec![0.0; n]);
+    precondition(&v, &mut z);
+    let g0 = dot(&z, &v);
+    if !(g0.is_finite() && g0 >= 0.0) {
+        return breakdown(0, f64::NAN);
+    }
+    let start = g0.sqrt();
+    if start == 0.0 {
+        return Cg { iterations: 0, stop: Stop::Converged, relative_residual: 0.0 };
+    }
+    let (mut v_prev, mut w, mut w_prev, mut az) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    let (mut g, mut g_prev, mut eta) = (start, 1.0, start);
+    let (mut c_prev, mut c, mut s_prev, mut s) = (1.0, 1.0, 0.0, 0.0);
+    for it in 0..max {
+        let rel = eta.abs() / start;
+        if rel <= tol {
+            return Cg { iterations: it, stop: Stop::Converged, relative_residual: rel };
+        }
+        z.iter_mut().for_each(|zi| *zi /= g);
+        apply(&z, &mut az);
+        let delta = dot(&az, &z);
+        // the next Lanczos vector goes into v_prev's buffer, then the two swap
+        for ((vp, vi), a) in v_prev.iter_mut().zip(&v).zip(&az) {
+            *vp = a - delta / g * vi - g / g_prev * *vp;
+        }
+        std::mem::swap(&mut v, &mut v_prev);
+        precondition(&v, &mut z_next);
+        let g2 = dot(&z_next, &v);
+        if !(g2.is_finite() && g2 >= 0.0) {
+            return breakdown(it, rel);
+        }
+        let g_next = g2.sqrt();
+        // Givens rotation that keeps the tridiagonal least-squares problem solved
+        let a0 = c * delta - c_prev * s * g;
+        let a1 = a0.hypot(g_next);
+        if !(a1.is_finite() && a1 > 0.0) {
+            return breakdown(it, rel);
+        }
+        let a2 = s * delta + c_prev * c * g;
+        let a3 = s_prev * g;
+        let (c_next, s_next) = (a0 / a1, g_next / a1);
+        for ((wp, wi), zi) in w_prev.iter_mut().zip(&w).zip(&z) {
+            *wp = (zi - a3 * *wp - a2 * wi) / a1;
+        }
+        std::mem::swap(&mut w, &mut w_prev);
+        for (xi, wi) in x.iter_mut().zip(&w) {
+            *xi += c_next * eta * wi;
+        }
+        eta *= -s_next;
+        std::mem::swap(&mut z, &mut z_next);
+        (g_prev, g) = (g, g_next);
+        (c_prev, c, s_prev, s) = (c, c_next, s, s_next);
+    }
+    let rel = eta.abs() / start;
+    let stop = if rel <= tol { Stop::Converged } else { Stop::IterationLimit };
+    Cg { iterations: max, stop, relative_residual: rel }
+}
+
 /// 3-vector helpers for the truss and the voxel tools.
 pub mod v3 {
     pub type V3 = [f64; 3];
@@ -215,6 +292,52 @@ mod tests {
         let out = pcg(held, |r: &[f64], z: &mut [f64]| z.copy_from_slice(r), &f, &mut u, &fixed, 1e-10, 100);
         assert!(out.converged(), "{out:?}");
         assert_eq!(u[0], 0.0);
+    }
+
+    #[test]
+    fn minres_solves_a_saddle_point_system() {
+        // [[A, Bᵀ], [B, 0]] with A the 1D Laplacian on 6 unknowns and B two rows: indefinite, symmetric
+        let (n, m) = (6, 2);
+        let b = [[1.0, 1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, -1.0, 1.0]];
+        let k = |x: &[f64], y: &mut [f64]| {
+            laplace(&x[..n], &mut y[..n]);
+            for (r, row) in b.iter().enumerate() {
+                for (i, v) in row.iter().enumerate() {
+                    y[i] += v * x[n + r];
+                }
+                y[n + r] = row.iter().zip(&x[..n]).map(|(v, xi)| v * xi).sum();
+            }
+        };
+        let f: Vec<f64> = (0..n + m).map(|i| 1.0 + i as f64 * 0.3).collect();
+        // identity, then a positive diagonal preconditioner
+        let scales: [fn(usize) -> f64; 2] = [|_| 1.0, |i| if i < 6 { 0.5 } else { 4.0 }];
+        for scale in scales {
+            let mut x = vec![0.0; n + m];
+            let out = minres(
+                k,
+                |r: &[f64], z: &mut [f64]| z.iter_mut().zip(r).enumerate().for_each(|(i, (z, r))| *z = scale(i) * r),
+                &f,
+                &mut x,
+                1e-12,
+                50,
+            );
+            assert_eq!(out.stop, Stop::Converged, "{out:?}");
+            assert!(out.iterations <= n + m + 2, "{} steps", out.iterations);
+            let mut kx = vec![0.0; n + m];
+            k(&x, &mut kx);
+            assert!(kx.iter().zip(&f).all(|(a, b)| (a - b).abs() < 1e-9), "{kx:?} vs {f:?}");
+        }
+    }
+
+    #[test]
+    fn minres_reports_a_limit_and_a_bad_preconditioner() {
+        let f = vec![1.0; 100];
+        let mut x = vec![0.0; 100];
+        let out = minres(laplace, |r: &[f64], z: &mut [f64]| z.copy_from_slice(r), &f, &mut x, 1e-12, 3);
+        assert_eq!((out.stop, out.iterations), (Stop::IterationLimit, 3));
+        let mut x = vec![0.0; 100];
+        let out = minres(laplace, |r: &[f64], z: &mut [f64]| z.iter_mut().zip(r).for_each(|(z, r)| *z = -r), &f, &mut x, 1e-12, 10);
+        assert_eq!(out.stop, Stop::Breakdown);
     }
 
     #[test]

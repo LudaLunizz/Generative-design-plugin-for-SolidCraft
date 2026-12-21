@@ -35,7 +35,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("{} after {} pressure steps, {} CG steps, {} ms", flow.stop.name(), flow.outer, flow.cg_iterations, started.elapsed().as_millis());
+    println!("{} after {} solver steps, {} ms", flow.stop.name(), flow.iterations, started.elapsed().as_millis());
     println!("flow in {:.4} mm²/s, out {:.4} mm²/s (per mm depth)", flow.inflow, flow.outflow);
     let open = 12.0 * mu * mean * length / (height * height);
     println!("pressure loss {:.4} Pa (inlet cells {:.4} Pa; open channel 12 μ U L / H² = {open:.4} Pa)", flow.pressure_drop, flow.inlet_pressure);
