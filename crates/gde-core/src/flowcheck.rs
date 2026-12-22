@@ -1,7 +1,8 @@
 //! Flow check of a flat fluid passage: the body is the fluid (a channel drawn as a flat part), sampled
 //! on a grid in its plane as for the stress check; everything outside it is wall. Steady Stokes flow
 //! ([`flow2d`](crate::flow2d)) from one opening on a side of the bounding box to one on another gives
-//! the pressure loss, the flow rate and a speed map.
+//! the pressure loss, the flow rate and a speed map. [`optimise`] instead takes the body as the space a
+//! passage may use and finds the passage that loses the least ([`flowopt`]), then checks it the same way.
 //!
 //! 2D: the passage counts as infinitely deep (no friction on its floor and lid) and inertia is left
 //! out (Stokes flow, Reynolds number well below 1). Units: mm, mm/s, Pa·s, kg/m³; pressures in Pa.
@@ -9,8 +10,10 @@
 // cell vectors are nx * ny long and node vectors 2 (nx + 1)(ny + 1), both from the raster's own sizes
 #![allow(clippy::indexing_slicing)]
 
-use crate::flow2d::{self, Port, Problem, Settings, Side};
+use crate::flow2d::{self, Flow, Port, Problem, Settings, Side};
+use crate::flowopt;
 use crate::linalg::Stop;
+use crate::outline::Mask;
 use crate::stress2d::{P3, PlaneChoice, Raster, rasterise};
 use std::collections::VecDeque;
 
@@ -178,8 +181,103 @@ fn connected(fluid: &[bool], nx: usize, ny: usize, inlet: Port, outlet: Port) ->
     false
 }
 
+/// The body on its grid, ready to solve: what [`check`] and [`optimise`] share.
+struct Setup {
+    problem: Problem,
+    fluid: Vec<bool>,
+    axes: [usize; 3],
+    thickness: f64,
+    /// Where the grid's corner sits in the model: cell (0, 0)'s outer corner, at the low end of the depth.
+    origin: P3,
+    warnings: Vec<String>,
+}
+
 /// Runs the check. `Err` carries a message for the user.
 pub fn check(input: &Input) -> Result<Output, String> {
+    let s = setup(input)?;
+    let flow = flow2d::solve(&s.problem)?;
+    Ok(measure(input, s, &flow))
+}
+
+/// [`optimise`]'s design settles when no cell moves by more than this in one step (as flowopt's tests).
+const MIN_CHANGE: f64 = 0.01;
+
+/// A passage [`optimise`] found.
+pub struct Optimised {
+    /// The optimiser's γ per grid cell (1 open, 0 solid; 0 outside the body too).
+    pub design: Vec<f64>,
+    /// The passage on the grid: the cells over γ = 0.5 joined to the inlet, with diagonal contacts closed,
+    /// ready for [`smooth_outlines`](crate::outline::smooth_outlines).
+    pub passage: Mask,
+    /// Mean speed across the passage's inlet: the given one, scaled up where the passage leaves the ends of the
+    /// opening closed, so the flow rate stays.
+    pub mean_speed: f64,
+    /// Where the grid's corner sits in the model: cell (0, 0)'s outer corner, at the low end of the depth.
+    pub origin: P3,
+    /// Designs the optimiser tried, and whether it settled before its iterations ran out.
+    pub designs: usize,
+    pub settled: bool,
+    /// The passage's share of the body's cells.
+    pub open_share: f64,
+    /// [`check`]'s numbers for the passage.
+    pub check: Output,
+}
+
+/// Fluid topology optimisation inside the body: the passage from the inlet to the outlet that loses the least
+/// pressure with at most `volume` of the body's cells open ([`flowopt`], Borrvall and Petersson's settings),
+/// checked as [`check`] checks a body. Stokes flow is linear and α_max scales with μ, so the passage does not
+/// depend on the mean speed or the viscosity, only its numbers do.
+// shortcut: each design's solve may spend all of `input.limits.fuel`; give the run one budget before a plugin entry calls this
+pub fn optimise(input: &Input, volume: f64, max_iterations: usize) -> Result<Optimised, String> {
+    let s = setup(input)?;
+    let (nx, ny, h) = (s.problem.nx, s.problem.ny, s.problem.h);
+    let settings = flowopt::Settings {
+        volume,
+        // Borrvall and Petersson's 2.5 μ / (0.01 L)², L the grid's longer side
+        alpha_max: 2.5e4 * input.viscosity / (nx.max(ny) as f64 * h).powi(2),
+        q: 0.1,
+        max_iterations,
+        min_change: MIN_CHANGE,
+        move_limit: 0.2,
+    };
+    let out = flowopt::optimise(&s.problem, &settings)?;
+    let opening = s.problem.inlet;
+    let mut passage = Mask::from_density(&out.design, nx, ny, 0.5).ok_or("the design does not fit its grid")?;
+    passage.keep_connected_to(&(0..opening.cells).map(|k| edge_cell(nx, ny, opening.side, opening.start + k)).collect::<Vec<_>>());
+    passage.close_diagonal_contacts()?;
+    let fluid: Vec<bool> = (0..nx * ny).map(|c| s.fluid[c] && passage.get((c / ny) as i64, (c % ny) as i64)).collect();
+    // The optimiser closes the ends of the openings, where the inlet's speed falls to 0. Its passage takes what it
+    // leaves open, at the same flow rate (holding a closed end's nodes against the inlet's flow would leave the
+    // flow nowhere to go).
+    let at_side = |side: Side, what: &str| port(&fluid, nx, ny, side, what).map_err(|e| format!("the optimised passage: {e}"));
+    let (inlet, outlet) = (at_side(opening.side, "inlet")?, at_side(s.problem.outlet.side, "outlet")?);
+    if !connected(&fluid, nx, ny, inlet, outlet) {
+        return Err("the optimised passage does not join the inlet to the outlet at this resolution; raise the resolution or the volume".into());
+    }
+    let mean_speed = input.mean_speed * opening.cells as f64 / inlet.cells as f64;
+    let problem = Problem {
+        alpha: fluid.iter().map(|f| if *f { 0.0 } else { f64::INFINITY }).collect(),
+        inlet,
+        inlet_speed: flow2d::parabolic(inlet.cells, mean_speed),
+        outlet,
+        ..s.problem.clone()
+    };
+    let flow = flow2d::solve(&problem)?;
+    let open_share = fluid.iter().filter(|f| **f).count() as f64 / s.fluid.iter().filter(|f| **f).count() as f64;
+    let origin = s.origin;
+    Ok(Optimised {
+        design: out.design,
+        passage,
+        origin,
+        designs: out.history.len(),
+        settled: out.change < MIN_CHANGE,
+        open_share,
+        mean_speed,
+        check: measure(&Input { mean_speed, ..*input }, Setup { problem, fluid, ..s }, &flow),
+    })
+}
+
+fn setup(input: &Input) -> Result<Setup, String> {
     for (name, v) in [("viscosity", input.viscosity), ("density", input.density), ("mean speed", input.mean_speed)] {
         if !(v.is_finite() && v > 0.0) {
             return Err(format!("{name}: expected a positive number"));
@@ -228,15 +326,17 @@ pub fn check(input: &Input) -> Result<Output, String> {
         return Err(too_large());
     }
     let (off_a, off_b) = (if opening(Side::Right) { nx - ca } else { 0 }, if opening(Side::Top) { ny - cb } else { 0 });
-    let Raster { thickness, h, ny: full_ny, frac, mut warnings, .. } = r;
+    let Raster { lo, thickness, h, ny: full_ny, frac, warnings, .. } = r;
+    let mut origin = lo;
+    origin[a] -= off_a as f64 * h;
+    origin[b] -= off_b as f64 * h;
     let fluid: Vec<bool> = (0..nx * ny)
         .map(|c| match ((c / ny).checked_sub(off_a), (c % ny).checked_sub(off_b)) {
             (Some(i), Some(j)) if i < ca && j < cb => frac[i * full_ny + j] >= 0.5,
             _ => false,
         })
         .collect();
-    let fluid_cells = fluid.iter().filter(|f| **f).count();
-    if fluid_cells == 0 {
+    if !fluid.iter().any(|f| *f) {
         return Err("no fluid found in the body's plane; check the plane choice and that the body is closed".into());
     }
     let inlet = port(&fluid, nx, ny, inlet_side, "inlet")?;
@@ -262,8 +362,13 @@ pub fn check(input: &Input) -> Result<Output, String> {
             },
         },
     };
-    let flow = flow2d::solve(&problem)?;
+    Ok(Setup { problem, fluid, axes: [a, b, w], thickness, origin, warnings })
+}
 
+/// The check's numbers for the flow through `s`'s fluid cells.
+fn measure(input: &Input, s: Setup, flow: &Flow) -> Output {
+    let Setup { problem: Problem { nx, ny, h, inlet, outlet, .. }, fluid, axes, thickness, mut warnings, .. } = s;
+    let fluid_cells = fluid.iter().filter(|f| **f).count();
     let speed = |n: usize| flow.velocity[2 * n].hypot(flow.velocity[2 * n + 1]);
     let cell_speed: Vec<f64> = (0..nx * ny)
         .map(|c| {
@@ -284,8 +389,8 @@ pub fn check(input: &Input) -> Result<Output, String> {
     }
     let picture =
         if max_speed > 0.0 { crate::topo2d::ascii(&cell_speed.iter().map(|s| s / max_speed).collect::<Vec<_>>(), nx, ny, 64) } else { Vec::new() };
-    Ok(Output {
-        axes: [a, b, w],
+    Output {
+        axes,
         depth: thickness,
         cell: h,
         nx,
@@ -302,7 +407,7 @@ pub fn check(input: &Input) -> Result<Output, String> {
         stop: flow.stop,
         warnings,
         picture,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -422,5 +527,40 @@ mod tests {
         assert!(e.contains("no fluid path"), "{e}");
         let e = check(&Input { viscosity: f64::NAN, ..input(&p, &t, 160) }).err().unwrap_or_default();
         assert!(e.contains("viscosity"), "{e}");
+    }
+
+    #[test]
+    fn optimise_finds_a_bend_inside_the_body() {
+        // Borrvall and Petersson's bend: a 40 mm square, 5 mm deep, with a 10 mm stub on the left (in) and one
+        // below (out), so the openings are narrower than the sides; 2.5 mm cells
+        let pieces = [([0.0, 0.0], [40.0, 40.0]), ([-5.0, 25.0], [5.0, 10.0]), ([25.0, -5.0], [10.0, 5.0])];
+        let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+        for (at, size) in pieces {
+            let (p, t, _) = box_mesh([size[0], size[1], 5.0]);
+            let base = positions.len() as u32;
+            positions.extend(p.iter().map(|v| [v[0] + at[0], v[1] + at[1], v[2]]));
+            triangles.extend(t.iter().map(|tr| tr.map(|i| i + base)));
+        }
+        let body = Input { outlet: "-y", ..input(&positions, &triangles, 18) };
+        let o = optimise(&body, 0.3, 100).unwrap();
+        let all_open = check(&body).unwrap();
+        println!(
+            "bend: {} designs, {:.3} of the body, {:.4} Pa (all open {:.4} Pa)\n{}",
+            o.designs,
+            o.open_share,
+            o.check.pressure_drop,
+            all_open.pressure_drop,
+            o.check.picture.join("\n")
+        );
+        let (nx, ny) = (o.check.nx, o.check.ny);
+        assert_eq!((nx, ny, o.origin), (18, 18, [-5.0, -5.0, 0.0]));
+        assert!(o.settled && o.check.stop == Stop::Converged, "{} designs, {:?}", o.designs, o.check.stop);
+        assert!((0.2..=0.35).contains(&o.open_share), "{}", o.open_share);
+        assert!(o.check.pressure_drop > all_open.pressure_drop && o.check.pressure_drop < 10.0 * all_open.pressure_drop);
+        // the passage leaves through the outlet stub, carries the flow the 10 mm opening was given, and the far
+        // corner is wall
+        assert!((12..16).any(|i| o.passage.get(i, 0)) && (5.0..=10.0).contains(&o.check.inlet_width), "{}", o.check.inlet_width);
+        assert!((o.mean_speed * o.check.inlet_width - 10.0).abs() < 1e-9, "{}", o.mean_speed);
+        assert!(!o.passage.get(17, 17));
     }
 }

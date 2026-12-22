@@ -16,7 +16,10 @@
 //! Velocity and pressure are solved together: [`minres`] on the symmetric saddle-point system
 //! [[A, −Bᵀ], [−B, −C]] (C the jumps), preconditioned by one mg2d V-cycle on A (the viscous and Brinkman
 //! terms) and a per-cell pressure scale (Elman, Silvester and Wathen's block preconditioner). Each MINRES step
-//! costs one V-cycle; about 35 to 80 steps reach 1e-6 at any grid size.
+//! costs one V-cycle; about 35 to 80 steps reach 1e-6 at any grid size. Part-open cells (0 < α < ∞, as in topology
+//! optimisation) make the pressure Darcy-like over long distances, which no per-cell scale fits (200 to 600 steps,
+//! growing with the grid); then the pressure block adds a Darcy part solved by its own small multigrid (Cahouet and
+//! Chabard's preconditioner), and the steps stay at about 35 to 100.
 //!
 //! Boundaries: one inlet (a normal speed at each of its nodes), one outlet (do-nothing: no traction, which
 //! also sets the pressure level to 0 there), no-slip walls on the rest of the grid edge, and solid cells
@@ -30,8 +33,9 @@
 // every per-cell and per-DOF vector is sized nx * ny or 2 (nx + 1)(ny + 1) here, after Problem::check
 #![allow(clippy::indexing_slicing, clippy::needless_range_loop)]
 
-use crate::linalg::{Stop, minres};
+use crate::linalg::{Stop, dot, minres};
 use crate::mg2d::{Cells, Hierarchy, Level, Mat8, Settings as MgSettings, cell_dofs};
+use crate::vcycle::{Levels, vcycle};
 
 /// Largest grid (native only: the plugin entry caps its own). A grid of open fluid and solid cells keeps one
 /// shared matrix on its fine level; any 0 < α < ∞ makes it keep a full 8 x 8 matrix per cell (512 B more).
@@ -260,8 +264,250 @@ impl Problem {
     }
 }
 
+/// The Schur complement B K⁻¹ Bᵀ of a cell scales like h² / μ in open fluid and like h² / (α h²) where the
+/// Brinkman term dominates: r / h² is its inverse, the pressure block's preconditioner. Jumps are scaled by it too.
+fn resistance(p: &Problem) -> Vec<f64> {
+    p.alpha.iter().map(|a| if a.is_finite() { p.mu + a * p.h * p.h / 4.0 } else { p.mu }).collect()
+}
+
+/// Macro-element of grid line `i` of `n`: 2 x 2 cells, 3 wide in the last column or row of an odd grid.
+fn group(i: usize, n: usize) -> usize {
+    (i / 2).min(n / 2 - 1)
+}
+
+/// The neighbour pairs of fluid cells inside one macro-element, each once: the pressure jumps, with weight
+/// β h² / max(r) (the weaker of the two cells, as the Schur complement).
+fn jump_pairs(p: &Problem) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let (nx, ny) = (p.nx, p.ny);
+    let solid = |e: usize| p.alpha[e].is_infinite();
+    (0..nx * ny).filter(move |e| !solid(*e)).flat_map(move |e| {
+        let (ex, ey) = (e / ny, e % ny);
+        [(e + ny, ex + 1 < nx && group(ex, nx) == group(ex + 1, nx)), (e + 1, ey + 1 < ny && group(ey, ny) == group(ey + 1, ny))]
+            .into_iter()
+            .filter(move |&(next, same)| same && !solid(next))
+            .map(move |(next, _)| (e, next))
+    })
+}
+
+/// Over-correction of the Darcy hierarchy's coarse corrections: piecewise-constant aggregation makes each coarse
+/// operator twice as stiff as the coarse grid's own, so plain corrections come out half as big. Pipe bend with
+/// α up to 2.5e4 μ/L², 80 x 80, tol 1e-8: 41 to 56 steps at 1.8 and 2 (an exact Darcy solve: 38 to 54), 85 to 104
+/// at 1; a random α field 103 (exact 46, plain scale 376). 1.8, not 2, keeps a margin from where the V-cycle
+/// stops being positive definite.
+const DARCY_OVERCORRECTION: f64 = 1.8;
+
+/// One level of the Darcy pressure hierarchy: a 5-point operator on an `nx` x `ny` cell grid (grid order
+/// `ex * ny + ey`), y_e = (ground_e + Σ t) x_e − Σ t x_neighbour. Held cells (solid, or coarse cells with no
+/// fluid under them) are identity rows with no couplings and a 0 inverse diagonal.
+struct DarcyLevel {
+    nx: usize,
+    ny: usize,
+    /// Coupling of (i, j) and (i + 1, j), index i ny + j.
+    tx: Vec<f64>,
+    /// Coupling of (i, j) and (i, j + 1), index i (ny − 1) + j.
+    ty: Vec<f64>,
+    /// The ground term: the outlet's pressure 0, and a tiny shift so a closed pocket stays solvable.
+    ground: Vec<f64>,
+    held: Vec<bool>,
+    diag: Vec<f64>,
+    inv: Vec<f64>,
+}
+
+impl DarcyLevel {
+    fn new(nx: usize, ny: usize, tx: Vec<f64>, ty: Vec<f64>, ground: Vec<f64>, held: Vec<bool>) -> Self {
+        let mut diag = ground.clone();
+        for i in 0..nx {
+            for j in 0..ny {
+                let e = i * ny + j;
+                if i + 1 < nx {
+                    diag[e] += tx[e];
+                    diag[e + ny] += tx[e];
+                }
+                if j + 1 < ny {
+                    let t = ty[i * (ny - 1) + j];
+                    diag[e] += t;
+                    diag[e + 1] += t;
+                }
+            }
+        }
+        for (d, held) in diag.iter_mut().zip(&held) {
+            if *held || !(*d > 0.0) {
+                *d = 1.0;
+            }
+        }
+        // 0, not the usual 1, on held cells: the V-cycle then leaves them at 0 (their pressure has its own scale)
+        let inv = diag.iter().zip(&held).map(|(d, held)| if *held { 0.0 } else { 1.0 / d }).collect();
+        Self { nx, ny, tx, ty, ground, held, diag, inv }
+    }
+
+    fn apply(&self, x: &[f64], y: &mut [f64]) {
+        let (nx, ny) = (self.nx, self.ny);
+        for ((yi, xi), d) in y.iter_mut().zip(x).zip(&self.diag) {
+            *yi = d * xi;
+        }
+        for i in 0..nx {
+            for j in 0..ny {
+                let e = i * ny + j;
+                if i + 1 < nx {
+                    y[e] -= self.tx[e] * x[e + ny];
+                    y[e + ny] -= self.tx[e] * x[e];
+                }
+                if j + 1 < ny {
+                    let t = self.ty[i * (ny - 1) + j];
+                    y[e] -= t * x[e + 1];
+                    y[e + 1] -= t * x[e];
+                }
+            }
+        }
+    }
+
+    /// The coarse cell under fine cell `e`.
+    fn parent(&self, e: usize) -> usize {
+        (e / self.ny / 2) * self.ny.div_ceil(2) + (e % self.ny) / 2
+    }
+
+    /// Galerkin coarsening over 2 x 2 cells (1 wide at an odd end): couplings across coarse faces add up, those
+    /// inside a coarse cell drop out, ground terms add up.
+    fn coarsen(&self) -> Self {
+        let (nx, ny) = (self.nx, self.ny);
+        let (cx, cy) = (nx.div_ceil(2), ny.div_ceil(2));
+        let mut ground = vec![0.0; cx * cy];
+        let mut held = vec![true; cx * cy];
+        for e in (0..nx * ny).filter(|e| !self.held[*e]) {
+            ground[self.parent(e)] += self.ground[e];
+            held[self.parent(e)] = false;
+        }
+        let (mut tx, mut ty) = (vec![0.0; cx * cy], vec![0.0; cx * (cy.max(1) - 1)]);
+        for i in 0..nx {
+            for j in 0..ny {
+                let e = i * ny + j;
+                if i + 1 < nx && i % 2 == 1 {
+                    tx[(i / 2) * cy + j / 2] += self.tx[e];
+                }
+                if j + 1 < ny && j % 2 == 1 {
+                    ty[(i / 2) * (cy - 1) + j / 2] += self.ty[i * (ny - 1) + j];
+                }
+            }
+        }
+        Self::new(cx, cy, tx, ty, ground, held)
+    }
+}
+
+/// The Darcy part of the pressure block, D ≈ B (αM)⁻¹ Bᵀ: cell-centred, faces carry 2 / (α_a + α_b) (the harmonic
+/// mean of the permeabilities), the outlet holds p = 0 half a cell out, walls and solid cells pass nothing. Open
+/// fluid (α = 0) gets α = μ / L² instead, which keeps the operator finite and leaves it under a tenth of the
+/// μ/h² part there. Levels down to a single cell.
+struct Darcy {
+    levels: Vec<DarcyLevel>,
+}
+
+impl Darcy {
+    fn new(p: &Problem) -> Self {
+        let (nx, ny) = (p.nx, p.ny);
+        let span = nx.max(ny) as f64 * p.h;
+        let alpha: Vec<f64> = p.alpha.iter().map(|a| a + p.mu / (span * span)).collect();
+        let held: Vec<bool> = p.alpha.iter().map(|a| a.is_infinite()).collect();
+        let pair = |a: usize, b: usize| if held[a] || held[b] { 0.0 } else { 2.0 / (alpha[a] + alpha[b]) };
+        let tx = (0..nx * ny).map(|e| if e + ny < nx * ny { pair(e, e + ny) } else { 0.0 }).collect();
+        let ty = (0..nx).flat_map(|i| (0..ny - 1).map(move |j| (i, j))).map(|(i, j)| pair(i * ny + j, i * ny + j + 1)).collect();
+        // the shift caps D⁻¹ at 1e6 μ/h², far above any real Darcy mode (α_max = 2.5e4 μ/L² at 80 x 80: 2.5e3 μ/h²)
+        let mut ground = vec![1e-6 * p.h * p.h / p.mu; nx * ny];
+        for e in p.outlet.cells_along(nx, ny) {
+            ground[e] += 2.0 / alpha[e];
+        }
+        let mut levels = vec![DarcyLevel::new(nx, ny, tx, ty, ground, held)];
+        while let Some(last) = levels.last().filter(|l| l.nx * l.ny > 1) {
+            let next = last.coarsen();
+            levels.push(next);
+        }
+        Self { levels }
+    }
+}
+
+impl Levels for Darcy {
+    fn count(&self) -> usize {
+        self.levels.len()
+    }
+    fn apply(&self, l: usize, u: &[f64], y: &mut [f64]) {
+        self.levels[l].apply(u, y);
+    }
+    fn inv_diag(&self, l: usize) -> &[f64] {
+        &self.levels[l].inv
+    }
+    /// Rows are diagonally dominant, so λ(D⁻¹A) ≤ 2 and 0.8 keeps ωλ ≤ 1.6.
+    fn omega(&self, _: usize) -> f64 {
+        0.8
+    }
+    fn sweeps(&self) -> usize {
+        2
+    }
+    fn restrict(&self, l: usize, fine: &[f64]) -> Vec<f64> {
+        let (f, c) = (&self.levels[l], &self.levels[l + 1]);
+        let mut out = vec![0.0; c.nx * c.ny];
+        for (e, v) in fine.iter().enumerate().filter(|(e, _)| !f.held[*e]) {
+            out[f.parent(e)] += v;
+        }
+        out
+    }
+    fn prolong_add(&self, l: usize, coarse: &[f64], fine: &mut [f64]) {
+        let f = &self.levels[l];
+        for (e, v) in fine.iter_mut().enumerate().filter(|(e, _)| !f.held[*e]) {
+            *v += DARCY_OVERCORRECTION * coarse[f.parent(e)];
+        }
+    }
+    fn coarsest_solve(&self, r: &[f64]) -> Vec<f64> {
+        let last = self.levels.last().map_or(&[][..], |l| &l.inv[..]);
+        let held = self.levels.last().map_or(&[][..], |l| &l.held[..]);
+        r.iter().zip(last).zip(held).map(|((ri, d), h)| if *h { 0.0 } else { ri * d }).collect()
+    }
+}
+
+/// Borrvall and Petersson's objective in the solver's discrete form, Φ = uᵀKu + pᵀCp: the dissipation plus the
+/// energy of the pressure jumps (an O(h²) share), and dΦ/dα for every cell (0 for solid cells).
+///
+/// Φ is twice the value of the saddle point [`solve`] finds, so its derivative is the partial one at the solved
+/// (u, p): no second (adjoint) solve. Per cell that is u_eᵀ M u_e plus, for each jump whose weight the cell
+/// sets, that weight's change (split evenly when both cells tie). Exact up to the solve's tolerance.
+pub fn power(p: &Problem, f: &Flow) -> (f64, Vec<f64>) {
+    let (ny, h) = (p.ny, p.h);
+    let (_, m, _) = element_matrices(h);
+    let resistance = resistance(p);
+    let mut grad: Vec<f64> = (0..p.nx * ny)
+        .map(|e| {
+            if p.alpha[e].is_infinite() {
+                return 0.0;
+            }
+            let ue = cell_dofs(ny, e / ny, e % ny).map(|d| f.velocity[d]);
+            (0..8).map(|r| (0..8).map(|c| ue[r] * m[r][c] * ue[c]).sum::<f64>()).sum()
+        })
+        .collect();
+    let mut phi = f.dissipation;
+    for (a, b) in jump_pairs(p) {
+        let jump2 = (f.pressure[a] - f.pressure[b]).powi(2);
+        let r = resistance[a].max(resistance[b]);
+        phi += STABILISATION * h * h / r * jump2;
+        // weight β h² / r with r = μ + α h² / 4: d/dα = −β h⁴ / (4 r²), and Φ's derivative is minus that times the jump²
+        let d = STABILISATION * h.powi(4) / (4.0 * r * r) * jump2;
+        match resistance[a].partial_cmp(&resistance[b]) {
+            Some(std::cmp::Ordering::Greater) => grad[a] += d,
+            Some(std::cmp::Ordering::Less) => grad[b] += d,
+            _ => {
+                grad[a] += d / 2.0;
+                grad[b] += d / 2.0;
+            }
+        }
+    }
+    (phi, grad)
+}
+
 /// Solves the flow; `Err` only for a problem that fails [`Problem::check`] or does not fit in floating point.
 pub fn solve(p: &Problem) -> Result<Flow, String> {
+    solve_from(p, None)
+}
+
+/// [`solve`], starting from an earlier flow on the same grid with the same openings (in topology optimisation, the
+/// previous design's). The stop stays relative to a zero start, so the answer is as accurate, in fewer steps.
+pub fn solve_from(p: &Problem, start: Option<&Flow>) -> Result<Flow, String> {
     p.check()?;
     let (nx, ny, h, mu) = (p.nx, p.ny, p.h, p.mu);
     let (ndof, ncell) = (2 * (nx + 1) * (ny + 1), nx * ny);
@@ -324,22 +570,8 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
         return Err("the multigrid has no fine level".into());
     };
     let net_outflow = |u: &[f64]| -> Vec<f64> { (0..ncell).map(|e| dofs_of(e).iter().zip(&b).map(|(d, bv)| u[*d] * bv).sum()).collect() };
-    // The Schur complement B K⁻¹ Bᵀ of a cell scales like h² / μ in open fluid and like h² / (α h²) where the
-    // Brinkman term dominates: r / h² below is the inverse, the pressure block's preconditioner.
-    let resistance: Vec<f64> = p.alpha.iter().map(|a| if a.is_finite() { mu + a * h * h / 4.0 } else { mu }).collect();
-    // Macro-elements: 2 x 2 cells, 3 wide in the last column or row of an odd grid. Jumps couple the fluid cells
-    // of one macro-element, scaled like the Schur complement (the weaker of the two cells).
-    let group = |i: usize, n: usize| (i / 2).min(n / 2 - 1);
-    let mut jumps: Vec<(usize, usize, f64)> = Vec::new();
-    for e in (0..ncell).filter(|e| !solid[*e]) {
-        let (ex, ey) = (e / ny, e % ny);
-        for (next, same) in [(e + ny, ex + 1 < nx && group(ex, nx) == group(ex + 1, nx)), (e + 1, ey + 1 < ny && group(ey, ny) == group(ey + 1, ny))]
-        {
-            if same && !solid[next] {
-                jumps.push((e, next, STABILISATION * h * h / resistance[e].max(resistance[next])));
-            }
-        }
-    }
+    let resistance = resistance(p);
+    let jumps: Vec<(usize, usize, f64)> = jump_pairs(p).map(|(a, b)| (a, b, STABILISATION * h * h / resistance[a].max(resistance[b]))).collect();
     // x = (w, p) with u = lifted + w: K w − Bᵀp = −K lifted and −B w − C p = B lifted; rows and columns of held
     // DOFs are left out, so the operator stays symmetric. A solid cell's pressure row is −(h² / μ) p = 0.
     let apply = |x: &[f64], y: &mut [f64]| {
@@ -365,7 +597,13 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
             yp[b] += j;
         }
     };
-    let pressure_scale: Vec<f64> = resistance.iter().map(|r| r / (h * h)).collect();
+    // With part-open cells the pressure block is μ/h² plus one V-cycle on the Darcy operator (Cahouet and Chabard);
+    // with only open and solid cells the per-cell scale alone does, and the Darcy part would only add work.
+    let darcy = p.alpha.iter().any(|a| *a > 0.0 && a.is_finite()).then(|| Darcy::new(p));
+    let pressure_scale: Vec<f64> = match darcy {
+        Some(_) => vec![mu / (h * h); ncell],
+        None => resistance.iter().map(|r| r / (h * h)).collect(),
+    };
     let precondition = |r: &[f64], z: &mut [f64]| {
         let (ru, rp) = r.split_at(ndof);
         let (zu, zp) = z.split_at_mut(ndof);
@@ -374,6 +612,11 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
         }
         for ((zi, ri), sc) in zp.iter_mut().zip(rp).zip(&pressure_scale) {
             *zi = ri * sc;
+        }
+        if let Some(d) = &darcy {
+            for (zi, v) in zp.iter_mut().zip(vcycle(d, 0, rp)) {
+                *zi += v;
+            }
         }
     };
     let mut f = vec![0.0; ndof + ncell];
@@ -384,7 +627,27 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
         *fi = if *s { 0.0 } else { d };
     }
     let mut x = vec![0.0; ndof + ncell];
-    let report = minres(apply, precondition, &f, &mut x, p.settings.tol, p.settings.max_iterations);
+    let mut tol = p.settings.tol;
+    if let Some(s) = start.filter(|s| s.velocity.len() == ndof && s.pressure.len() == ncell) {
+        for (d, xi) in x[..ndof].iter_mut().enumerate().filter(|(d, _)| !fixed[*d]) {
+            *xi = s.velocity[d] - lifted[d];
+        }
+        x[ndof..].copy_from_slice(&s.pressure);
+        // minres stops relative to its start residual: scale the tolerance to the zero start's (|f| in M⁻¹'s norm)
+        let norm = |r: &[f64]| {
+            let mut z = vec![0.0; r.len()];
+            precondition(r, &mut z);
+            dot(r, &z).max(0.0).sqrt()
+        };
+        let mut ax = vec![0.0; ndof + ncell];
+        apply(&x, &mut ax);
+        let r0: Vec<f64> = f.iter().zip(&ax).map(|(a, b)| a - b).collect();
+        let (from_zero, from_here) = (norm(&f), norm(&r0));
+        if from_here > 0.0 && from_here.is_finite() {
+            tol = (tol * from_zero / from_here).min(0.5);
+        }
+    }
+    let report = minres(apply, &precondition, &f, &mut x, tol, p.settings.max_iterations);
     let (w, pressure) = x.split_at(ndof);
     let u: Vec<f64> = lifted.iter().zip(w).map(|(a, b)| a + b).collect();
     let inflow = flux(&p.inlet_speed, h);
@@ -451,6 +714,89 @@ mod tests {
     /// x speed at node (i, j).
     fn ux(f: &Flow, ny: usize, i: usize, j: usize) -> f64 {
         f.velocity[2 * (i * (ny + 1) + j)]
+    }
+
+    #[test]
+    fn part_open_cells_keep_the_steps_flat() {
+        // a pipe bend through a square, one half open, the other at α = 2.5e4 μ/L² (Borrvall and Petersson's
+        // solid), and the whole square part-open: the plain per-cell scale took 296 to 635 steps here, growing with
+        // the grid
+        for n in [32, 64] {
+            for half in [true, false] {
+                let p = Problem {
+                    nx: n,
+                    ny: n,
+                    h: 1.0 / n as f64,
+                    mu: 1.0,
+                    alpha: (0..n * n).map(|e| if half && e / n < n / 2 { 0.0 } else { 2.5e4 }).collect(),
+                    inlet: Port { side: Side::Left, start: n * 7 / 10, cells: n / 5 },
+                    inlet_speed: parabolic(n / 5, 1.0),
+                    outlet: Port { side: Side::Bottom, start: n * 7 / 10, cells: n / 5 },
+                    settings: Settings { tol: 1e-8, max_iterations: 5_000 },
+                };
+                let f = solve(&p).unwrap();
+                assert_eq!(f.stop, Stop::Converged);
+                assert!(f.iterations <= 70 && f.divergence < 1e-6, "n {n}, half {half}: {} steps, divergence {}", f.iterations, f.divergence);
+            }
+        }
+    }
+
+    #[test]
+    fn a_warm_start_gives_the_same_flow_in_fewer_steps() {
+        let n = 32;
+        let mut p = Problem {
+            nx: n,
+            ny: n,
+            h: 1.0 / n as f64,
+            mu: 1.0,
+            alpha: (0..n * n).map(|e| if (e / n + e % n) % 7 == 0 { 2.5e4 } else { 100.0 }).collect(),
+            inlet: Port { side: Side::Left, start: 4, cells: 8 },
+            inlet_speed: parabolic(8, 1.0),
+            outlet: Port { side: Side::Right, start: 20, cells: 8 },
+            settings: Settings { tol: 1e-8, max_iterations: 5_000 },
+        };
+        let before = solve(&p).unwrap();
+        // a design step: a band of cells opens
+        for e in (0..n * n).filter(|e| e % n == 12) {
+            p.alpha[e] = 0.0;
+        }
+        let (cold, warm) = (solve(&p).unwrap(), solve_from(&p, Some(&before)).unwrap());
+        assert_eq!(warm.stop, Stop::Converged);
+        assert!((warm.pressure_drop / cold.pressure_drop - 1.0).abs() < 1e-8, "{} vs {}", warm.pressure_drop, cold.pressure_drop);
+        assert!(warm.iterations < cold.iterations, "{} vs {} steps", warm.iterations, cold.iterations);
+    }
+
+    #[test]
+    fn power_gradient_matches_finite_differences() {
+        // uneven α with no two cells alike (so no jump weight sits on a tie), α h² / 4 up to 0.35 μ so the jump
+        // weights' change counts, one solid cell, an outlet on part of the right side
+        let (nx, ny) = (8, 6);
+        let alpha = |e: usize| if e == 20 { f64::INFINITY } else { 50.0 * ((e * 62 % 97) as f64 / 97.0 + 0.01) };
+        let problem = |alpha: Vec<f64>| Problem {
+            nx,
+            ny,
+            h: 1.0 / ny as f64,
+            mu: 1.0,
+            alpha,
+            inlet: Port { side: Side::Left, start: 0, cells: ny },
+            inlet_speed: parabolic(ny, 1.0),
+            outlet: Port { side: Side::Right, start: 1, cells: 4 },
+            settings: Settings { tol: 1e-13, max_iterations: 5_000 },
+        };
+        let base = problem((0..nx * ny).map(alpha).collect());
+        let (_, grad) = power(&base, &solve(&base).unwrap());
+        assert_eq!(grad[20], 0.0);
+        for e in [0, 13, 21, 27, 40, 47] {
+            let at = |da: f64| {
+                let mut p = base.clone();
+                p.alpha[e] += da;
+                power(&p, &solve(&p).unwrap()).0
+            };
+            // smaller steps drown in the solve's own noise (1e-5: 6e-6 off)
+            let da = 1e-2 * base.alpha[e];
+            let fd = (at(da) - at(-da)) / (2.0 * da);
+            assert!((fd / grad[e] - 1.0).abs() < 1e-6, "cell {e}: finite difference {fd}, gradient {}", grad[e]);
+        }
     }
 
     #[test]
