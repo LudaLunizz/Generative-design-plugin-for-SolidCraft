@@ -137,6 +137,61 @@ pub fn ranged(v: &str, name: &str, lo: f64, hi: f64) -> Result<f64, String> {
     v.parse::<f64>().ok().filter(|x| x.is_finite() && (lo..=hi).contains(x)).ok_or(format!("{name} {v}: a number from {lo} to {hi}"))
 }
 
+/// Runs `commands` (`{command, params}` each) on a saved design in one `solidcraft-cli run` (on PATH); with
+/// `save`, the changed design is written to that file (`design` itself is only read). One result per command.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn solidcraft(design: &str, commands: &[serde_json::Value], save: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
+    use serde_json::Value;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut args = vec!["run", "-", "--in", design, "--results", "--quiet"];
+    args.extend(save.into_iter().flat_map(|out| ["--save", out]));
+    let mut child = Command::new("solidcraft-cli")
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{e} (is SolidCraft installed?)"))?;
+    let script = serde_json::json!({ "commands": commands }).to_string();
+    // written in full (and stdin closed) before the reply is read: solidcraft-cli reads the whole script first
+    child.stdin.take().ok_or("no stdin")?.write_all(script.as_bytes()).map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let stderr = || String::from_utf8_lossy(&out.stderr).trim().to_string();
+    // one result per step on success; {error, results} when a step fails
+    match serde_json::from_slice::<Value>(&out.stdout) {
+        Ok(Value::Array(results)) if out.status.success() && results.len() == commands.len() => Ok(results),
+        Ok(reply) => Err(reply.get("error").map_or_else(stderr, Value::to_string)),
+        Err(_) => Err(stderr()),
+    }
+}
+
+/// The plugin's host for the command-line tools: each command runs on the saved design through [`solidcraft`].
+#[cfg(not(target_arch = "wasm32"))]
+pub struct SavedDesign {
+    pub path: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::engine::Host for SavedDesign {
+    type Error = String;
+    fn run(&mut self, command: &str, args: &serde_json::Value) -> Result<serde_json::Value, crate::engine::Failure<String>> {
+        let step = serde_json::json!({ "command": command, "params": args });
+        solidcraft(&self.path, &[step], None)
+            .and_then(|mut results| results.pop().ok_or_else(|| "no result".into()))
+            .map_err(|e| crate::engine::Failure::Host(format!("solidcraft-cli {command}: {e}")))
+    }
+    fn log(&mut self, _: crate::engine::Level, message: &str) {
+        crate::note!("{message}");
+    }
+    fn progress(&mut self, _: f32, message: &str) {
+        crate::note!("{message}");
+    }
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

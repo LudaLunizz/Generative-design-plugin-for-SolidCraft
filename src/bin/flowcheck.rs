@@ -15,54 +15,12 @@
 //!
 //! The reply (stdout) is the same JSON the plugin gives; progress goes to stderr.
 
-use generative_design_engine::engine::{Failure, FlowLimits, FlowParams, Host, Level, flow_check, refusal_text};
+use generative_design_engine::cli::SavedDesign;
+use generative_design_engine::engine::{Failure, FlowLimits, FlowParams, flow_check, refusal_text};
 use generative_design_engine::note;
-use serde_json::{Value, json};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use serde_json::json;
 
 const KEYS: [&str; 10] = ["design", "body", "inlet", "outlet", "mean_speed", "viscosity", "density", "plane", "resolution", "picture"];
-
-/// Answers the plugin's reads from a saved design, one `solidcraft-cli run` per command.
-struct Design {
-    path: String,
-}
-
-impl Host for Design {
-    type Error = String;
-    fn run(&mut self, command: &str, args: &Value) -> Result<Value, Failure<String>> {
-        let failed = |e: String| Failure::Host(format!("solidcraft-cli {command}: {e}"));
-        let mut child = Command::new("solidcraft-cli")
-            .args(["run", "-", "--in", &self.path, "--results", "--quiet"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| failed(format!("{e} (is SolidCraft installed?)")))?;
-        let script = json!({ "commands": [{ "command": command, "params": args }] }).to_string();
-        // the script is small: written in full (and stdin closed) before the reply is read
-        child.stdin.take().ok_or_else(|| failed("no stdin".into()))?.write_all(script.as_bytes()).map_err(|e| failed(e.to_string()))?;
-        let out = child.wait_with_output().map_err(|e| failed(e.to_string()))?;
-        // one result per step on success; {error, results} when a step fails
-        match serde_json::from_slice::<Value>(&out.stdout) {
-            Ok(Value::Array(mut results)) if out.status.success() && results.len() == 1 => Ok(results.remove(0)),
-            Ok(reply) => match reply.get("error") {
-                Some(error) => Err(failed(error.to_string())),
-                None => Err(failed(String::from_utf8_lossy(&out.stderr).trim().to_string())),
-            },
-            Err(_) => Err(failed(String::from_utf8_lossy(&out.stderr).trim().to_string())),
-        }
-    }
-    fn log(&mut self, _: Level, message: &str) {
-        note!("{message}");
-    }
-    fn progress(&mut self, _: f32, message: &str) {
-        note!("{message}");
-    }
-    fn cancelled(&mut self) -> bool {
-        false
-    }
-}
 
 fn main() {
     let fail = |e: String| -> ! {
@@ -88,7 +46,7 @@ fn main() {
         fail(format!("{path}: no such file"));
     }
     let t0 = std::time::Instant::now();
-    match flow_check(&mut Design { path }, p, FlowLimits::NATIVE) {
+    match flow_check(&mut SavedDesign { path }, p, FlowLimits::NATIVE) {
         Ok(mut report) => {
             if let Some(o) = report.as_object_mut() {
                 o.insert("seconds".into(), json!((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0));

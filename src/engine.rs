@@ -836,7 +836,7 @@ fn verify_report(fine: &gde_core::stress2d::Output, coarse: &gde_core::stress2d:
 
 /// The body a read entry checks: the one named, or the design's only body; it must be closed.
 /// Gives its name and its `inspect.measure` row.
-fn one_body<H: Host>(host: &mut H, name: &str) -> Result<(String, Value), Failure<H::Error>> {
+pub fn one_body<H: Host>(host: &mut H, name: &str) -> Result<(String, Value), Failure<H::Error>> {
     if name.chars().count() > 256 || name.chars().any(char::is_control) {
         return Err(Failure::refuse(
             "body",
@@ -881,7 +881,7 @@ fn one_body<H: Host>(host: &mut H, name: &str) -> Result<(String, Value), Failur
 }
 
 /// The body's triangle mesh, at a tolerance from its size; at most `max_triangles` triangles.
-fn body_mesh<H: Host>(
+pub fn body_mesh<H: Host>(
     host: &mut H,
     body: &str,
     row: &Value,
@@ -1343,7 +1343,7 @@ pub fn flow_check<H: Host>(host: &mut H, p: FlowParams, limits: FlowLimits) -> R
 pub const MAX_PLATE_CELLS: usize = 30_000;
 /// Triangles stress-check reads from the body's mesh (the reply and the rasteriser must fit the
 /// plugin's memory).
-const MAX_STRESS_TRIANGLES: usize = 200_000;
+pub const MAX_STRESS_TRIANGLES: usize = 200_000;
 /// Share of the force that may point through the plate before stress-check gives no verdict (plane stress ignores it).
 const MAX_THROUGH_SHARE: f64 = 0.05;
 /// Cells x design iterations one call may do: 240 x 120 x 100 uses most of the 1e11 fuel, and 120
