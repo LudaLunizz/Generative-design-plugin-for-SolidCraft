@@ -181,6 +181,14 @@ from Langelaar's published maths and the clean-room Python referee
 `AMfilter.m` or any port of it. Its printed densities and gradients are the same as before
 (`examples/refoverhang.rs` runs the 21 numericaloverhang cases), so no design changes.
 
+*And its 3D block optimiser has an outside check:* `crates/gde-core/src/topo3d.rs` is checked by
+[numericaltopo3d](https://github.com/LudaLunizz/numericaltopo3d), a clean-room 3D SIMP referee (MIT, Python
+with a Rust port). It was written in a separate sandbox from a description of the method, without opening
+`topo3d.rs`, and its four cases (a cantilever, the same with Heaviside projection, a bridge with two load
+cases, a tower with an oblique load) land within 4e-5 % of `topo3d.rs`. The description was written by
+someone who had read `topo3d.rs`, so the referee checks the coding, not the choice of method. `topo3d.rs`
+itself was not rewritten, and the build plate (overhang) is not covered yet.
+
 ### The full beam
 
 Mirrored in SolidCraft into the full 600 mm beam and rendered with SolidCraft's own path tracer as
