@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.2.0`,
-capability `commands@0.2`). Version 0.24.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.2`). Version 0.25.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **flow check** for slow flow through a flat fluid passage, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are eight command-line tools (3D stress check,
@@ -754,7 +754,7 @@ The newest release; older plugin versions and the SolidCraft versions they were 
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
-| 0.24.0 | **0.69.1** | Bigger flow grids: the flow solver now takes about the same number of steps at any grid size (2x2 macro-element stabilisation; walls are solid cells), so `flow-check` inside SolidCraft takes up to 131,072 cells (was 16,384; resolution up to 1024) and the `flowcheck` tool solves 1,048,576 cells in about 14 s. The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.69.1. |
+| 0.25.0 | **0.69.1** | Fluid topology optimisation: the new `flowopt` tool designs a flat fluid passage inside a body you draw as its space (the passage with the least pressure loss, Borrvall and Petersson's method), checks it as `flow-check` does and saves it as a new body in a copy of the design. The flow solver keeps its step count flat when cells are between fluid and solid (a Darcy multigrid in the pressure block); `flow-check` works as before. The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.69.1. |
 
 Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
 and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran
