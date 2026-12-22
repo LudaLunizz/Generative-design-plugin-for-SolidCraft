@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "gde-core"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "generative-design-engine"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "gde-core",
  "serde",
