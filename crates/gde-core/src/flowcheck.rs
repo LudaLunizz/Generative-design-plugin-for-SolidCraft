@@ -14,19 +14,19 @@ use crate::linalg::Stop;
 use crate::stress2d::{P3, PlaneChoice, Raster, rasterise};
 use std::collections::VecDeque;
 
-/// Largest grid the plugin entry solves: MINRES steps double each time the cell size halves (Q1–P0),
-/// so 16,384 cells take about 2,000 steps, 4.5 s native, inside SolidCraft's 30 s plugin deadline.
-/// Past it, the native `flowcheck` tool runs the same check with [`Limits::NATIVE`].
-// shortcut: grid capped for the plugin deadline; lift it with a stabilised or stable element pair (2x2 macro-elements, Q2–Q1)
-pub const MAX_CELLS: usize = 16_384;
+/// Largest grid the plugin entry solves. flow2d's steps stay between about 35 and 80 at any size, so memory sets
+/// it: on SolidCraft 0.68, 123,904 cells peaked at 88 MiB of the 128 MiB plugin.json asks for (SolidCraft's
+/// default ceiling) and took 1.7 to 2.8 s. Past it, the native `flowcheck` tool runs the same check with
+/// [`Limits::NATIVE`].
+pub const MAX_CELLS: usize = 131_072;
 
-/// Stop tolerance: the pressure loss is settled to 6 digits long before the residual is (a 256 x 64 passage
-/// with a plate across most of it: the same 0.387859 Pa at 1e-5, 1e-6 and 1e-10; 929 steps at 1e-6, 2,130 at 1e-10).
+/// Stop tolerance: the pressure loss is settled to 6 digits long before the residual is (a 400 x 100 mm passage
+/// with a 60 mm pin at resolution 256: the same 0.396616 Pa at 1e-5, 1e-6 and 1e-10; 61, 67 and 96 steps).
 const TOL: f64 = 1e-6;
 
-/// SolidCraft fuel per MINRES step and cell (6.5e7 per step at 16,384 cells on SolidCraft 0.68, with margin),
-/// and the share of the plugin's 1e11 the steps may use: past it the solve stops as not converged instead of
-/// the host killing the call.
+/// SolidCraft fuel per MINRES step and cell, set-up included (SolidCraft 0.68 at 123,904 cells: 3,700 to 3,900;
+/// 2.2e10 for 47 steps), and the share of the plugin's 1e11 the steps may use (about 145 steps at the largest
+/// grid): past it the solve stops as not converged instead of the host killing the call.
 const FUEL_PER_CELL_STEP: f64 = 4_200.0;
 const FUEL_BUDGET: f64 = 8e10;
 
@@ -39,10 +39,10 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Inside SolidCraft: 16,384 cells and the steps 8e10 fuel pays for.
+    /// Inside SolidCraft: 131,072 cells and the steps 8e10 fuel pays for.
     pub const PLUGIN: Limits = Limits { max_cells: MAX_CELLS, fuel: Some(FUEL_BUDGET) };
-    /// Outside SolidCraft: flow2d's own caps (about 1 GB of memory: 104,448 cells peaked at 103 MB; steps double per grid halving, so the
-    /// largest grid runs about an hour).
+    /// Outside SolidCraft: flow2d's own caps (1,048,576 cells, a square passage at resolution 1024: 54 steps,
+    /// 14 s and 574 MB native).
     pub const NATIVE: Limits = Limits { max_cells: flow2d::MAX_CELLS, fuel: None };
 }
 
@@ -144,19 +144,32 @@ fn port(fluid: &[bool], nx: usize, ny: usize, side: Side, what: &str) -> Result<
     }
 }
 
-/// Whether fluid cells connect cell `from` to cell `to` (4-neighbour steps).
-fn connected(fluid: &[bool], nx: usize, ny: usize, from: usize, to: usize) -> bool {
+/// Whether flow can pass from the inlet's cells to the outlet's: from fluid cell to fluid cell through faces
+/// with a node off the walls (a node is free when all four cells around it are fluid; walls hold the rest),
+/// so a neck 1 cell wide stops it.
+fn connected(fluid: &[bool], nx: usize, ny: usize, inlet: Port, outlet: Port) -> bool {
+    let free = |i: usize, j: usize| {
+        (1..nx).contains(&i) && (1..ny).contains(&j) && [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)].iter().all(|(a, b)| fluid[a * ny + b])
+    };
+    let mut target = vec![false; nx * ny];
+    (0..outlet.cells).for_each(|k| target[edge_cell(nx, ny, outlet.side, outlet.start + k)] = true);
     let mut seen = vec![false; nx * ny];
-    let mut queue = VecDeque::from([from]);
-    seen[from] = true;
+    let mut queue: VecDeque<usize> = (0..inlet.cells).map(|k| edge_cell(nx, ny, inlet.side, inlet.start + k)).collect();
+    queue.iter().for_each(|c| seen[*c] = true);
     while let Some(c) = queue.pop_front() {
-        if c == to {
+        if target[c] {
             return true;
         }
         let (i, j) = (c / ny, c % ny);
-        let next = [(i > 0).then(|| c - ny), (i + 1 < nx).then(|| c + ny), (j > 0).then(|| c - 1), (j + 1 < ny).then(|| c + 1)];
-        for n in next.into_iter().flatten() {
-            if fluid[n] && !seen[n] {
+        // each neighbour with the two nodes of the face shared with it
+        let next = [
+            (i > 0).then(|| (c - ny, (i, j), (i, j + 1))),
+            (i + 1 < nx).then(|| (c + ny, (i + 1, j), (i + 1, j + 1))),
+            (j > 0).then(|| (c - 1, (i, j), (i + 1, j))),
+            (j + 1 < ny).then(|| (c + 1, (i, j + 1), (i + 1, j + 1))),
+        ];
+        for (n, a, b) in next.into_iter().flatten() {
+            if fluid[n] && !seen[n] && (free(a.0, a.1) || free(b.0, b.1)) {
                 seen[n] = true;
                 queue.push_back(n);
             }
@@ -173,36 +186,71 @@ pub fn check(input: &Input) -> Result<Output, String> {
         }
     }
     let max_cells = input.limits.max_cells;
-    let Raster { lo, hi, axes: [a, b, w], thickness, h, nx: full_nx, ny: full_ny, frac, mut warnings } =
-        rasterise(input.positions, input.triangles, input.plane, input.resolution, max_cells)
-            .map_err(|e| if e.contains("too large") { format!("the grid would pass {max_cells} cells; lower the resolution") } else { e })?;
-    // the raster pads each side to a multiple of 8; the ports sit on the grid's edges, so crop it back to the
-    // body's own size in whole cells (flow2d takes any size)
-    let cells_along = |k: usize, full: usize| (((hi[k] - lo[k]) / h).round() as usize).clamp(2, full);
-    let (nx, ny) = (cells_along(a, full_nx), cells_along(b, full_ny));
-    let fluid: Vec<bool> = (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).map(|(i, j)| frac[i * full_ny + j] >= 0.5).collect();
-    let fluid_cells = fluid.iter().filter(|f| **f).count();
-    if fluid_cells == 0 {
-        return Err("no fluid found in the body's plane; check the plane choice and that the body is closed".into());
-    }
+    let too_large = || format!("the grid would pass {max_cells} cells; lower the resolution");
+    let raster = |resolution: usize| {
+        rasterise(input.positions, input.triangles, input.plane, resolution, max_cells)
+            .map_err(|e| if e.contains("too large") { too_large() } else { e })
+    };
+    let mut r = raster(input.resolution)?;
+    let [a, b, w] = r.axes;
     let (inlet_side, outlet_side) = (side(input.inlet, a, b, "inlet")?, side(input.outlet, a, b, "outlet")?);
     if inlet_side == outlet_side {
         return Err("the inlet and the outlet are on the same side; this check needs them on two sides".into());
     }
+    // The body in whole cells. The multigrid halves the grid down to a cheap direct solve, so each side must be
+    // a multiple of m cells (a grid it cannot halve, 724 x 181, took 701 steps against 66): solid cells pad the
+    // sides away from the openings, and where the openings face each other the cell size is fitted instead.
+    let along = |k: usize, r: &Raster| (((r.hi[k] - r.lo[k]) / r.h).round() as usize).max(2);
+    let m = [1, 2, 4, 8, 16, 32, 64]
+        .into_iter()
+        .find(|m| crate::mg2d::coarsest_is_direct_for(along(a, &r).next_multiple_of(*m), along(b, &r).next_multiple_of(*m)))
+        .unwrap_or(64);
+    let opening = |side: Side| inlet_side == side || outlet_side == side;
+    let through = if opening(Side::Left) && opening(Side::Right) {
+        Some(a)
+    } else if opening(Side::Bottom) && opening(Side::Top) {
+        Some(b)
+    } else {
+        None
+    };
+    if let Some(d) = through {
+        let n = along(d, &r).next_multiple_of(m);
+        if n != along(d, &r) {
+            // the longer side gets `resolution` cells; a shorter side d gets round(its length / h), so this lands on n
+            let (la, lb) = (r.hi[a] - r.lo[a], r.hi[b] - r.lo[b]);
+            let resolution = if (d == a) == (la >= lb) { n } else { (la.max(lb) * n as f64 / la.min(lb)).round() as usize };
+            r = raster(resolution)?;
+        }
+    }
+    let (ca, cb) = (along(a, &r), along(b, &r));
+    let (nx, ny) = (if through == Some(a) { ca } else { ca.next_multiple_of(m) }, if through == Some(b) { cb } else { cb.next_multiple_of(m) });
+    if nx.saturating_mul(ny) > max_cells {
+        return Err(too_large());
+    }
+    let (off_a, off_b) = (if opening(Side::Right) { nx - ca } else { 0 }, if opening(Side::Top) { ny - cb } else { 0 });
+    let Raster { thickness, h, ny: full_ny, frac, mut warnings, .. } = r;
+    let fluid: Vec<bool> = (0..nx * ny)
+        .map(|c| match ((c / ny).checked_sub(off_a), (c % ny).checked_sub(off_b)) {
+            (Some(i), Some(j)) if i < ca && j < cb => frac[i * full_ny + j] >= 0.5,
+            _ => false,
+        })
+        .collect();
+    let fluid_cells = fluid.iter().filter(|f| **f).count();
+    if fluid_cells == 0 {
+        return Err("no fluid found in the body's plane; check the plane choice and that the body is closed".into());
+    }
     let inlet = port(&fluid, nx, ny, inlet_side, "inlet")?;
     let outlet = port(&fluid, nx, ny, outlet_side, "outlet")?;
-    if !connected(&fluid, nx, ny, edge_cell(nx, ny, inlet.side, inlet.start), edge_cell(nx, ny, outlet.side, outlet.start)) {
-        return Err("no fluid path joins the inlet to the outlet".into());
+    if !connected(&fluid, nx, ny, inlet, outlet) {
+        return Err("no fluid path joins the inlet to the outlet at this resolution (a passage must be two grid steps wide to carry flow); if it is open, raise the resolution".into());
     }
 
-    // walls: 1e4 x the viscous term of a cell, enough to stop the flow (Borrvall and Petersson's α)
-    let wall = 1e4 * input.viscosity / (h * h);
     let problem = Problem {
         nx,
         ny,
         h,
         mu: input.viscosity,
-        alpha: fluid.iter().map(|f| if *f { 0.0 } else { wall }).collect(),
+        alpha: fluid.iter().map(|f| if *f { 0.0 } else { f64::INFINITY }).collect(),
         inlet,
         inlet_speed: flow2d::parabolic(inlet.cells, input.mean_speed),
         outlet,
@@ -304,6 +352,48 @@ mod tests {
     }
 
     #[test]
+    fn a_neck_one_cell_wide_stops_the_flow() {
+        // 8 x 4 cells with fluid in rows 1 and 2: open; with cell (4, 2) solid, the neck at column 4 holds every node
+        let (nx, ny) = (8, 4);
+        let fluid: Vec<bool> = (0..nx * ny).map(|c| (1..3).contains(&(c % ny))).collect();
+        let (inlet, outlet) = (Port { side: Side::Left, start: 1, cells: 2 }, Port { side: Side::Right, start: 1, cells: 2 });
+        assert!(connected(&fluid, nx, ny, inlet, outlet));
+        let mut necked = fluid.clone();
+        necked[4 * ny + 2] = false;
+        assert!(!connected(&necked, nx, ny, inlet, outlet));
+    }
+
+    #[test]
+    fn grids_are_sized_for_the_multigrid() {
+        // openings facing each other: 255 cells along a 100 x 37 mm passage cannot be halved to a cheap direct solve,
+        // so the cell size is fitted to 256 along it and a wall row pads the top (95 -> 96)
+        let (p, t, _) = box_mesh([100.0, 37.0, 5.0]);
+        let out = check(&input(&p, &t, 255)).unwrap();
+        assert_eq!((out.nx, out.ny, out.stop), (256, 96, Stop::Converged));
+        assert!((out.inlet_width - 37.0).abs() < out.cell, "{}", out.inlet_width);
+        // an L from -x to +y (legs 20 mm wide): 101 x 77 cells grow to 102 x 78, the extra column on the right and
+        // the extra row at the bottom, away from both openings
+        let (q, u, _) = box_mesh([80.0, 20.0, 5.0]);
+        let (r, v, _) = box_mesh([20.0, 41.0, 5.0]);
+        let mut positions = q.clone();
+        positions.extend(r.iter().map(|x| [x[0] + 60.0, x[1] + 20.0, x[2]]));
+        let mut triangles = u.clone();
+        triangles.extend(v.iter().map(|tr| tr.map(|i| i + q.len() as u32)));
+        let l = |resolution| check(&Input { outlet: "+y", ..input(&positions, &triangles, resolution) });
+        let out = l(101).unwrap();
+        assert_eq!((out.nx, out.ny, out.stop), (102, 78, Stop::Converged));
+        assert!(
+            out.divergence < 1e-4 && (out.inlet_width - 20.0).abs() < out.cell && (out.outlet_width - 20.0).abs() < out.cell,
+            "{} {}",
+            out.inlet_width,
+            out.outlet_width
+        );
+        let unpadded = l(100).unwrap();
+        assert_eq!((unpadded.nx, unpadded.ny), (100, 76));
+        assert!((out.pressure_drop / unpadded.pressure_drop - 1.0).abs() < 0.05, "{} vs {}", out.pressure_drop, unpadded.pressure_drop);
+    }
+
+    #[test]
     fn bad_sides_and_paths_are_refused() {
         let (p, t, _) = box_mesh([100.0, 10.0, 5.0]);
         let refused = |inlet: &'static str, outlet: &'static str, resolution: usize, wanted: &str| {
@@ -316,9 +406,10 @@ mod tests {
         let (big, big_t, _) = box_mesh([100.0, 60.0, 5.0]);
         // the smallest grid (16 x 8 cells) gets a step cap flow2d accepts
         assert_eq!(check(&input(&big, &big_t, 10)).map(|o| o.stop), Ok(Stop::Converged));
-        let e = check(&input(&big, &big_t, 200)).err().unwrap_or_default();
+        let capped = Limits { max_cells: 16_384, ..Limits::PLUGIN };
+        let e = check(&Input { limits: capped, ..input(&big, &big_t, 200) }).err().unwrap_or_default();
         assert!(e.contains("16384 cells"), "{e}");
-        // outside SolidCraft the same grid (200 x 120 cells) runs, with steps past the plugin's fuel cap
+        // outside SolidCraft the same grid (200 x 120 cells) runs
         let native = check(&Input { limits: Limits::NATIVE, ..input(&big, &big_t, 200) }).unwrap();
         assert_eq!((native.nx * native.ny, native.stop), (24_000, Stop::Converged));
         // two boxes 20 mm apart along x: the inlet reaches one, the outlet the other

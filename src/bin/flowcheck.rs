@@ -1,5 +1,5 @@
 //! The plugin's `flow-check` entry outside SolidCraft: the same check on a saved design, without the
-//! plugin's fuel and grid cap (16,384 cells), so a finer grid or a passage that needs more solver steps
+//! plugin's fuel and grid cap (131,072 cells), so a finer grid or a passage that needs more solver steps
 //! still gets an answer. It reads the body through `solidcraft-cli` (on PATH), as the plugin reads it.
 //!
 //! flowcheck design=PART.sc [body=NAME] [inlet=-x] [outlet=+x] [mean_speed=1] [viscosity=0.1]
@@ -10,8 +10,8 @@
 //!   inlet       side of the bounding box the fluid comes in: -x, +x, -y, +y, -z, +z; outlet likewise
 //!   mean_speed  mean speed across the inlet, mm/s; viscosity Pa·s; density kg/m³ (for the Reynolds number)
 //!   plane       auto, xy, xz or yz
-//!   resolution  cells along the longer side: up to 131,072, the grid up to 1,048,576 cells (about 1 GB;
-//!               solver steps double each time the cells halve, so the largest grids take about an hour)
+//!   resolution  cells along the longer side: up to 131,072, the grid up to 1,048,576 cells (a square
+//!               passage at resolution 1024: 14 s and 574 MB)
 //!
 //! The reply (stdout) is the same JSON the plugin gives; progress goes to stderr.
 

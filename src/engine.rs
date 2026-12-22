@@ -1218,7 +1218,7 @@ pub struct FlowLimits {
 }
 
 impl FlowLimits {
-    pub const PLUGIN: FlowLimits = FlowLimits { max_resolution: 256, check: gde_core::flowcheck::Limits::PLUGIN };
+    pub const PLUGIN: FlowLimits = FlowLimits { max_resolution: 1024, check: gde_core::flowcheck::Limits::PLUGIN };
     /// Any resolution whose grid fits (the raster gives each side at least 8 cells).
     pub const NATIVE: FlowLimits = FlowLimits { max_resolution: gde_core::flow2d::MAX_CELLS / 8, check: gde_core::flowcheck::Limits::NATIVE };
 }
@@ -3980,7 +3980,7 @@ mod tests {
         for (bad, field) in [
             (json!({"inlet": "x"}), "inlet"),
             (json!({"viscosity": 0}), "viscosity"),
-            (json!({"resolution": 300}), "resolution"),
+            (json!({"resolution": 2000}), "resolution"),
             (json!({"inlet": "-z"}), "check"),
             (json!({"speed": 1}), "params"),
         ] {
@@ -4011,10 +4011,12 @@ mod tests {
         assert_eq!((out["converged"].as_bool(), out["solver"]["iterations"].as_u64()), (Some(false), Some(10)), "{out}");
         assert!(out["verdict"].as_str().unwrap_or_default().contains("outside SolidCraft"), "{out}");
         assert!(out["outside"].as_str().unwrap_or_default().contains("flowcheck design="), "{out}");
-        // the native limits: a resolution over plugin.json's 256, no fuel
+        // the native limits: no fuel, and a resolution over plugin.json's maximum (not solved here: too slow unoptimised)
         let out = flow_check(&mut host, params(260), FlowLimits::NATIVE).unwrap();
         assert_eq!((out["converged"].as_bool(), out["grid"]["cells_x"].as_u64()), (Some(true), Some(260)), "{out}");
         assert!(out["outside"].is_null());
+        let over = FlowLimits::PLUGIN.max_resolution + 8;
+        assert!(over <= FlowLimits::NATIVE.max_resolution && flow_check(&mut host, params(over), FlowLimits::PLUGIN).is_err());
     }
 
     #[test]

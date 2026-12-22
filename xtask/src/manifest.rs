@@ -184,8 +184,8 @@ fn manifest(version: &str, one_of: &[Value]) -> Value {
                 {"const": "auto", "title": "Automatic (across the thinnest direction)"},
                 {"const": "xy", "title": "XY (depth along Z)"}, {"const": "xz", "title": "XZ (depth along Y)"},
                 {"const": "yz", "title": "YZ (depth along X)"}]},
-            "resolution": heading("Accuracy", json!({"type": "integer", "title": "Cells along the longer side", "default": 128, "minimum": 10, "maximum": 256,
-                "description": "The grid may have at most 16,384 cells: up to 128 for a square passage, 256 for one four times as long as wide"})),
+            "resolution": heading("Accuracy", json!({"type": "integer", "title": "Cells along the longer side", "default": 128, "minimum": 10, "maximum": 1024,
+                "description": "The grid may have at most 131,072 cells: up to 352 for a square passage, 704 for one four times as long as wide"})),
             "picture": {"type": "boolean", "title": "Text speed map", "default": true}}), &[])},
         {"name": "optimise-plate", "effect": "edit", "job": true,
          "input_schema": form("Optimise plate", "Finds the stiffest (or lightest) shape for a flat plate with the supports and \
@@ -345,7 +345,8 @@ fn manifest(version: &str, one_of: &[Value]) -> Value {
             "module": "plugin.wasm",
             "entries": entries,
             "commands": commands,
-            "limits": {"fuel": 100_000_000_000_u64, "memory_mib": 64, "deadline_ms": 30000},
+            // 128 MiB: SolidCraft's default ceiling, so no preference change; the flow check's 131,072 cells need ~80 MB
+            "limits": {"fuel": 100_000_000_000_u64, "memory_mib": 128, "deadline_ms": 30000},
             // Model tab › Plugins: three drop-down buttons instead of one button per entry
             "ribbon_groups": [
                 {"label": "Generative design", "icon": "icons/gen_design.svg", "entries": ["quick-design", "optimise-plate", "optimise-block", "bar-bracket"]},
