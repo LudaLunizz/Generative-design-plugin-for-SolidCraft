@@ -8,6 +8,7 @@ pub mod beam;
 pub mod eso3d;
 pub mod fatigue;
 pub mod flow2d;
+pub mod flowcheck;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod linalg;

@@ -1,0 +1,1 @@
+{"entry":"flow-check","description":"Oil through the 100 mm bar taken as a straight passage, -x to +x: the flow solver converges.","design":"bar.sc","params":{"resolution":128,"picture":false},"expect":{"reply":{"result":{"converged":true,"solver":{"converged":true}}},"model":{"body_count":1}}}

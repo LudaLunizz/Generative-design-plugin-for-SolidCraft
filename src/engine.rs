@@ -116,6 +116,7 @@ pub fn execute<H: Host>(host: &mut H, entry: &str, params: &str) -> Result<Strin
         "material-report" => material_report(host, &library, parse(params)?)?,
         "solver-benchmark" => solver_benchmark(host, parse(params)?)?,
         "stress-check" => stress_check(host, &library, parse(params)?)?,
+        "flow-check" => flow_check(host, parse(params)?, FlowLimits::PLUGIN)?,
         "optimise-plate" => optimise_plate(host, &library, parse(params)?, PlateLimits::PLUGIN)?,
         "bar-bracket" => bar_bracket(host, &library, parse(params)?)?,
         "optimise-block" => optimise_block(host, &library, parse(params)?)?,
@@ -833,6 +834,105 @@ fn verify_report(fine: &gde_core::stress2d::Output, coarse: &gde_core::stress2d:
     })
 }
 
+/// The body a read entry checks: the one named, or the design's only body; it must be closed.
+/// Gives its name and its `inspect.measure` row.
+fn one_body<H: Host>(host: &mut H, name: &str) -> Result<(String, Value), Failure<H::Error>> {
+    if name.chars().count() > 256 || name.chars().any(char::is_control) {
+        return Err(Failure::refuse(
+            "body",
+            Code::BadText,
+            "the body name is too long or has control characters",
+            "give the body name as at most 256 printable characters",
+        ));
+    }
+
+    let args = if name.trim().is_empty() { json!({}) } else { json!({ "bodies": [name.trim()] }) };
+    let measured = host.run("inspect.measure", &args)?;
+    let rows: Vec<&Value> = measured.get("bodies").and_then(Value::as_array).map(|r| r.iter().collect()).unwrap_or_default();
+    let row = match rows.as_slice() {
+        [one] => *one,
+        [] if name.trim().is_empty() => return Err(Failure::refuse("body", Code::NoSuchBody, "the design has no bodies", "make the part first")),
+        [] => {
+            return Err(Failure::refuse(
+                "body",
+                Code::NoSuchBody,
+                format!("no body named {}", truncate(name.trim(), 64)),
+                "use a name from the design's body list",
+            ));
+        }
+        many => {
+            let names: Vec<&str> = many.iter().filter_map(|b| b.get("name").and_then(Value::as_str)).take(10).collect();
+            return Err(Failure::refuse("body", Code::NoSuchBody, "the design has several bodies", format!("name one: {}", names.join(", "))));
+        }
+    };
+    let body = row.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    if let Some(error) = row.get("error").and_then(Value::as_str) {
+        return Err(Failure::refuse("body", Code::BadGeometry, format!("{body} cannot be measured: {error}"), "repair or rebuild the body"));
+    }
+    if row.get("closed").and_then(Value::as_bool) == Some(false) {
+        return Err(Failure::refuse(
+            "body",
+            Code::BadGeometry,
+            format!("{body} is not closed, so it has no inside to analyse"),
+            "close the body (a solid, not a surface)",
+        ));
+    }
+    Ok((body, row.clone()))
+}
+
+/// The body's triangle mesh, at a tolerance from its size; at most `max_triangles` triangles.
+fn body_mesh<H: Host>(
+    host: &mut H,
+    body: &str,
+    row: &Value,
+    max_triangles: usize,
+) -> Result<(Vec<gde_core::stress2d::P3>, Vec<[u32; 3]>), Failure<H::Error>> {
+    let longest = row
+        .get("bbox")
+        .and_then(|b| Some((b.get("min")?.as_array()?.clone(), b.get("max")?.as_array()?.clone())))
+        .map(|(lo, hi)| lo.iter().zip(&hi).filter_map(|(l, h)| Some(h.as_f64()? - l.as_f64()?)).fold(0.0, f64::max))
+        .unwrap_or(100.0);
+    let mesh = host.run("model.mesh", &json!({ "body": body, "tolerance": (longest / 400.0).max(0.05) }))?;
+    let positions: Vec<gde_core::stress2d::P3> = mesh
+        .get("positions")
+        .and_then(Value::as_array)
+        // all or nothing: a skipped vertex would shift every later index and give a wrong shape without an error
+        .map(|ps| ps.iter().map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?])).collect::<Option<Vec<_>>>())
+        .unwrap_or(Some(Vec::new()))
+        .ok_or_else(|| {
+            Failure::refuse("body", Code::BadGeometry, format!("{body}'s mesh has a vertex that is not three numbers"), "repair or rebuild the body")
+        })?;
+    let triangles: Vec<[u32; 3]> = mesh
+        .get("triangles")
+        .and_then(Value::as_array)
+        .map(|ts| {
+            ts.iter()
+                .map(|t| {
+                    let i = |k: usize| t.get(k)?.as_u64().and_then(|v| u32::try_from(v).ok());
+                    Some([i(0)?, i(1)?, i(2)?])
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or(Some(Vec::new()))
+        .ok_or_else(|| {
+            Failure::refuse(
+                "body",
+                Code::BadGeometry,
+                format!("{body}'s mesh has a triangle that is not three vertex numbers"),
+                "repair or rebuild the body",
+            )
+        })?;
+    if triangles.len() > max_triangles {
+        return Err(Failure::refuse(
+            "body",
+            Code::TooMuch,
+            format!("{body}'s mesh has {} triangles, more than the {max_triangles} this check handles", triangles.len()),
+            "simplify the body",
+        ));
+    }
+    Ok((positions, triangles))
+}
+
 fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Result<Value, Failure<H::Error>> {
     use gde_core::stress2d::{Face, FaceGeom, Input, PlaneChoice, check};
     const E: &str = "stress-check";
@@ -869,49 +969,10 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         }
     }
     let force = [number(E, "force_x", p.force_x)?, number(E, "force_y", p.force_y)?, number(E, "force_z", p.force_z)?];
-    if p.body.chars().count() > 256 || p.body.chars().any(char::is_control) {
-        return Err(Failure::refuse(
-            "body",
-            Code::BadText,
-            "the body name is too long or has control characters",
-            "give the body name as at most 256 printable characters",
-        ));
-    }
-
     let cycling = choice("stress-check", "cycling", &p.cycling)?;
     // The body and its material.
     host.progress(0.05, "Reading the body");
-    let args = if p.body.trim().is_empty() { json!({}) } else { json!({ "bodies": [p.body.trim()] }) };
-    let measured = host.run("inspect.measure", &args)?;
-    let rows: Vec<&Value> = measured.get("bodies").and_then(Value::as_array).map(|r| r.iter().collect()).unwrap_or_default();
-    let row = match rows.as_slice() {
-        [one] => *one,
-        [] if p.body.trim().is_empty() => return Err(Failure::refuse("body", Code::NoSuchBody, "the design has no bodies", "make the part first")),
-        [] => {
-            return Err(Failure::refuse(
-                "body",
-                Code::NoSuchBody,
-                format!("no body named {}", truncate(p.body.trim(), 64)),
-                "use a name from the design's body list",
-            ));
-        }
-        many => {
-            let names: Vec<&str> = many.iter().filter_map(|b| b.get("name").and_then(Value::as_str)).take(10).collect();
-            return Err(Failure::refuse("body", Code::NoSuchBody, "the design has several bodies", format!("name one: {}", names.join(", "))));
-        }
-    };
-    let body = row.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-    if let Some(error) = row.get("error").and_then(Value::as_str) {
-        return Err(Failure::refuse("body", Code::BadGeometry, format!("{body} cannot be measured: {error}"), "repair or rebuild the body"));
-    }
-    if row.get("closed").and_then(Value::as_bool) == Some(false) {
-        return Err(Failure::refuse(
-            "body",
-            Code::BadGeometry,
-            format!("{body} is not closed, so it has no inside to analyse"),
-            "close the body (a solid, not a surface)",
-        ));
-    }
+    let (body, row) = one_body(host, &p.body)?;
     let body_material = row.get("material").and_then(Value::as_str).unwrap_or("");
     let (material, source) = if p.material == "body" {
         let entry = library.materials.iter().find(|m| m.name.eq_ignore_ascii_case(body_material.trim())).ok_or_else(|| {
@@ -961,53 +1022,11 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
     };
 
     // Geometry and faces.
-    let longest = row
-        .get("bbox")
-        .and_then(|b| Some((b.get("min")?.as_array()?.clone(), b.get("max")?.as_array()?.clone())))
-        .map(|(lo, hi)| lo.iter().zip(&hi).filter_map(|(l, h)| Some(h.as_f64()? - l.as_f64()?)).fold(0.0, f64::max))
-        .unwrap_or(100.0);
     if host.cancelled() {
         return Err(Failure::Cancelled);
     }
     host.progress(0.15, "Reading the mesh and faces");
-    let mesh = host.run("model.mesh", &json!({ "body": body, "tolerance": (longest / 400.0).max(0.05) }))?;
-    let positions: Vec<gde_core::stress2d::P3> = mesh
-        .get("positions")
-        .and_then(Value::as_array)
-        // all or nothing: a skipped vertex would shift every later index and give a wrong shape without an error
-        .map(|ps| ps.iter().map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?, p.get(2)?.as_f64()?])).collect::<Option<Vec<_>>>())
-        .unwrap_or(Some(Vec::new()))
-        .ok_or_else(|| {
-            Failure::refuse("body", Code::BadGeometry, format!("{body}'s mesh has a vertex that is not three numbers"), "repair or rebuild the body")
-        })?;
-    let triangles: Vec<[u32; 3]> = mesh
-        .get("triangles")
-        .and_then(Value::as_array)
-        .map(|ts| {
-            ts.iter()
-                .map(|t| {
-                    let i = |k: usize| t.get(k)?.as_u64().and_then(|v| u32::try_from(v).ok());
-                    Some([i(0)?, i(1)?, i(2)?])
-                })
-                .collect::<Option<Vec<_>>>()
-        })
-        .unwrap_or(Some(Vec::new()))
-        .ok_or_else(|| {
-            Failure::refuse(
-                "body",
-                Code::BadGeometry,
-                format!("{body}'s mesh has a triangle that is not three vertex numbers"),
-                "repair or rebuild the body",
-            )
-        })?;
-    if triangles.len() > MAX_STRESS_TRIANGLES {
-        return Err(Failure::refuse(
-            "body",
-            Code::TooMuch,
-            format!("{body}'s mesh has {} triangles, more than the {MAX_STRESS_TRIANGLES} the stress check handles", triangles.len()),
-            "simplify the body",
-        ));
-    }
+    let (positions, triangles) = body_mesh(host, &body, &row, MAX_STRESS_TRIANGLES)?;
     let faces_json = host.run("model.faces", &json!({ "body": body }))?;
     let p3 = |v: Option<&Value>| -> Option<gde_core::stress2d::P3> {
         let a = v?.as_array()?;
@@ -1154,6 +1173,165 @@ fn stress_check<H: Host>(host: &mut H, library: &Library, p: StressParams) -> Re
         "verification": verification,
         "picture": if p.picture { json!(out.picture) } else { Value::Null },
         "method": "2D plane stress on a grid through the part's plane: linear elastic, small deflections, rigid supports, the load spread evenly over the load face (on a hole: over the side the force pushes toward, as a pin bears). The peak is read at the surface of the part (a plane fitted to the stress of the cells next to an edge, evaluated on the edge), so it does not depend on where a round edge falls on the grid. Where a flat support meets a free edge (the corners of a clamped edge) the stress is singular: it grows with every finer grid. There the peak is extrapolated to that point from the peaks beyond r and 2r of it (2 P(r) - P(2r), r = 0.6 x the support face's length in the plane), and the singular value is only reported (singular_peak_mpa). A support on a hole keeps the surface peak. A design check, not a certified analysis.",
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// flow-check: Stokes flow through a flat fluid passage (read)
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FlowParams {
+    pub body: String,
+    pub inlet: String,
+    pub outlet: String,
+    pub mean_speed: f64,
+    pub viscosity: f64,
+    pub density: f64,
+    pub plane: String,
+    pub resolution: usize,
+    pub picture: bool,
+}
+
+impl Default for FlowParams {
+    fn default() -> Self {
+        Self {
+            body: String::new(),
+            inlet: "-x".into(),
+            outlet: "+x".into(),
+            mean_speed: 1.0,
+            viscosity: 0.1,
+            density: 900.0,
+            plane: "auto".into(),
+            resolution: 128,
+            picture: true,
+        }
+    }
+}
+
+/// How far one flow check may go: inside SolidCraft (plugin.json's resolution, a grid cap and the fuel) or
+/// outside it, in the `flowcheck` tool (no fuel, a grid up to flow2d's own cap).
+#[derive(Clone, Copy, Debug)]
+pub struct FlowLimits {
+    pub max_resolution: usize,
+    pub check: gde_core::flowcheck::Limits,
+}
+
+impl FlowLimits {
+    pub const PLUGIN: FlowLimits = FlowLimits { max_resolution: 256, check: gde_core::flowcheck::Limits::PLUGIN };
+    /// Any resolution whose grid fits (the raster gives each side at least 8 cells).
+    pub const NATIVE: FlowLimits = FlowLimits { max_resolution: gde_core::flow2d::MAX_CELLS / 8, check: gde_core::flowcheck::Limits::NATIVE };
+}
+
+/// The `flowcheck` command line that runs these settings outside SolidCraft, without the plugin's fuel.
+fn flowcheck_command(p: &FlowParams, body: &str) -> String {
+    let words = [
+        "flowcheck design=DESIGN.sc".to_string(),
+        shell_word(&format!("body={body}")),
+        format!("inlet={} outlet={}", p.inlet, p.outlet),
+        format!("mean_speed={} viscosity={} density={}", p.mean_speed, p.viscosity, p.density),
+        format!("plane={} resolution={}", p.plane, p.resolution),
+    ];
+    format!(
+        "save the design (DESIGN.sc), then run {} (build flowcheck once with cargo build --release in the plugin's repository; a higher resolution works there too)",
+        words.join(" ")
+    )
+}
+
+pub fn flow_check<H: Host>(host: &mut H, p: FlowParams, limits: FlowLimits) -> Result<Value, Failure<H::Error>> {
+    use gde_core::flowcheck::{Input, check};
+    use gde_core::stress2d::PlaneChoice;
+    const E: &str = "flow-check";
+    let inlet = choice(E, "inlet", &p.inlet)?;
+    let outlet = choice(E, "outlet", &p.outlet)?;
+    let mean_speed = number(E, "mean_speed", p.mean_speed)?;
+    let viscosity = number(E, "viscosity", p.viscosity)?;
+    let density = number(E, "density", p.density)?;
+    // the native tool widens plugin.json's maximum (FlowLimits::PLUGIN's)
+    integer(E, "resolution", p.resolution, Some((bounds(E, "resolution")?.0 as usize, limits.max_resolution)))?;
+    let plane = match choice(E, "plane", &p.plane)? {
+        "xy" => PlaneChoice::Xy,
+        "xz" => PlaneChoice::Xz,
+        "yz" => PlaneChoice::Yz,
+        _ => PlaneChoice::Auto,
+    };
+    host.progress(0.05, "Reading the body");
+    let (body, row) = one_body(host, &p.body)?;
+    if host.cancelled() {
+        return Err(Failure::Cancelled);
+    }
+    host.progress(0.15, "Reading the mesh");
+    let (positions, triangles) = body_mesh(host, &body, &row, MAX_STRESS_TRIANGLES)?;
+    if host.cancelled() {
+        return Err(Failure::Cancelled);
+    }
+    host.progress(0.3, "Solving the flow");
+    let input = Input {
+        positions: &positions,
+        triangles: &triangles,
+        plane,
+        resolution: p.resolution,
+        inlet,
+        outlet,
+        viscosity,
+        density,
+        mean_speed,
+        limits: limits.check,
+    };
+    let in_plugin = limits.check.fuel.is_some();
+    let out = check(&input).map_err(|reason| {
+        if !reason.contains("cells") {
+            Failure::refuse("check", Code::Conflict, reason, "change the sides, the plane or the resolution the message names")
+        } else if in_plugin {
+            Failure::refuse("check", Code::TooMuch, reason, format!("lower the resolution, or {}", flowcheck_command(&p, &body)))
+        } else {
+            Failure::refuse("check", Code::TooMuch, reason, "lower the resolution")
+        }
+    })?;
+    host.progress(1.0, "Done");
+    let converged = out.stop == Stop::Converged;
+    // the plugin stops the solver where its fuel would run out; outside SolidCraft there is no fuel
+    let out_of_fuel = in_plugin && out.stop == Stop::IterationLimit;
+    let axis = |k: usize| ["x", "y", "z"].get(k).copied().unwrap_or("?");
+    let verdict = if converged {
+        format!(
+            "Pressure loss {:.4} Pa at {:.4} mm³/s ({} to {}, Reynolds {:.3})",
+            out.pressure_drop,
+            out.flow_per_depth * out.depth,
+            inlet,
+            outlet,
+            out.reynolds
+        )
+    } else if out_of_fuel {
+        format!(
+            "Not checked: the flow solver needs more than the {} steps the plugin's fuel pays for; check it outside SolidCraft (see outside)",
+            out.iterations
+        )
+    } else {
+        format!("Not checked: the flow solver did not converge ({})", out.stop.name())
+    };
+    host.log(Level::Info, &verdict);
+    let measured = |v: f64, digits: i32| if converged { json!(round(v, digits)) } else { Value::Null };
+    Ok(json!({
+        "verdict": verdict,
+        "converged": converged,
+        "body": body,
+        "pressure_drop_pa": measured(out.pressure_drop, 6),
+        "flow_rate_mm3_s": measured(out.flow_per_depth * out.depth, 6),
+        "flow_per_mm_depth_mm2_s": measured(out.flow_per_depth, 6),
+        "max_speed_mm_s": measured(out.max_speed, 6),
+        "reynolds": round(out.reynolds, 4),
+        "inlet": { "side": inlet, "width_mm": round(out.inlet_width, 4), "mean_speed_mm_s": mean_speed },
+        "outlet": { "side": outlet, "width_mm": round(out.outlet_width, 4) },
+        "fluid": { "viscosity_pa_s": viscosity, "density_kg_m3": density },
+        "plane": format!("{}{}", axis(out.axes[0]), axis(out.axes[1])),
+        "depth_mm": round(out.depth, 4),
+        "grid": { "cells_x": out.nx, "cells_y": out.ny, "cell_mm": round(out.cell, 4), "fluid_cells": out.fluid_cells, "max_cells": limits.check.max_cells },
+        "solver": { "iterations": out.iterations, "converged": converged, "stop": out.stop.name(), "divergence": out.divergence },
+        "warnings": out.warnings,
+        "outside": if out_of_fuel { json!(flowcheck_command(&p, &body)) } else { Value::Null },
+        "picture": if p.picture { json!(out.picture) } else { Value::Null },
+        "method": "Steady Stokes flow (no inertia) in 2D on a grid through the passage's plane: the body is the fluid, everything outside it is a no-slip wall (a Brinkman term that stops the flow), the inlet gets a parabolic speed profile with the mean you give, the outlet is open with no back pressure. The passage counts as infinitely deep: its floor and lid add no friction, so a shallow passage loses more than reported. The pressure loss is the power turned into heat divided by the flow rate. Valid for Reynolds numbers well below 1. A design check, not a certified analysis.",
     }))
 }
 
@@ -3447,6 +3625,7 @@ mod tests {
                 "materials" | "material-report" => json!({}),
                 "stress-check" => json!({"fixed": "-x", "load": "+x", "force_y": -100, "material": "steel-s235jr", "resolution": 50}),
                 "solver-benchmark" => json!({"nx": 40, "ny": 20, "iterations": 5}),
+                "flow-check" => json!({"resolution": 40, "picture": false}),
                 other => panic!("new read entry {other}: add its parameters here"),
             };
             let mut host = Fake::with_bodies(&["Bar"]);
@@ -3785,6 +3964,57 @@ mod tests {
         assert_eq!(out["strength_basis"], "yield_strength");
         assert!(out["verdict"].as_str().unwrap().contains("safety factor"));
         assert!(host.calls.ends_with(&["inspect.measure".to_string(), "model.mesh".into(), "model.faces".into()]));
+    }
+
+    #[test]
+    fn flow_check_through_a_straight_passage() {
+        let mut host = Fake::with_bodies(&["Channel"]);
+        let out = run(&mut host, "flow-check", json!({"resolution": 160, "picture": false})).unwrap();
+        assert_eq!(out["converged"], true, "{out}");
+        assert_eq!(out["plane"], "xy");
+        // 100 x 10 mm, μ 0.1 Pa·s, 1 mm/s: 12 μ U L / W² = 1.2 Pa (less 1/n² for the grid's parabola)
+        let dp = out["pressure_drop_pa"].as_f64().unwrap();
+        assert!((1.18..=1.21).contains(&dp), "{dp}");
+        assert!(out["picture"].is_null());
+        assert!(host.calls.ends_with(&["inspect.measure".to_string(), "model.mesh".into()]));
+        for (bad, field) in [
+            (json!({"inlet": "x"}), "inlet"),
+            (json!({"viscosity": 0}), "viscosity"),
+            (json!({"resolution": 300}), "resolution"),
+            (json!({"inlet": "-z"}), "check"),
+            (json!({"speed": 1}), "params"),
+        ] {
+            match run(&mut host, "flow-check", bad.clone()) {
+                Err(Failure::Input { field: f, .. }) => assert_eq!(f, field, "{bad}"),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+    }
+
+    /// Past the plugin's grid cap or fuel the reply gives the flowcheck command; its native limits take both.
+    #[test]
+    fn flow_check_points_past_the_plugin_limits_to_the_native_tool() {
+        use gde_core::flowcheck::Limits;
+        let mut host = Fake::with_bodies(&["Channel"]);
+        let params = |resolution: usize| FlowParams { resolution, picture: false, ..FlowParams::default() };
+        let small = |max_cells: usize, fuel: f64| FlowLimits { max_resolution: 256, check: Limits { max_cells, fuel: Some(fuel) } };
+        match flow_check(&mut host, params(160), small(1000, 8e10)) {
+            Err(Failure::Input { field, code: Code::TooMuch, repair, .. }) => {
+                assert_eq!(field, "check");
+                assert!(repair.contains("flowcheck design=DESIGN.sc body=Channel inlet=-x outlet=+x"), "{repair}");
+                assert!(repair.contains("resolution=160"), "{repair}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // fuel for 10 steps at 160 x 16 cells
+        let out = flow_check(&mut host, params(160), small(16_384, 10.0 * 4_200.0 * 2_560.0)).unwrap();
+        assert_eq!((out["converged"].as_bool(), out["solver"]["iterations"].as_u64()), (Some(false), Some(10)), "{out}");
+        assert!(out["verdict"].as_str().unwrap_or_default().contains("outside SolidCraft"), "{out}");
+        assert!(out["outside"].as_str().unwrap_or_default().contains("flowcheck design="), "{out}");
+        // the native limits: a resolution over plugin.json's 256, no fuel
+        let out = flow_check(&mut host, params(260), FlowLimits::NATIVE).unwrap();
+        assert_eq!((out["converged"].as_bool(), out["grid"]["cells_x"].as_u64()), (Some(true), Some(260)), "{out}");
+        assert!(out["outside"].is_null());
     }
 
     #[test]
@@ -4792,6 +5022,12 @@ mod tests {
             tried += 1;
         }
         assert!(tried >= 40, "{tried} fields tried");
+    }
+
+    /// The plugin's flow-check resolution is the maximum plugin.json declares (the flowcheck tool widens it).
+    #[test]
+    fn flow_limits_match_the_manifest() {
+        assert_eq!(FlowLimits::PLUGIN.max_resolution as f64, bounds::<String>("flow-check", "resolution").unwrap().1);
     }
 
     /// The plugin's plate limits are the maxima plugin.json declares (the native refine pass widens them).

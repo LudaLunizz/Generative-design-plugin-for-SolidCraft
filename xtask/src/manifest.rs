@@ -87,6 +87,8 @@ fn heading(title: &str, mut spec: Value) -> Value {
 fn manifest(version: &str, one_of: &[Value]) -> Value {
     let body = json!({"type": "string", "title": "Body", "default": "",
         "description": "A body name; empty means every body in the design (scripts may pass a bodies list instead)"});
+    let sides = json!([{"const": "-x", "title": "-X"}, {"const": "+x", "title": "+X"}, {"const": "-y", "title": "-Y"},
+        {"const": "+y", "title": "+Y"}, {"const": "-z", "title": "-Z"}, {"const": "+z", "title": "+Z"}]);
     let sf = json!({"type": "number", "title": "Safety factor", "default": 2.0, "minimum": 1.0, "maximum": 10.0,
         "description": "Allowable stress = yield strength (or tensile strength when there is no yield) / safety factor"});
     let custom_only = json!({"field": "load_case", "eq": "custom"});
@@ -165,6 +167,26 @@ fn manifest(version: &str, one_of: &[Value]) -> Value {
             "verify": {"type": "boolean", "title": "Verify with the grid", "default": false,
                        "description": "Also solve at half the resolution (needs 20 cells or more): the reply says converged only when peak stress and displacement settle (5 % / 2 %); else no verdict"},
             "picture": {"type": "boolean", "title": "Text heat map", "default": true}}), &["fixed", "load"])},
+        {"name": "flow-check", "effect": "read",
+         "input_schema": form("Flow check", "For a flat fluid passage drawn as a part (the body is the fluid): fluid goes in \
+    at one side and out at another; reports the pressure loss, the flow rate and a speed map. Slow, viscous flow in 2D. \
+    Changes nothing.", "flow_check", json!({
+            "inlet": heading("Flow", json!({"type": "string", "title": "Inlet side", "default": "-x", "oneOf": sides,
+                "description": "The side of the passage's bounding box where the fluid comes in; the passage must meet it in one opening"})),
+            "outlet": {"type": "string", "title": "Outlet side", "default": "+x", "oneOf": sides, "description": "Where the fluid leaves (no back pressure)"},
+            "mean_speed": {"type": "number", "title": "Mean inlet speed", "unit": "mm/s", "default": 1.0, "minimum": 0.000001, "maximum": 1000000},
+            "viscosity": {"type": "number", "title": "Viscosity", "unit": "Pa·s", "default": 0.1, "minimum": 0.000001, "maximum": 1000000,
+                "description": "Dynamic viscosity: water 0.001, light oil about 0.1, honey about 10"},
+            "density": {"type": "number", "title": "Density", "unit": "kg/m³", "default": 900, "minimum": 1, "maximum": 30000,
+                "description": "Only for the Reynolds number, which says whether slow-flow results hold (below 1)"},
+            "body": heading("Part", json!({"type": "string", "title": "Body", "default": "", "description": "The fluid passage; empty when the design has one body"})),
+            "plane": {"type": "string", "title": "Passage plane", "default": "auto", "oneOf": [
+                {"const": "auto", "title": "Automatic (across the thinnest direction)"},
+                {"const": "xy", "title": "XY (depth along Z)"}, {"const": "xz", "title": "XZ (depth along Y)"},
+                {"const": "yz", "title": "YZ (depth along X)"}]},
+            "resolution": heading("Accuracy", json!({"type": "integer", "title": "Cells along the longer side", "default": 128, "minimum": 10, "maximum": 256,
+                "description": "The grid may have at most 16,384 cells: up to 128 for a square passage, 256 for one four times as long as wide"})),
+            "picture": {"type": "boolean", "title": "Text speed map", "default": true}}), &[])},
         {"name": "optimise-plate", "effect": "edit", "job": true,
          "input_schema": form("Optimise plate", "Finds the stiffest (or lightest) shape for a flat plate with the supports and \
     loads you choose, and draws it as a new body. Only the Plate and Supports sections are needed; \
@@ -327,7 +349,7 @@ fn manifest(version: &str, one_of: &[Value]) -> Value {
             // Model tab › Plugins: three drop-down buttons instead of one button per entry
             "ribbon_groups": [
                 {"label": "Generative design", "icon": "icons/gen_design.svg", "entries": ["quick-design", "optimise-plate", "optimise-block", "bar-bracket"]},
-                {"label": "Check", "icon": "icons/stress_check.svg", "entries": ["stress-check", "solver-benchmark"]},
+                {"label": "Check", "icon": "icons/stress_check.svg", "entries": ["stress-check", "flow-check", "solver-benchmark"]},
                 {"label": "Materials", "icon": "icons/materials.svg", "entries": ["apply-material", "material-report", "materials"]},
             ],
         },

@@ -54,6 +54,7 @@ const RUNS: &[(&str, Spec)] = &[
     ("stress-check", Spec { pick: &[], typed: &[("fixed", "-x"), ("load", "+x"), ("force_y", "-100"), ("resolution", "120")] }),
     ("material-report", Spec { pick: &[], typed: &[] }),
     ("materials", Spec { pick: &[("family", "metal")], typed: &[] }),
+    ("flow-check", Spec { pick: &[], typed: &[("resolution", "64")] }),
     ("solver-benchmark", Spec { pick: &[], typed: &[("nx", "40"), ("ny", "20"), ("iterations", "10")] }),
     ("apply-material", Spec { pick: &[("material", "steel-s235jr")], typed: &[("body", "Bar")] }),
     ("quick-design", Spec { pick: &[("kind", "shelf")], typed: &[("weight_kg", "3")] }),
