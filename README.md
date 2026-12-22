@@ -41,11 +41,11 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.2.0`,
-capability `commands@0.2`). Version 0.22.3: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.2`). Version 0.23.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
-for flat parts, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
-and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are six command-line tools (3D stress check,
-printed-part stress check, plate refine pass, 3D block optimiser, 3D bracket optimiser, beam optimiser; see below).
+for flat parts, a **flow check** for slow flow through a flat fluid passage, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
+and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are seven command-line tools (3D stress check,
+printed-part stress check, plate refine pass, 3D block optimiser, 3D bracket optimiser, beam optimiser, flow check; see below).
 
 > **A design aid, not a certified analysis.** The numbers can be wrong. A qualified person must
 > check them before anyone relies on them for a design, manufacturing or safety decision. The
@@ -745,7 +745,7 @@ The newest release; older plugin versions and the SolidCraft versions they were 
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
-| 0.22.3 | **0.68.0** | No change in what the plugin does. `wit/plugin.wit` is now SolidCraft 0.67.0's copy; the full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.68.0. |
+| 0.23.0 | **0.68.0** | New `flow-check` entry (slow flow through a flat fluid passage: pressure loss, flow rate, speed map) and the `flowcheck` tool for bigger grids outside SolidCraft. The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.68.0. |
 
 Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
 and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran
