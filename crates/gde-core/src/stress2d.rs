@@ -118,26 +118,34 @@ fn bearing_weight(p: (f64, f64), holes: &[(f64, f64, f64)], force: (f64, f64), b
     1.0
 }
 
-/// Runs the check. `Err` carries a message for the user.
-pub fn check(input: &Input) -> Result<Output, String> {
-    if !(input.e_mpa.is_finite() && input.e_mpa > 0.0) || !(input.nu.is_finite() && (0.0..0.5).contains(&input.nu)) {
-        return Err("the material needs a Young's modulus and a Poisson ratio from 0 to 0.5".into());
-    }
-    if !(10..=400).contains(&input.resolution) {
-        return Err("resolution: expected 10 to 400 cells".into());
-    }
-    if input.positions.is_empty() || input.triangles.is_empty() {
+/// A body sampled on a square grid in its plane.
+pub struct Raster {
+    pub lo: P3,
+    pub hi: P3,
+    /// In-plane a, in-plane b, thickness w.
+    pub axes: [usize; 3],
+    pub thickness: f64,
+    /// Cell size.
+    pub h: f64,
+    pub nx: usize,
+    pub ny: usize,
+    /// Share of each cell inside the body, grid order `i * ny + j`.
+    pub frac: Vec<f64>,
+    pub warnings: Vec<String>,
+}
+
+/// Samples the mesh on a square grid in its plane (across the thinnest direction unless chosen), at
+/// mid-thickness, `resolution` cells along the longer side, each side rounded up to a multiple of 8.
+/// `Err` when the grid would pass `max_cells` or the mesh is unusable.
+pub fn rasterise(positions: &[P3], triangles: &[[u32; 3]], plane: PlaneChoice, resolution: usize, max_cells: usize) -> Result<Raster, String> {
+    if positions.is_empty() || triangles.is_empty() {
         return Err("the body has no mesh".into());
     }
-    if input.force.iter().any(|f| !f.is_finite()) {
-        return Err("force: expected finite numbers".into());
-    }
     let mut warnings = Vec::new();
-
     // Bounding box and axes.
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for p in input.positions {
+    for p in positions {
         for k in 0..3 {
             let v = comp(p, k);
             if !v.is_finite() {
@@ -150,7 +158,7 @@ pub fn check(input: &Input) -> Result<Output, String> {
         }
     }
     let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-    let w = match input.plane {
+    let w = match plane {
         PlaneChoice::Xy => 2,
         PlaneChoice::Xz => 1,
         PlaneChoice::Yz => 0,
@@ -166,18 +174,11 @@ pub fn check(input: &Input) -> Result<Output, String> {
     if !(thickness > 0.0 && la > 0.0 && lb > 0.0) {
         return Err("the body is flat or empty in some direction".into());
     }
-    if thickness > 0.5 * la.min(lb) {
-        warnings.push(format!(
-            "the part is {thickness:.1} mm thick across {} but only {:.1} mm in its shorter side: it is not a thin plate, so a plane-stress result is rough",
-            AXIS.get(w).unwrap_or(&"?"),
-            la.min(lb)
-        ));
-    }
-    let h = la.max(lb) / input.resolution as f64;
+    let h = la.max(lb) / resolution as f64;
     let round8 = |n: usize| n.max(8).div_ceil(8) * 8;
     let nx = round8((la / h - 1e-9).ceil() as usize);
     let ny = round8((lb / h - 1e-9).ceil() as usize);
-    if nx.saturating_mul(ny) > crate::topo2d::MAX_ELEMENTS {
+    if nx.saturating_mul(ny) > max_cells {
         return Err("the grid would be too large; lower the resolution".into());
     }
     let (a0, b0) = (comp(&lo, a), comp(&lo, b));
@@ -190,8 +191,8 @@ pub fn check(input: &Input) -> Result<Output, String> {
     const SS: usize = 4;
     let (snx, sny) = (nx * SS, ny * SS);
     let mut sub = vec![0u8; snx * sny];
-    for tri in input.triangles {
-        let [Some(p), Some(q), Some(r)] = tri.map(|i| input.positions.get(i as usize)) else {
+    for tri in triangles {
+        let [Some(p), Some(q), Some(r)] = tri.map(|i| positions.get(i as usize)) else {
             return Err("the mesh has a triangle with a bad vertex index".into());
         };
         let (pa, pb, pw) = (comp(p, a), comp(p, b), comp(p, w));
@@ -262,19 +263,52 @@ pub fn check(input: &Input) -> Result<Output, String> {
             }
         }
     }
-    // A cell counts as material when at least half of it is; nodes touch material when any part is.
-    let solid: Vec<bool> = frac.iter().map(|f| *f >= 0.5).collect();
-    let present: Vec<bool> = frac.iter().map(|f| *f > 0.0).collect();
-    let solid_cells = solid.iter().filter(|s| **s).count();
-    if solid_cells == 0 {
-        return Err("no material found in the body's plane; check the plane choice and that the body is closed".into());
-    }
+    let solid_cells = frac.iter().filter(|f| **f >= 0.5).count();
     let differ = crossings.iter().filter(|c| (c[0] % 2 == 1) != (c[1] % 2 == 1) || (c[2] % 2 == 1) != (c[1] % 2 == 1)).count();
     if differ as f64 > 0.02 * solid_cells as f64 {
         warnings.push(format!(
             "the outline changes through the thickness ({:.0}% of the cells differ between 25% and 75% depth): the part is not a flat plate of one thickness, so the result is approximate",
             100.0 * differ as f64 / solid_cells as f64
         ));
+    }
+    Ok(Raster { lo, hi, axes: [a, b, w], thickness, h, nx, ny, frac, warnings })
+}
+
+/// Runs the check. `Err` carries a message for the user.
+pub fn check(input: &Input) -> Result<Output, String> {
+    if !(input.e_mpa.is_finite() && input.e_mpa > 0.0) || !(input.nu.is_finite() && (0.0..0.5).contains(&input.nu)) {
+        return Err("the material needs a Young's modulus and a Poisson ratio from 0 to 0.5".into());
+    }
+    if !(10..=400).contains(&input.resolution) {
+        return Err("resolution: expected 10 to 400 cells".into());
+    }
+    if input.positions.is_empty() || input.triangles.is_empty() {
+        return Err("the body has no mesh".into());
+    }
+    if input.force.iter().any(|f| !f.is_finite()) {
+        return Err("force: expected finite numbers".into());
+    }
+    let Raster { lo, hi, axes: [a, b, w], thickness, h, nx, ny, frac, mut warnings } =
+        rasterise(input.positions, input.triangles, input.plane, input.resolution, crate::topo2d::MAX_ELEMENTS)?;
+    let (la, lb) = (comp(&hi, a) - comp(&lo, a), comp(&hi, b) - comp(&lo, b));
+    if thickness > 0.5 * la.min(lb) {
+        warnings.insert(
+            0,
+            format!(
+                "the part is {thickness:.1} mm thick across {} but only {:.1} mm in its shorter side: it is not a thin plate, so a plane-stress result is rough",
+                AXIS.get(w).unwrap_or(&"?"),
+                la.min(lb)
+            ),
+        );
+    }
+    let (a0, b0) = (comp(&lo, a), comp(&lo, b));
+    let wmid = comp(&lo, w) + 0.5 * thickness;
+    // A cell counts as material when at least half of it is; nodes touch material when any part is.
+    let solid: Vec<bool> = frac.iter().map(|f| *f >= 0.5).collect();
+    let present: Vec<bool> = frac.iter().map(|f| *f > 0.0).collect();
+    let solid_cells = solid.iter().filter(|s| **s).count();
+    if solid_cells == 0 {
+        return Err("no material found in the body's plane; check the plane choice and that the body is closed".into());
     }
 
     // Nodes that touch material.

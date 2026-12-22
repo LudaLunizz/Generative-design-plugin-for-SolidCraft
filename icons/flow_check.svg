@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Flow check</title>
+  <path d="M4 14L60 14L60 50L4 50Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M33 32L31 37L26 39L21 37L19 32L21 27L26 25L31 27Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round"/>
+  <path d="M8 24L18 20L34 20L44 24L50 24" fill="none" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M8 40L18 44L34 44L44 40L50 40" fill="none" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M50 19L57 24L50 29Z" fill="#236ead"/>
+  <path d="M50 35L57 40L50 45Z" fill="#236ead"/>
+</svg>

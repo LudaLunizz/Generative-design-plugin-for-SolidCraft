@@ -49,7 +49,7 @@ fn every_entry_is_implemented_and_read_entries_only_read() {
         let name = e["name"].as_str().unwrap();
         let effect = match name {
             "apply-material" | "bar-bracket" | "optimise-block" | "optimise-plate" | "quick-design" => "edit",
-            "material-report" | "materials" | "solver-benchmark" | "stress-check" => "read",
+            "flow-check" | "material-report" | "materials" | "solver-benchmark" | "stress-check" => "read",
             other => panic!("unknown entry {other}"),
         };
         assert_eq!(e["effect"], effect, "{name}");

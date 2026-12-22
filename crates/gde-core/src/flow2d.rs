@@ -26,10 +26,10 @@ use crate::linalg::{Stop, minres};
 use crate::mg2d::{Cells, Hierarchy, Level, Mat8, Settings as MgSettings, cell_dofs};
 
 /// Largest grid: the fine level keeps a full 8 x 8 matrix per cell (512 B), so 65,536 cells take about
-/// 45 MB with the coarse levels.
+/// 45 MB with the coarse levels and this cap about 0.7 GB (native only: the plugin entry caps its own grid).
 // shortcut: one stored matrix per cell; store μL, M and b bᵀ once plus α per cell if grids must grow past this
-pub const MAX_CELLS: usize = 65_536;
-const MAX_ITERATIONS: usize = 100_000;
+pub const MAX_CELLS: usize = 1 << 20;
+pub const MAX_ITERATIONS: usize = 100_000;
 
 /// An edge of the grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,7 +333,8 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
     }
     let mut x = vec![0.0; ndof + ncell];
     // shortcut: steps double each time the grid halves h (Q1–P0's weak pressure modes; 4,096 cells ~1,000 steps,
-    // 65,536 ~3,900 steps / 56 s); upgrade with a stronger pressure preconditioner before the plugin entry
+    // 65,536 ~3,900 steps / 56 s); the plugin entry (flowcheck) caps its grid at 16,384 cells; past that, stabilise
+    // (2x2 macro-elements) or change the element pair (Q2–Q1)
     let report = minres(apply, precondition, &f, &mut x, p.settings.tol, p.settings.max_iterations);
     let (w, pressure) = x.split_at(ndof);
     let u: Vec<f64> = lifted.iter().zip(w).map(|(a, b)| a + b).collect();
