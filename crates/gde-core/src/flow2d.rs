@@ -6,15 +6,23 @@
 //! so a design field needs no remeshing.
 //!
 //! Elements: bilinear (Q1) velocity at the nodes, numbered as in [`mg2d`](crate::mg2d) (node (i, j) has
-//! DOFs 2(i(ny+1)+j) and +1), and one pressure per cell (P0). Velocity and pressure are solved together:
-//! [`minres`] on the symmetric saddle-point system [[A, −Bᵀ], [−B, 0]], preconditioned by one mg2d
-//! V-cycle on A (the viscous and Brinkman terms only, where the multigrid needs about ten steps) and a
-//! per-cell pressure scale (Elman, Silvester and Wathen's block preconditioner). Each MINRES step costs one
-//! V-cycle. An earlier augmented-Lagrangian loop needed a penalty so large that each velocity solve took
-//! hundreds of CG steps.
+//! DOFs 2(i(ny+1)+j) and +1), and one pressure per cell (P0), stabilised by pressure jumps inside 2 x 2
+//! macro-elements (Kechkar and Silvester's local jump stabilisation, strength [`STABILISATION`]). Plain Q1–P0
+//! has weak checkerboard pressure modes that made the solver steps grow with the grid; the jumps remove them,
+//! so the steps stay flat. The price: mass is kept per macro-element, not per cell (a cell trades a little
+//! with its macro-element neighbours), and the pressure loss carries an O(h²) error, which on a plate across
+//! a channel is smaller than plain Q1–P0's own error at the same grid.
+//!
+//! Velocity and pressure are solved together: [`minres`] on the symmetric saddle-point system
+//! [[A, −Bᵀ], [−B, −C]] (C the jumps), preconditioned by one mg2d V-cycle on A (the viscous and Brinkman
+//! terms) and a per-cell pressure scale (Elman, Silvester and Wathen's block preconditioner). Each MINRES step
+//! costs one V-cycle; about 35 to 80 steps reach 1e-6 at any grid size.
 //!
 //! Boundaries: one inlet (a normal speed at each of its nodes), one outlet (do-nothing: no traction, which
-//! also sets the pressure level to 0 there) and no-slip walls on the rest of the grid edge.
+//! also sets the pressure level to 0 there), no-slip walls on the rest of the grid edge, and solid cells
+//! (α = ∞) with no-slip on their edges. Give walls as solid cells, not as a large finite α: inside a Brinkman
+//! wall the pressure obeys a Darcy (Laplace) problem the pressure scale does not fit, and the steps grow
+//! with the grid again (a block in a channel, 65,536 cells: 57 steps solid, about 400 with α = 1e4 μ/h²).
 //!
 //! Units: any consistent set. With lengths in mm, speeds in mm/s, μ in Pa·s and α in Pa·s/mm², pressures
 //! come out in Pa (the length unit cancels). Flow rate and dissipation are per unit depth.
@@ -25,10 +33,14 @@
 use crate::linalg::{Stop, minres};
 use crate::mg2d::{Cells, Hierarchy, Level, Mat8, Settings as MgSettings, cell_dofs};
 
-/// Largest grid: the fine level keeps a full 8 x 8 matrix per cell (512 B), so 65,536 cells take about
-/// 45 MB with the coarse levels and this cap about 0.7 GB (native only: the plugin entry caps its own grid).
-// shortcut: one stored matrix per cell; store μL, M and b bᵀ once plus α per cell if grids must grow past this
+/// Largest grid (native only: the plugin entry caps its own). A grid of open fluid and solid cells keeps one
+/// shared matrix on its fine level; any 0 < α < ∞ makes it keep a full 8 x 8 matrix per cell (512 B more).
 pub const MAX_CELLS: usize = 1 << 20;
+/// β of the jump term β h² / μ per macro-element inner edge. On a plate across a channel, 128 cells high, the
+/// pressure loss is 0.03 % off the converged value (extrapolated from plain Q1–P0 at 64 to 256 cells high) at
+/// 1/8 (0.34 % at 1/16, 1.06 % unstabilised); 1/4 overshoots
+/// (−2 % at 32 cells high). Steps barely change between 1/16 and 1/8.
+pub const STABILISATION: f64 = 0.125;
 pub const MAX_ITERATIONS: usize = 100_000;
 
 /// An edge of the grid.
@@ -117,7 +129,9 @@ pub struct Problem {
     pub h: f64,
     /// Dynamic viscosity μ.
     pub mu: f64,
-    /// Inverse permeability α per cell, grid order `ex * ny + ey`: 0 = open fluid.
+    /// Inverse permeability α per cell, grid order `ex * ny + ey`: 0 = open fluid, `f64::INFINITY` = solid
+    /// (its nodes are held still and its pressure is 0). The flow needs a path from the inlet to the outlet
+    /// through cell faces that have a node off the walls, so at least 2 cells wide.
     pub alpha: Vec<f64>,
     pub inlet: Port,
     /// Normal speed into the grid at each inlet node (`inlet.cells + 1` values); see [`parabolic`].
@@ -131,7 +145,7 @@ pub struct Problem {
 pub struct Flow {
     /// Velocity, 2 per node (mg2d numbering).
     pub velocity: Vec<f64>,
-    /// Pressure per cell (grid order), 0 at a fully developed outlet.
+    /// Pressure per cell (grid order), 0 at a fully developed outlet and in solid cells.
     pub pressure: Vec<f64>,
     /// Flow rate in through the inlet.
     pub inflow: f64,
@@ -143,9 +157,10 @@ pub struct Flow {
     /// do-nothing outlet), the quantity Borrvall and Petersson minimise.
     pub pressure_drop: f64,
     /// Mean pressure of the cells along the inlet: a cross-check of `pressure_drop` when the inlet flow is
-    /// fully developed (P0 pressure can checkerboard, so read single cells with care).
+    /// fully developed.
     pub inlet_pressure: f64,
-    /// Largest cell net outflow at the stop, as a share of the flux through one face at the mean inlet speed.
+    /// Largest net outflow of a macro-element at the stop, as a share of the flux through one face at the mean
+    /// inlet speed (single cells trade up to a few tenths of that inside their macro-element).
     pub divergence: f64,
     /// MINRES steps taken.
     pub iterations: usize,
@@ -215,8 +230,8 @@ impl Problem {
         if !(self.h > 0.0 && self.h.is_finite() && self.mu > 0.0 && self.mu.is_finite()) {
             return Err("the cell size and the viscosity must be positive numbers".into());
         }
-        if self.alpha.len() != nx * ny || self.alpha.iter().any(|a| !(a.is_finite() && *a >= 0.0)) {
-            return Err(format!("give one inverse permeability per cell ({} cells), each 0 or more", nx * ny));
+        if self.alpha.len() != nx * ny || self.alpha.iter().any(|a| !(*a >= 0.0)) {
+            return Err(format!("give one inverse permeability per cell ({} cells), each 0 or more (infinite: solid)", nx * ny));
         }
         for (name, port) in [("inlet", self.inlet), ("outlet", self.outlet)] {
             if port.cells < 2 || port.start.checked_add(port.cells).is_none_or(|end| end > port.side_cells(nx, ny)) {
@@ -260,12 +275,23 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
         }
         k
     };
-    let cells: Vec<Mat8> = p.alpha.iter().map(|a| cell_matrix(*a)).collect();
-    if cells.iter().flatten().flatten().any(|v| !v.is_finite()) {
+    let solid: Vec<bool> = p.alpha.iter().map(|a| a.is_infinite()).collect();
+    // a solid cell's nodes are all held, so its matrix only needs to be finite
+    let cells = if p.alpha.iter().all(|a| *a == 0.0 || a.is_infinite()) {
+        Cells::Scaled { ke: Box::new(cell_matrix(0.0)), modulus: vec![1.0; ncell] }
+    } else {
+        Cells::Full(p.alpha.iter().map(|a| cell_matrix(if a.is_finite() { *a } else { 0.0 })).collect())
+    };
+    let finite = match &cells {
+        Cells::Scaled { ke, .. } => ke.iter().flatten().all(|v| v.is_finite()),
+        Cells::Full(all) => all.iter().flatten().flatten().all(|v| v.is_finite()),
+    };
+    if !finite {
         return Err("the cell size, viscosity or inverse permeability is too large to compute with".into());
     }
 
-    // Walls hold every edge node; the outlet frees its inner nodes; the inlet holds its given speeds.
+    // Walls hold every edge node; the outlet frees its inner nodes; solid cells hold theirs; the inlet holds its
+    // given speeds.
     let mut fixed = vec![false; ndof];
     for i in 0..=nx {
         for j in 0..=ny {
@@ -280,6 +306,12 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
         fixed[2 * n] = false;
         fixed[2 * n + 1] = false;
     }
+    let dofs_of = |e: usize| cell_dofs(ny, e / ny, e % ny);
+    for e in (0..ncell).filter(|e| solid[*e]) {
+        for d in dofs_of(e) {
+            fixed[d] = true;
+        }
+    }
     let mut lifted = vec![0.0; ndof];
     let into = p.inlet.inward();
     for (n, v) in p.inlet.nodes(nx, ny).zip(&p.inlet_speed) {
@@ -287,14 +319,29 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
         lifted[2 * n + 1] = v * into[1];
     }
 
-    let mg = Hierarchy::new(Level { nx, ny, cells: Cells::Full(cells), fixed: fixed.clone() }, MgSettings::default());
+    let mg = Hierarchy::new(Level { nx, ny, cells, fixed: fixed.clone() }, MgSettings::default());
     let Some(k) = mg.fine() else {
         return Err("the multigrid has no fine level".into());
     };
-    let dofs_of = |e: usize| cell_dofs(ny, e / ny, e % ny);
     let net_outflow = |u: &[f64]| -> Vec<f64> { (0..ncell).map(|e| dofs_of(e).iter().zip(&b).map(|(d, bv)| u[*d] * bv).sum()).collect() };
-    // x = (w, p) with u = lifted + w: K w − Bᵀp = −K lifted and −B w = B lifted; rows and columns of held
-    // DOFs are left out, so the operator stays symmetric.
+    // The Schur complement B K⁻¹ Bᵀ of a cell scales like h² / μ in open fluid and like h² / (α h²) where the
+    // Brinkman term dominates: r / h² below is the inverse, the pressure block's preconditioner.
+    let resistance: Vec<f64> = p.alpha.iter().map(|a| if a.is_finite() { mu + a * h * h / 4.0 } else { mu }).collect();
+    // Macro-elements: 2 x 2 cells, 3 wide in the last column or row of an odd grid. Jumps couple the fluid cells
+    // of one macro-element, scaled like the Schur complement (the weaker of the two cells).
+    let group = |i: usize, n: usize| (i / 2).min(n / 2 - 1);
+    let mut jumps: Vec<(usize, usize, f64)> = Vec::new();
+    for e in (0..ncell).filter(|e| !solid[*e]) {
+        let (ex, ey) = (e / ny, e % ny);
+        for (next, same) in [(e + ny, ex + 1 < nx && group(ex, nx) == group(ex + 1, nx)), (e + 1, ey + 1 < ny && group(ey, ny) == group(ey + 1, ny))]
+        {
+            if same && !solid[next] {
+                jumps.push((e, next, STABILISATION * h * h / resistance[e].max(resistance[next])));
+            }
+        }
+    }
+    // x = (w, p) with u = lifted + w: K w − Bᵀp = −K lifted and −B w − C p = B lifted; rows and columns of held
+    // DOFs are left out, so the operator stays symmetric. A solid cell's pressure row is −(h² / μ) p = 0.
     let apply = |x: &[f64], y: &mut [f64]| {
         let (xu, xp) = x.split_at(ndof);
         let (yu, yp) = y.split_at_mut(ndof);
@@ -308,11 +355,16 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
                 }
             }
             yp[e] = -out;
+            if solid[e] {
+                yp[e] -= xp[e] * h * h / mu;
+            }
+        }
+        for &(a, b, c) in &jumps {
+            let j = c * (xp[a] - xp[b]);
+            yp[a] -= j;
+            yp[b] += j;
         }
     };
-    // The Schur complement B K⁻¹ Bᵀ of a cell scales like h² / μ in open fluid and like h² / (α h²) where the
-    // Brinkman term dominates, so the pressure block is preconditioned by the inverse of that.
-    let resistance: Vec<f64> = p.alpha.iter().map(|a| mu + a * h * h / 4.0).collect();
     let pressure_scale: Vec<f64> = resistance.iter().map(|r| r / (h * h)).collect();
     let precondition = |r: &[f64], z: &mut [f64]| {
         let (ru, rp) = r.split_at(ndof);
@@ -328,25 +380,29 @@ pub fn solve(p: &Problem) -> Result<Flow, String> {
     let (fu, fp) = f.split_at_mut(ndof);
     k.apply(&lifted, fu);
     fu.iter_mut().for_each(|v| *v = -*v);
-    for (fi, d) in fp.iter_mut().zip(net_outflow(&lifted)) {
-        *fi = d;
+    for ((fi, d), s) in fp.iter_mut().zip(net_outflow(&lifted)).zip(&solid) {
+        *fi = if *s { 0.0 } else { d };
     }
     let mut x = vec![0.0; ndof + ncell];
-    // shortcut: steps double each time the grid halves h (Q1–P0's weak pressure modes; 4,096 cells ~1,000 steps,
-    // 65,536 ~3,900 steps / 56 s); the plugin entry (flowcheck) caps its grid at 16,384 cells; past that, stabilise
-    // (2x2 macro-elements) or change the element pair (Q2–Q1)
     let report = minres(apply, precondition, &f, &mut x, p.settings.tol, p.settings.max_iterations);
     let (w, pressure) = x.split_at(ndof);
     let u: Vec<f64> = lifted.iter().zip(w).map(|(a, b)| a + b).collect();
     let inflow = flux(&p.inlet_speed, h);
     let face_flux = inflow / p.inlet.cells as f64; // flux through one face at the mean inlet speed
-    let divergence = net_outflow(&u).iter().fold(0.0f64, |a, d| a.max(d.abs())) / face_flux;
+    let mut groups = vec![0.0; (nx / 2) * (ny / 2)];
+    for (e, out) in net_outflow(&u).iter().enumerate() {
+        groups[group(e / ny, nx) * (ny / 2) + group(e % ny, ny)] += out;
+    }
+    let divergence = groups.iter().fold(0.0f64, |a, d| a.max(d.abs())) / face_flux;
     let stop = if divergence.is_finite() { report.stop } else { Stop::Breakdown };
 
     let mut dissipation = 0.0;
     for ex in 0..nx {
         for ey in 0..ny {
             let e = ex * ny + ey;
+            if solid[e] {
+                continue;
+            }
             let ue = dofs_of(e).map(|d| u[d]);
             for r in 0..8 {
                 for c in 0..8 {
@@ -419,25 +475,32 @@ mod tests {
     }
 
     #[test]
-    fn poiseuille_flow_is_exact_on_the_grid() {
-        // Q1 reproduces the parabola at the nodes and P0 the linear pressure, so the only error is the solver's.
-        for ny in [8, 9, 16] {
+    fn poiseuille_flow_converges_at_second_order() {
+        // Plain Q1–P0 is exact here; the jump term moves a little mass between the columns of each macro-element
+        // (a linear pressure jumps across them), an O(h²) error: Δp 1.6 % low at 8 cells high, 0.1 % at 32.
+        let exact = 12.0 * 4.0; // 12 μ U L / H²
+        let mut errors = Vec::new();
+        for ny in [8, 9, 16, 32] {
             let mut p = channel(ny, 4, |_, _| 0.0, parabolic(ny, 1.0));
             p.settings.tol = 1e-12;
             let f = solve(&p).unwrap();
             assert_eq!(f.stop, Stop::Converged, "ny {ny}: {f:?}");
-            let exact = 12.0 * 4.0; // 12 μ U L / H²
-            assert!((f.pressure_drop - exact).abs() < 1e-6 * exact, "ny {ny}: Δp {} vs {exact}", f.pressure_drop);
+            assert!(f.divergence < 1e-9 && (f.inflow - f.outflow).abs() < 1e-9 * f.inflow, "ny {ny}: mass {f:?}");
             let i = 2 * ny; // mid-length
-            for j in 0..=ny {
-                let s = j as f64 / ny as f64;
-                assert!((ux(&f, ny, i, j) - 6.0 * s * (1.0 - s)).abs() < 1e-6, "ny {ny} node {j}");
-            }
+            let speed = (0..=ny).map(|j| (ux(&f, ny, i, j) - 6.0 * (j as f64 / ny as f64) * (1.0 - j as f64 / ny as f64)).abs()).fold(0.0, f64::max);
             // the cells along the inlet sit half a cell in: p = Δp (1 − h / 2L)
-            let expected = exact * (1.0 - 0.5 / (4.0 * ny as f64));
-            assert!((f.inlet_pressure - expected).abs() < 1e-3 * exact, "ny {ny}: inlet p {} vs {expected}", f.inlet_pressure);
-            assert!((f.inflow - f.outflow).abs() < 1e-6 * f.inflow);
-            println!("Poiseuille ny {ny}: Δp {:.9}, {} steps", f.pressure_drop, f.iterations);
+            let inlet = exact * (1.0 - 0.5 / (4.0 * ny as f64));
+            assert!((f.inlet_pressure / inlet - 1.0).abs() < 0.02, "ny {ny}: inlet p {} vs {inlet}", f.inlet_pressure);
+            let drop = f.pressure_drop / exact - 1.0;
+            assert!(drop.abs() < 0.02 && speed < 0.01, "ny {ny}: Δp off {drop:.2e}, speed off {speed:.2e}");
+            println!("Poiseuille ny {ny}: Δp off {drop:.3e}, speed off {speed:.3e}, {} steps", f.iterations);
+            if ny != 9 {
+                errors.push((drop.abs(), speed));
+            }
+        }
+        for pair in errors.windows(2) {
+            let (drop, speed) = ((pair[0].0 / pair[1].0).log2(), (pair[0].1 / pair[1].1).log2());
+            assert!(drop > 1.9 && speed > 1.5, "observed orders: Δp {drop}, speed {speed}");
         }
     }
 
@@ -450,15 +513,15 @@ mod tests {
         let c = 1.0 / (1.0 - 2.0 * delta * (0.5 / delta).tanh()); // G/α for mean speed 1
         let exact_drop = alpha * c * 4.0; // G L
         let mut errors = Vec::new();
-        for ny in [8, 16, 32] {
+        for ny in [16, 32, 64] {
             let speeds = (0..=ny).map(|j| c * shape(j as f64 / ny as f64)).collect();
             let f = solve(&channel(ny, 4, |_, _| alpha, speeds)).unwrap();
             assert_eq!(f.stop, Stop::Converged, "ny {ny}");
             let i = 2 * ny;
             let err = (0..=ny).map(|j| (ux(&f, ny, i, j) - c * shape(j as f64 / ny as f64)).abs()).fold(0.0, f64::max);
             println!("Brinkman ny {ny}: max error {err:.3e}, Δp {:.6} vs {exact_drop:.6}, {} steps", f.pressure_drop, f.iterations);
-            if ny == 16 {
-                assert!((f.pressure_drop - exact_drop).abs() < 0.01 * exact_drop);
+            if ny == 32 {
+                assert!((f.pressure_drop - exact_drop).abs() < 0.005 * exact_drop);
             }
             errors.push(err);
         }
@@ -486,6 +549,43 @@ mod tests {
         assert!(f.pressure_drop > 1.5 * open.pressure_drop, "the block raises the loss: {} vs {}", f.pressure_drop, open.pressure_drop);
         assert!((f.inlet_pressure - f.pressure_drop).abs() < 0.05 * f.pressure_drop, "inlet p {} vs Δp {}", f.inlet_pressure, f.pressure_drop);
         println!("block: Δp {:.4} (open {:.4}), {} steps", f.pressure_drop, open.pressure_drop, f.iterations);
+    }
+
+    #[test]
+    fn solid_cells_keep_the_steps_flat_as_the_grid_refines() {
+        // A plate across most of the channel as solid cells. Plain Q1–P0 doubled the steps per halving and
+        // Brinkman walls still grow them; here they stay flat.
+        let mut steps = Vec::new();
+        let mut drops = Vec::new();
+        for ny in [16, 32, 64] {
+            let k = ny / 16;
+            let plate = |ex: usize, ey: usize| (31 * k..33 * k).contains(&ex) && ey < 14 * k;
+            let mut p = channel(ny, 4, |ex, ey| if plate(ex, ey) { f64::INFINITY } else { 0.0 }, parabolic(ny, 1.0));
+            p.settings.tol = 1e-6;
+            let f = solve(&p).unwrap();
+            assert_eq!(f.stop, Stop::Converged, "ny {ny}");
+            assert!(
+                f.divergence < 1e-4 && (f.inflow - f.outflow).abs() < 1e-4 * f.inflow,
+                "ny {ny}: mass {} {} {}",
+                f.divergence,
+                f.inflow,
+                f.outflow
+            );
+            for i in 31 * k..=33 * k {
+                for j in 0..=14 * k {
+                    let n = 2 * (i * (ny + 1) + j);
+                    assert_eq!((f.velocity[n], f.velocity[n + 1]), (0.0, 0.0), "ny {ny}: flow at plate node ({i}, {j})");
+                }
+            }
+            assert!(f.pressure.iter().zip(&p.alpha).all(|(pr, a)| a.is_finite() || *pr == 0.0), "ny {ny}");
+            println!("plate ny {ny}: Δp {:.3}, {} steps", f.pressure_drop, f.iterations);
+            steps.push(f.iterations);
+            drops.push(f.pressure_drop);
+        }
+        assert!(steps[2] <= steps[0] + 10, "steps {steps:?}");
+        // the converged loss is about 1776 (estimated from plain Q1–P0 at 64, 128 and 256 cells high): 1.4 % low
+        // at 16 cells high, 0.8 % high at 32, 0.2 % at 64 (plain Q1–P0 at 64: 2.9 % high)
+        assert!((drops[1] / 1776.0 - 1.0).abs() < 0.015 && (drops[2] / 1776.0 - 1.0).abs() < 0.005, "Δp {drops:?}");
     }
 
     #[test]
@@ -535,10 +635,16 @@ mod tests {
         for (index, p) in cases.iter().enumerate() {
             assert!(solve(p).is_err(), "case {index} was accepted");
         }
-        // a huge but finite α is allowed: it must solve or stop, never panic
+        // a huge but finite α is allowed: it must solve or stop, never panic; an infinite one is a solid cell
         let mut extreme = good.clone();
         extreme.alpha[3] = 1e308;
         assert!(solve(&extreme).is_ok());
+        extreme.alpha[3] = f64::INFINITY;
+        assert!(solve(&extreme).is_ok_and(|f| f.velocity.iter().all(|v| v.is_finite()) && f.pressure[3] == 0.0));
+        // fluid shut in by solid cells (no path to the outlet) cannot take the inflow: a stop, not a panic
+        let mut shut = good.clone();
+        shut.alpha.iter_mut().skip(2 * 4).take(4).for_each(|a| *a = f64::INFINITY);
+        assert!(solve(&shut).is_ok_and(|f| f.stop != Stop::Converged));
         // out of steps is a result, not an error
         let mut short = good.clone();
         short.settings.max_iterations = 1;
