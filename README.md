@@ -823,3 +823,5 @@ The software is provided "as is", without warranty of any kind; see both licence
 The third-party crates compiled into the plugin, with their copyright lines and the MIT notice, are in
 [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt).
 See [SECURITY.md](SECURITY.md) to report a vulnerability and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
+
+Contact: hello@ludalunizz.com.
