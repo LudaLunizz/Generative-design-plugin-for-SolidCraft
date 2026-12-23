@@ -43,6 +43,12 @@ impl engine::Host for WitHost {
     fn cancelled(&mut self) -> bool {
         control::cancelled()
     }
+
+    // SolidCraft 0.66.0 and newer (plugin.json's min_host_version)
+    fn usage(&mut self) -> Option<engine::Usage> {
+        let u = control::usage();
+        Some(engine::Usage { fuel_used: u.fuel_used, fuel_limit: u.fuel_limit, elapsed_ms: u.elapsed_ms, deadline_ms: u.deadline_ms })
+    }
 }
 
 impl exports::craft::plugin::entry::Guest for Component {
