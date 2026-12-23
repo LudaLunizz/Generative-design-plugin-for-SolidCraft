@@ -165,6 +165,13 @@ impl Filter {
 
 /// Runs SIMP. `step` gets each iteration and returns false to stop (cancel).
 pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) -> Result<Outcome, String> {
+    optimise_within(p, |it, row| step(it, row).then_some(p.max_iterations))
+}
+
+/// [`optimise`] where `step` also says how many iterations the run may take in all (`None` stops it: cancel).
+/// A plan cut under `p.max_iterations` squeezes the sharpening steps into it in the same proportion, so the run
+/// ends as sharp as one asked for that many iterations.
+pub fn optimise_within(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> Option<usize>) -> Result<Outcome, String> {
     p.check()?;
     let grid = &p.grid;
     let cells = grid.cells();
@@ -207,9 +214,13 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
     let mut history = Vec::new();
     let (mut settled, mut cancelled) = (false, false);
     let mut warnings = Vec::new();
-    for it in 0..p.max_iterations {
-        if p.beta_every > 0 && it > 0 && it % p.beta_every == 0 && beta < p.beta_final {
+    let (mut plan, mut sharpened, mut it) = (p.max_iterations, 0, 0);
+    while it < plan {
+        // one doubling every `beta_every` iterations, squeezed by as much as the plan was cut
+        let due = if p.beta_every > 0 { it * p.max_iterations / (p.beta_every * plan) } else { 0 };
+        while sharpened < due && beta < p.beta_final {
             beta = (2.0 * beta).min(p.beta_final);
+            sharpened += 1;
         }
         let (proj, slope) = projected(&x, beta);
         let phys = printed(&proj);
@@ -272,16 +283,18 @@ pub fn optimise(p: &Problem, mut step: impl FnMut(usize, &Iteration) -> bool) ->
         x = next;
         let volume = free_volume(&physical(&x, beta)) / free_count;
         let row = Iteration { compliance, volume, change, cg_iterations, converged };
-        let go_on = step(it, &row);
+        let next = step(it, &row);
         history.push(row);
-        if !go_on {
+        let Some(n) = next else {
             cancelled = true;
             break;
-        }
+        };
+        plan = plan.min(n);
         if beta >= p.beta_final && it >= 10 && change < p.change_tol {
             settled = true;
             break;
         }
+        it += 1;
     }
     let unconverged = history.iter().filter(|r| !r.converged).count();
     if unconverged > 0 {
@@ -548,6 +561,22 @@ mod tests {
             beta_every: 10,
             build: None,
         }
+    }
+
+    #[test]
+    fn a_plan_cut_at_the_first_step_runs_as_one_asked_for_that_many() {
+        // 30 iterations sharpening every 5, cut to 12 after the first: the same run as 12 sharpening every 2
+        let mut p = cantilever([12, 4, 6]);
+        (p.max_iterations, p.beta_every) = (30, 5);
+        let cut = optimise_within(&p, |_, _| Some(12)).unwrap_or_else(|e| unreachable!("{e}"));
+        (p.max_iterations, p.beta_every) = (12, 2);
+        let asked = optimise(&p, |_, _| true).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(cut.history.len() <= 12 && !cut.cancelled);
+        assert_eq!(cut.history.len(), asked.history.len());
+        assert_eq!(cut.density, asked.density);
+        // None cancels after the iteration it was given
+        let stopped = optimise_within(&p, |it, _| (it < 2).then_some(12)).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(stopped.cancelled && stopped.history.len() == 3);
     }
 
     #[test]

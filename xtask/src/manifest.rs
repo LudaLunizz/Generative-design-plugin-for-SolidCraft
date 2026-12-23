@@ -302,8 +302,9 @@ fn manifest(version: &str, one_of: &[Value]) -> Value {
             "volume_share": heading("Design", json!({"type": "number", "title": "Material share", "default": 0.3, "minimum": 0.05, "maximum": 0.9,
                 "description": "Share of the box to keep"})),
             "cells": {"type": "integer", "title": "Cells along the longest side", "default": 24, "minimum": 6, "maximum": 80,
-                      "description": "Cube cells; a thin side gets smaller cells (at least 4 from the held face across, 2 the other ways). More cells give finer shapes and take much longer"},
-            "iterations": {"type": "integer", "title": "Design iterations", "default": 60, "minimum": 10, "maximum": 300},
+                      "description": "Cube cells; a thin side gets smaller cells (at least 4 from the held face across, 2 the other ways). More cells give finer shapes and take much longer. Inside SolidCraft at most 2,400 cells in all (24 along the default box)"},
+            "iterations": {"type": "integer", "title": "Design iterations", "default": 60, "minimum": 10, "maximum": 300,
+                           "description": "The most it runs. Inside SolidCraft it plans for fewer when the plugin's fuel pays for fewer (at least 12): about 12 at 24 cells along the default box, 29 at 20"},
             "outside": {"type": "boolean", "title": "Calculate outside SolidCraft", "default": false,
                         "description": "Calculates nothing here: shows the topo3d command for these settings instead. A run too big for one plugin call does the same by itself"},
             "build_plate": {"type": "string", "title": "Printed on", "default": "none", "oneOf": [
@@ -338,8 +339,9 @@ fn manifest(version: &str, one_of: &[Value]) -> Value {
         "version": version,
         "description": "Quick bracket from weight + material, material library (sourced cards), material report, 2D stress check \
     with safety factor, plate and 3D block optimisers, round-bar bracket designer. Third-party plugin, not affiliated with SolidCraft.",
-        // icons, ribbon groups, long jobs, dialog headings and conditions all need SolidCraft 0.51.0 or newer
-        "min_host_version": "0.51.0",
+        // icons, ribbon groups, long jobs, dialog headings and conditions need SolidCraft 0.51.0 or newer, and
+        // control.usage() (Optimise block reads its fuel) 0.66.0: a host without it cannot load the plugin
+        "min_host_version": "0.66.0",
         "capabilities": ["commands@0.2"],
         "runtime": {
             "module": "plugin.wasm",

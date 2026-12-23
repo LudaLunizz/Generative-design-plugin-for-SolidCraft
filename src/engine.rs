@@ -98,6 +98,15 @@ pub fn refusal_text(code: Code, reason: &str, repair: &str) -> String {
     format!("{reason}. Fix: {repair}. [{}]", code.as_str())
 }
 
+/// What a plugin call has used of its budgets so far (SolidCraft's `control.usage()`, 0.66.0 and newer).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Usage {
+    pub fuel_used: u64,
+    pub fuel_limit: u64,
+    pub elapsed_ms: u64,
+    pub deadline_ms: u64,
+}
+
 pub trait Host {
     type Error;
     /// Runs one app command. The result is the command's JSON reply.
@@ -105,6 +114,34 @@ pub trait Host {
     fn log(&mut self, level: Level, message: &str);
     fn progress(&mut self, fraction: f32, message: &str);
     fn cancelled(&mut self) -> bool;
+    /// The call's budgets so far; `None` where nothing counts them (the command-line tools, tests).
+    fn usage(&mut self) -> Option<Usage> {
+        None
+    }
+}
+
+/// A long run's budgets, read from SolidCraft's own counters ([`Host::usage`]) after each of its steps.
+struct Watch {
+    last: Option<Usage>,
+    /// The dearest step so far: fuel, ms.
+    dearest: [f64; 2],
+}
+
+impl Watch {
+    fn start<H: Host>(host: &mut H) -> Self {
+        Self { last: host.usage(), dearest: [0.0; 2] }
+    }
+
+    /// After a step: how many of the dearest step so far what is left still pays for, on the scarcer budget (a
+    /// step too quick to time counts as 1 ms); `None` where nothing is counted.
+    fn steps_left<H: Host>(&mut self, host: &mut H) -> Option<f64> {
+        let (before, now) = (self.last?, host.usage()?);
+        self.last = Some(now);
+        let cost = [now.fuel_used.saturating_sub(before.fuel_used), now.elapsed_ms.saturating_sub(before.elapsed_ms)];
+        self.dearest = [self.dearest[0].max(cost[0] as f64), self.dearest[1].max(cost[1] as f64)];
+        let left = [now.fuel_limit.saturating_sub(now.fuel_used), now.deadline_ms.saturating_sub(now.elapsed_ms)];
+        Some(left.iter().zip(self.dearest).map(|(l, c)| *l as f64 / c.max(1.0)).fold(f64::INFINITY, f64::min))
+    }
 }
 
 /// Runs entry `entry` with JSON `params`, returning the JSON result.
@@ -2965,16 +3002,17 @@ impl Default for BlockParams {
     }
 }
 
-/// Fuel one optimise-block call may use: the manifest's 1e11 less a tenth for the build.
-const MAX_BLOCK_FUEL: f64 = 0.9e11;
-
-/// Estimated fuel of an optimise-block run in SolidCraft. Measured 13 Dec on SolidCraft 0.62 (plugin.run's
-/// usage.fuel_consumed, per design iteration and load case): 288 cells 0.16e9, 640 cells 0.77e9, 972 cells
-/// 1.39e9, so 85 000 x cells^1.41 (fits 640 and 972, over at 288); a second load case 2.1 times one; the check
-/// and the build about 4 iterations' worth; the printing filter adds about 1 %, inside the tenth on each case.
-pub fn block_fuel(cells: usize, iterations: usize, cases: usize) -> f64 {
-    85_000.0 * (cells as f64).powf(1.41) * (iterations + 4) as f64 * 1.1 * cases as f64
-}
+/// Inside SolidCraft: grids up to 2,400 cells. Measured on SolidCraft 0.69.1 (the default box, one load): an
+/// iteration costs 0.76e9 fuel at 640 cells, 2.9e9 at 1,400 and 7.3e9 at 2,304, the same from the first to the
+/// last, so the 1e11 a call gets pays for 12 iterations at 2,304 cells and fewer than 12 past about 2,400; the
+/// first iteration with four loads stays far inside it.
+const BLOCK_MAX_CELLS: usize = 2_400;
+/// Fewest design iterations worth building when the fuel cuts the plan. Runs of the default box asked for 12 to
+/// 15 iterations end nearly as stiff as one asked for 60 (0.018 against 0.017 mm under the load); one asked for
+/// 11 lost its load point, one asked for 10 bent 0.12 mm.
+const BLOCK_MIN_ITERATIONS: usize = 12;
+/// The plan keeps this many of its dearest iteration for the check (a quarter of one), the build and a margin.
+const BLOCK_SPARE: f64 = 1.5;
 
 /// One shell word: as it is when safe, else in single quotes.
 fn shell_word(s: &str) -> String {
@@ -3013,11 +3051,18 @@ fn topo3d_command(spec: &crate::block::Spec, more: &str, material: &str, name: &
 }
 
 /// Optimises a box with [`gde_core::topo3d`] and builds the cells it keeps: one sketch and extrude per run of
-/// equal layers, the library material, a stress check of the cells as built. One undo step.
+/// equal layers, the library material, a stress check of the cells as built. One undo step. Inside SolidCraft
+/// it reads its fuel after every iteration and cuts its plan to what is left, keeping enough for the check and
+/// the build; where nothing is counted it runs the iterations asked.
 pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) -> Result<Value, Failure<H::Error>> {
     use crate::block::{SIDES, Spec, build_commands, more_loads};
-    use gde_core::topo3d::{check_solid, optimise, solid_cells, unsupported};
+    use gde_core::topo3d::{check_solid, optimise_within, solid_cells, unsupported};
     const E: &str = "optimise-block";
+    /// Why a run ended before its plan did.
+    enum End {
+        Cancelled,
+        TooBig,
+    }
     let name = p.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(Failure::refuse(
@@ -3103,30 +3148,23 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     };
     let problem =
         spec.problem().map_err(|reason| Failure::refuse("params", Code::Conflict, reason, "change the box, the held face or the load point"))?;
-    // shortcut: an estimate, not SolidCraft's own count; read craft:host/limits fuel-left once the plugin needs SolidCraft 0.63+
-    let fuel = block_fuel(problem.grid.cells(), iterations, loads.len());
-    if p.outside || fuel > MAX_BLOCK_FUEL {
-        let command = topo3d_command(&spec, &p.more_loads, &p.material, &name);
-        return Err(if p.outside {
-            Failure::refuse(
-                "outside",
-                Code::NoResult,
-                "Calculate outside SolidCraft is ticked, so nothing was calculated here",
-                format!("run {command}"),
-            )
-        } else {
-            Failure::refuse(
-                "cells",
-                Code::TooMuch,
-                format!(
-                    "{} cells x {iterations} iterations x {} load case(s) needs about {:.0} billion fuel, more than the 100 billion one plugin call gets",
-                    problem.grid.cells(),
-                    loads.len(),
-                    fuel / 1e9
-                ),
-                format!("lower Cells or Design iterations, or calculate it outside SolidCraft: {command}"),
-            )
-        });
+    let command = topo3d_command(&spec, &p.more_loads, &p.material, &name);
+    let cells = problem.grid.cells();
+    if p.outside {
+        return Err(Failure::refuse(
+            "outside",
+            Code::NoResult,
+            "Calculate outside SolidCraft is ticked, so nothing was calculated here",
+            format!("run {command}"),
+        ));
+    }
+    if cells > BLOCK_MAX_CELLS {
+        return Err(Failure::refuse(
+            "cells",
+            Code::TooMuch,
+            format!("{cells} cells, more than the {BLOCK_MAX_CELLS} one plugin call can optimise"),
+            format!("lower Cells, or calculate it outside SolidCraft: {command}"),
+        ));
     }
     let before = body_names(host)?;
     if before.iter().any(|b| b == &name) {
@@ -3142,19 +3180,45 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     }
     let [nx, ny, nz] = problem.grid.n;
     host.progress(0.02, &format!("Optimising {nx} x {ny} x {nz} cells"));
-    let mut stopped = false;
-    let outcome = optimise(&problem, |i, row| {
+    // the plan shrinks to what the fuel left pays for, at the dearest iteration so far (SolidCraft's own count)
+    let least = iterations.min(BLOCK_MIN_ITERATIONS);
+    let mut watch = Watch::start(host);
+    let (mut planned, mut end) = (iterations, None);
+    let outcome = optimise_within(&problem, |i, row| {
         host.progress(
-            0.02 + 0.8 * (i + 1) as f32 / iterations.max(1) as f32,
-            &format!("Iteration {} of {iterations}, material share {:.2}", i + 1, row.volume),
+            0.02 + 0.8 * (i + 1) as f32 / planned.max(1) as f32,
+            &format!("Iteration {} of {planned}, material share {:.2}", i + 1, row.volume),
         );
-        stopped = host.cancelled();
-        !stopped
+        if host.cancelled() {
+            end = Some(End::Cancelled);
+            return None;
+        }
+        if let Some(left) = watch.steps_left(host) {
+            planned = planned.min(i + 1 + (left - BLOCK_SPARE).clamp(0.0, iterations as f64) as usize);
+            if i == 0 && planned < least {
+                end = Some(End::TooBig);
+                return None;
+            }
+        }
+        Some(planned)
     })
     .map_err(|reason| Failure::refuse("params", Code::NoResult, reason, "change the box, the held face or the load point"))?;
-    if stopped || outcome.cancelled {
-        return Err(Failure::Cancelled);
+    match end {
+        Some(End::Cancelled) => return Err(Failure::Cancelled),
+        Some(End::TooBig) => {
+            return Err(Failure::refuse(
+                "cells",
+                Code::TooMuch,
+                format!(
+                    "{cells} cells x {} load case(s): the plugin's fuel pays for about {planned} design iterations, fewer than the {least} a usable shape needs",
+                    loads.len()
+                ),
+                format!("lower Cells or the number of loads, or calculate it outside SolidCraft: {command}"),
+            ));
+        }
+        None => {}
     }
+    let shortened = planned < iterations && !outcome.settled;
     let (solid, added) = solid_cells(&problem, &outcome);
     let loose = unsupported(&problem, &solid);
     host.progress(0.84, "Checking the design as built");
@@ -3201,7 +3265,11 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
     let found_sf = strength / case.max_vm_away.max(1e-12);
     let mut warnings: Vec<String> = outcome.warnings.clone();
     warnings.extend(checks.iter().flat_map(|c| c.warnings.iter().cloned()));
-    if !outcome.settled {
+    if shortened {
+        warnings.push(format!(
+            "The plugin's fuel paid for {planned} of the {iterations} design iterations asked, so the run was planned for {planned}: a usable shape, though more iterations may give a cleaner one. For all {iterations} see outside."
+        ));
+    } else if !outcome.settled {
         warnings.push(format!("The design was still changing after {} iterations; more iterations may give a cleaner shape.", outcome.history.len()));
     }
     let grid_size = problem.grid.n.map(|n| n as f64 * problem.grid.h);
@@ -3234,7 +3302,7 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
         "summary": {
             "grid": [nx, ny, nz], "cell_mm": round(problem.grid.h, 3),
             "cells_built": built, "cells_added_for_edges": added,
-            "iterations": outcome.history.len(), "settled": outcome.settled,
+            "iterations": outcome.history.len(), "iterations_asked": iterations, "shortened_by_fuel": shortened, "settled": outcome.settled,
             "stiffness_gain": outcome.history.first().zip(outcome.history.last()).map(|(a, b)| round(a.compliance / b.compliance.max(1e-30), 2)),
             "cells_volume_mm3": round(built as f64 * cell_volume, 0),
             "body_volume_mm3": volume.map(|v| round(v, 0)),
@@ -3247,6 +3315,7 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
             "load_cases": loads.iter().zip(&cases).map(|((at, f), c)| json!({"point_mm": at.map(|v| round(v, 3)), "force_n": f, "peak_mpa_away": round(c.max_vm_away, 3), "max_move_mm": round(c.max_disp, 5)})).collect::<Vec<_>>(),
         },
         "overhang": loose.map(|u| json!({"build_plate": plate, "limit_deg": 45, "unsupported_cells": u})),
+        "outside": if shortened { json!(command) } else { Value::Null },
         "next": "A coarse first shape: smooth around each layer, stepped one cell at a time in height. Use it as a guide to model over, or run again with more cells. The check is a voxel solve of the cells before smoothing; peaks right at the load and the support depend on the grid and are left out of the safety factor. For finer grids than the plugin can run, the topo3d command-line tool writes the same build as a script.",
         "method": "3D SIMP topology optimisation (cube cells, density filter, optimality criteria, a smoothed Heaviside step that sharpens during the run, multigrid solver); several loads are separate load cases (the sum of their compliances is minimised, the check reports the worst); cells touching a load are kept solid; with a build plate set, a layer filter limits overhangs to 45 degrees from the print direction (a cell can only be as dense as the densest of the five cells under it: straight below and its four side neighbours); cells above 0.5 are material, only what joins the held face through shared faces is kept, and cells are added where pieces would meet only at an edge or a corner; each run of equal layers is drawn as a sketch, its outline smoothed where the density crosses 0.5 (straight only along the box sides), and extruded. A design aid, not a certified analysis.",
     }))
@@ -3409,6 +3478,9 @@ mod tests {
         extrudes: Vec<Value>,
         features: Vec<Value>,
         feature_ms: Option<f64>,
+        /// What usage() reports; each read adds the next of fuel_steps (the last one repeats).
+        budget: Option<Usage>,
+        fuel_steps: Vec<u64>,
     }
 
     impl Fake {
@@ -3527,6 +3599,12 @@ mod tests {
         fn cancelled(&mut self) -> bool {
             self.cancel
         }
+        fn usage(&mut self) -> Option<Usage> {
+            let step = if self.fuel_steps.len() > 1 { self.fuel_steps.remove(0) } else { self.fuel_steps.first().copied().unwrap_or(0) };
+            let u = self.budget.as_mut()?;
+            u.fuel_used += step;
+            Some(*u)
+        }
     }
 
     fn run(host: &mut Fake, entry: &str, params: Value) -> Result<Value, Failure<String>> {
@@ -3534,26 +3612,13 @@ mod tests {
     }
 
     #[test]
-    fn optimise_block_fuel_estimate_matches_what_solidcraft_ran() {
-        // (cells, iterations, load cases, ran in SolidCraft 0.62 on 13 Dec)
-        for (cells, its, cases, ran) in [
-            (640, 60, 1, true),
-            (640, 40, 1, true),
-            (640, 30, 2, true),
-            (288, 300, 1, true),
-            (2304, 60, 1, false),
-            (2304, 30, 1, false),
-            (1400, 40, 1, false),
-            (490, 60, 3, false),
-        ] {
-            assert_eq!(block_fuel(cells, its, cases) <= MAX_BLOCK_FUEL, ran, "{cells} cells x {its} x {cases}");
-        }
-        // too much, or ticked: refused before any work, with the topo3d command for the same settings
-        let Err(Failure::Input { code, repair, .. }) = run(&mut Fake::default(), "optimise-block", json!({})) else {
-            panic!("the defaults should be over the fuel")
+    fn optimise_block_refuses_past_its_cap_and_when_ticked() {
+        // past the cap, or ticked: refused before any work, with the topo3d command for the same settings
+        let Err(Failure::Input { code, repair, .. }) = run(&mut Fake::default(), "optimise-block", json!({"cells": 80})) else {
+            panic!("80 cells along the box should be past the cap")
         };
         assert_eq!(code, Code::TooMuch);
-        assert!(repair.contains("topo3d size=120:40:60 cells=24 iterations=60 fixed=left load=120:20:30 force=0:0:-500 share=0.3 material=aluminium-6061-t6 plate=none 'name=Block design' out=block"), "{repair}");
+        assert!(repair.contains("topo3d size=120:40:60 cells=80 iterations=60 fixed=left load=120:20:30 force=0:0:-500 share=0.3 material=aluminium-6061-t6 plate=none 'name=Block design' out=block"), "{repair}");
         let Err(Failure::Input { code, repair, .. }) =
             run(&mut Fake::default(), "optimise-block", json!({"cells": 12, "outside": true, "more_loads": "60:0:60:0:200:0", "name": "it's"}))
         else {
@@ -3561,6 +3626,32 @@ mod tests {
         };
         assert_eq!(code, Code::NoResult);
         assert!(repair.contains("cells=12") && repair.contains("more=60:0:60:0:200:0") && repair.contains("'name=it'\\''s'"), "{repair}");
+    }
+
+    /// In SolidCraft the run reads its fuel after each iteration and plans for what is left.
+    #[test]
+    fn optimise_block_plans_for_the_fuel_it_has() {
+        let budget = Usage { fuel_used: 0, fuel_limit: 100_000_000_000, elapsed_ms: 0, deadline_ms: 600_000 };
+        // 4e9 an iteration: after the first, the 92e9 left pays for 23, less the spare
+        let mut host = Fake { budget: Some(budget), fuel_steps: vec![4_000_000_000], ..Fake::default() };
+        let out = run(&mut host, "optimise-block", json!({"cells": 12, "iterations": 60})).unwrap();
+        let fit = 1 + (92.0 / 4.0 - BLOCK_SPARE) as u64;
+        let s = &out["summary"];
+        assert_eq!(
+            (s["iterations"].as_u64(), s["iterations_asked"].as_u64(), s["shortened_by_fuel"].as_bool()),
+            (Some(fit), Some(60), Some(true)),
+            "{out}"
+        );
+        assert!(out["outside"].as_str().unwrap_or_default().contains("topo3d size="), "{out}");
+        assert!(out["warnings"].to_string().contains(&format!("paid for {fit} of the 60")), "{out}");
+        // the first iteration shows that too few fit: refused, nothing built
+        let mut big = Fake { budget: Some(budget), fuel_steps: vec![20_000_000_000], ..Fake::default() };
+        let Err(Failure::Input { code, reason, repair, .. }) = run(&mut big, "optimise-block", json!({"cells": 12})) else {
+            panic!("too few iterations fit")
+        };
+        assert_eq!(code, Code::TooMuch);
+        assert!(reason.contains(&format!("fewer than the {BLOCK_MIN_ITERATIONS}")) && repair.contains("topo3d size="), "{reason} {repair}");
+        assert!(big.extrudes.is_empty());
     }
 
     #[test]
@@ -3989,6 +4080,23 @@ mod tests {
                 other => panic!("{bad}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn the_watch_counts_the_dearest_step_on_the_scarcer_budget() {
+        let start = Usage { fuel_used: 30, fuel_limit: 100, elapsed_ms: 1_000, deadline_ms: 3_000 };
+        // each read adds the next step: 0 at the start, then steps of 10 and 5 fuel; the fake's clock stands still
+        let mut host = Fake { budget: Some(start), fuel_steps: vec![0, 10, 5], ..Fake::default() };
+        let mut watch = Watch::start(&mut host);
+        // fuel: 60 left / 10; time: 2000 ms left / 1 ms (a step too quick to time)
+        assert_eq!(watch.steps_left(&mut host), Some(6.0));
+        // the cheaper step still counts at the dearest: 55 / 10
+        assert_eq!(watch.steps_left(&mut host), Some(5.5));
+        // time can be the scarcer budget: 2000 ms left / a 1000 ms step
+        let mut slow = Watch { last: Some(Usage { elapsed_ms: 0, ..start }), dearest: [1.0, 0.0] };
+        assert_eq!(slow.steps_left(&mut Fake { budget: Some(start), ..Fake::default() }), Some(2.0));
+        // nothing counted, nothing to say
+        assert_eq!(Watch::start(&mut Fake::default()).steps_left(&mut Fake::default()), None);
     }
 
     /// Past the plugin's grid cap or fuel the reply gives the flowcheck command; its native limits take both.
