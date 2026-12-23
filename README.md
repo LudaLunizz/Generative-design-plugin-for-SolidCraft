@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.2.0`,
-capability `commands@0.2`). Version 0.25.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.2`). Version 0.26.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **flow check** for slow flow through a flat fluid passage, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are eight command-line tools (3D stress check,
@@ -77,7 +77,7 @@ printed-part stress check, plate refine pass, 3D block optimiser, 3D bracket opt
 3. The entries are on the **Model** tab, in the **Plugins** group, behind three buttons:
    **Generative design**, **Check** and **Materials**.
 
-It needs SolidCraft 0.66.0 or newer (0.51.0 up to plugin 0.25, 0.45.0 up to 0.17) and is tested with **SolidCraft 0.69.1**
+It needs SolidCraft 0.66.0 or newer (0.51.0 up to plugin 0.25, 0.45.0 up to 0.17) and is tested with **SolidCraft 0.70.0**
 ([all tested versions](#tested-solidcraft-versions)). The plugin needs no command groups, folders,
 clock or network.
 
@@ -754,7 +754,7 @@ The newest release; older plugin versions and the SolidCraft versions they were 
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
-| 0.25.0 | **0.69.1** | Fluid topology optimisation: the new `flowopt` tool designs a flat fluid passage inside a body you draw as its space (the passage with the least pressure loss, Borrvall and Petersson's method), checks it as `flow-check` does and saves it as a new body in a copy of the design. The flow solver keeps its step count flat when cells are between fluid and solid (a Darcy multigrid in the pressure block); `flow-check` works as before. The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.69.1. |
+| 0.26.0 | **0.70.0** | Optimise block plans by the fuel left: it reads SolidCraft's own fuel count (`control.usage()`, SolidCraft 0.66.0 and newer) after every iteration and fits the cells and iterations to what is left, so the default sizes now run instead of being refused; when a run is shortened, the summary says so and gives the `topo3d` command for the full run. A full 60-iteration run is unchanged. The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.70.0. |
 
 Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
 and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran
