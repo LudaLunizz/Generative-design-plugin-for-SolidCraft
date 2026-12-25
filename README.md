@@ -77,7 +77,7 @@ printed-part stress check, plate refine pass, 3D block optimiser, 3D bracket opt
 3. The entries are on the **Model** tab, in the **Plugins** group, behind three buttons:
    **Generative design**, **Check** and **Materials**.
 
-It needs SolidCraft 0.66.0 or newer (0.51.0 up to plugin 0.25, 0.45.0 up to 0.17) and is tested with **SolidCraft 0.70.0**
+It needs SolidCraft 0.66.0 or newer (0.51.0 up to plugin 0.25, 0.45.0 up to 0.17) and is tested with **SolidCraft 0.72.0**
 ([all tested versions](#tested-solidcraft-versions)). The plugin needs no command groups, folders,
 clock or network.
 
@@ -754,7 +754,7 @@ The newest release; older plugin versions and the SolidCraft versions they were 
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
-| 0.26.0 | **0.70.0** | Optimise block plans by the fuel left: it reads SolidCraft's own fuel count (`control.usage()`, SolidCraft 0.66.0 and newer) after every iteration and fits the cells and iterations to what is left, so the default sizes now run instead of being refused; when a run is shortened, the summary says so and gives the `topo3d` command for the full run. A full 60-iteration run is unchanged. The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.70.0. |
+| 0.26.0 | **0.72.0**, 0.70.0 | Optimise block plans by the fuel left: it reads SolidCraft's own fuel count (`control.usage()`, SolidCraft 0.66.0 and newer) after every iteration and fits the cells and iterations to what is left, so the default sizes now run instead of being refused; when a run is shortened, the summary says so and gives the `topo3d` command for the full run. A full 60-iteration run is unchanged. The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.70.0 and 0.72.0. |
 
 Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
 and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran
