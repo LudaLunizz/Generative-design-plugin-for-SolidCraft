@@ -41,7 +41,7 @@
 </table>
 
 A [SolidCraft](https://github.com/tangency-labs/solidcraft) command plugin (`craft:plugin@0.2.0`,
-capability `commands@0.2`). Version 0.26.0: an engineering **material library** (32 materials, including 3D printed metals) that becomes
+capability `commands@0.2`). Version 0.26.1: an engineering **material library** (32 materials, including 3D printed metals) that becomes
 SolidCraft's own physical material cards, a per-body **material report**, a **stress check**
 for flat parts, a **flow check** for slow flow through a flat fluid passage, a **plate optimiser** that designs a lightweight plate and draws it as a sketch
 and an extrude, a coarse **3D block optimiser** that builds its result as one body of smooth-sided layers, and a **bar-bracket designer** that builds a wall bracket of round bars. Next to the plugin there are eight command-line tools (3D stress check,
@@ -754,7 +754,7 @@ The newest release; older plugin versions and the SolidCraft versions they were 
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
-| 0.26.0 | **0.76.0**, 0.75.0, 0.72.0, 0.70.0 | Optimise block plans by the fuel left: it reads SolidCraft's own fuel count (`control.usage()`, SolidCraft 0.66.0 and newer) after every iteration and fits the cells and iterations to what is left, so the default sizes now run instead of being refused; when a run is shortened, the summary says so and gives the `topo3d` command for the full run. A full 60-iteration run is unchanged. The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.70.0 and 0.72.0. |
+| 0.26.1 | **0.76.0** | Optimise block no longer fails when a body already sits in its design box: each layer joins only into the bodies the run built, so a body that was already there stays as it was (before, the run stopped with "`bodies` must list existing bodies" and rolled back). The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.76.0. |
 
 Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
 and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran
