@@ -44,10 +44,9 @@ pub fn build_commands(grid: &Grid, solid: &[bool], density: &[f64], name: &str) 
                 o.insert("operation".into(), json!("new"));
                 o.insert("body_name".into(), json!(name));
             } else {
+                // the caller adds `targets`: the bodies built so far (a first layer in separate pieces, two feet on
+                // the held face, is several bodies until a layer above joins them), never a body already there
                 o.insert("operation".into(), json!("join"));
-                // every body it touches: a first layer in separate pieces (two feet on the held face) is
-                // several bodies until a layer above joins them
-                o.insert("all_bodies_touched".into(), json!(true));
             }
         }
         commands.push(("solid.extrude", extrude));

@@ -3250,7 +3250,17 @@ pub fn optimise_block<H: Host>(host: &mut H, library: &Library, p: BlockParams) 
         if *command == "solid.extrude" {
             host.progress(0.86 + 0.12 * i as f32 / total as f32, "Building the layers");
         }
-        host.run(command, args)?;
+        if args["operation"] == "join" {
+            // only into the bodies built here: a join into every touched body merged a body already in the box
+            let ours: Vec<String> = body_names(host)?.into_iter().filter(|b| !before.contains(b)).collect();
+            let mut args = args.clone();
+            if let Some(o) = args.as_object_mut() {
+                o.insert("targets".into(), json!(ours));
+            }
+            host.run(command, &args)?;
+        } else {
+            host.run(command, args)?;
+        }
     }
     // pieces that only meet at the held face (two feet that never join higher up) stay separate bodies
     let extra: Vec<String> = body_names(host)?.into_iter().filter(|b| !before.contains(b) && *b != name).collect();
@@ -3672,6 +3682,11 @@ mod tests {
         assert_eq!(new[0]["body_name"], "Block design");
         assert!(host.extrudes.len() > 1);
         assert!(host.calls.contains(&"material.assign".to_string()));
+        // a body already in the box is never a join target
+        let mut there = Fake::with_bodies(&["Wall bracket"]);
+        run(&mut there, "optimise-block", json!({"cells": 12, "iterations": 20})).unwrap();
+        let joins: Vec<_> = there.extrudes.iter().filter(|e| e["operation"] == "join").collect();
+        assert!(!joins.is_empty() && joins.iter().all(|e| e["targets"] == json!(["Block design"])), "{joins:?}");
         // the same name again is refused before any edit
         let mut again = Fake::with_bodies(&["Block design"]);
         assert!(matches!(run(&mut again, "optimise-block", json!({"cells": 6, "iterations": 10})), Err(Failure::Input { .. })));
