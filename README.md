@@ -77,7 +77,7 @@ printed-part stress check, plate refine pass, 3D block optimiser, 3D bracket opt
 3. The entries are on the **Model** tab, in the **Plugins** group, behind three buttons:
    **Generative design**, **Check** and **Materials**.
 
-It needs SolidCraft 0.66.0 or newer (0.51.0 up to plugin 0.25, 0.45.0 up to 0.17) and is tested with **SolidCraft 0.76.0**
+It needs SolidCraft 0.66.0 or newer (0.51.0 up to plugin 0.25, 0.45.0 up to 0.17) and is tested with **SolidCraft 0.77.0**
 ([all tested versions](#tested-solidcraft-versions)). The plugin needs no command groups, folders,
 clock or network.
 
@@ -754,7 +754,7 @@ The newest release; older plugin versions and the SolidCraft versions they were 
 
 | Plugin | SolidCraft | What was run |
 |---|---|---|
-| 0.26.1 | **0.76.0** | Optimise block no longer fails when a body already sits in its design box: each layer joins only into the bodies the run built, so a body that was already there stays as it was (before, the run stopped with "`bodies` must list existing bodies" and rolled back). The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.76.0. |
+| 0.26.1 | **0.77.0**, 0.76.0 | Optimise block no longer fails when a body already sits in its design box: each layer joins only into the bodies the run built, so a body that was already there stays as it was (before, the run stopped with "`bodies` must list existing bodies" and rolled back). The full test run (`tests/run-all.sh`, 9 of 9 stages) passes on SolidCraft 0.76.0 and 0.77.0. |
 
 Worst sizes the work limit allows with a build direction (240 x 120 cells, 41 iterations) took 6.7 s
 and about 57 % of the fuel in the real host; with the limit lifted, 60 iterations at that size ran
